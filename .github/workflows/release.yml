@@ -33,7 +33,7 @@ jobs:
           version=0.0.0-dev
           if [ "$REF_TYPE" = tag ]; then version=${REF_NAME#v}; fi
           make release VERSION="$version"
-          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md dist/
+          cp LICENSE docs/third-party-notices.md dist/
           cd dist && sha256sum hangar-* > checksums.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

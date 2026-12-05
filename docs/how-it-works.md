@@ -1,0 +1,32 @@
+# How it works
+
+Your private git repository holds the library. A background program on each machine links the library into each tool, watches for edits, and talks to the repository. No machine talks to another machine.
+
+## What Agent Hangar manages
+
+| In the library | On each machine | How |
+|---|---|---|
+| `instructions/<file>.md` | `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md` | Link |
+| `skills/<name>/` | `~/.claude/skills/`, `~/.codex/skills/`, `~/.gemini/config/skills/` | One link per skill |
+| `agents/<name>.md` | `~/.claude/agents/` | One link per file |
+| `settings/claude.json` | `~/.claude/settings.json` | Sets the library's keys and leaves the rest |
+| `settings/codex.toml` | `~/.codex/config.toml` | Sets the library's keys and leaves the rest |
+| `hangar.toml` | Nothing | Records the mode and who gets what |
+
+Agent Hangar also adds two hooks of its own to each tool: one syncs at session start, and one is the agent guard. In Codex, Agent Hangar records those hooks as trusted in `config.toml`, because Codex runs only hooks it trusts.
+
+Agent Hangar never copies a tool's whole settings file, its MCP server definitions, or its secrets into the library. The library holds only the settings keys you put there.
+
+## How syncing works
+
+The background program syncs on three triggers:
+
+- A file changes on the machine. Agent Hangar checks every 2 seconds.
+- An agent session starts.
+- The repository changes. Agent Hangar checks every 60 seconds with one small request.
+
+Each machine pushes two things to refs under `refs/hangar/` in your repository: a report of its state, and a snapshot of its changes that wait. The dashboard on any machine reads those refs, so it shows every machine. Files that wait are in your private repository before you accept them, outside the `main` branch.
+
+## How this differs from a dotfile manager
+
+A dotfile manager copies files and treats every edit as yours. Agent Hangar expects agents to edit these files. It keeps each edit on its machine until you accept the diff, blocks agents from accepting their own changes, holds secrets back, sets only the settings keys you choose, and lets you roll back.

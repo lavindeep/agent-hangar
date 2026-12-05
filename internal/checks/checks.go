@@ -57,7 +57,7 @@ func Secret(files []File) string {
 func Frontmatter(content []byte) map[string]string {
 	fields := map[string]string{}
 	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+	if strings.TrimSpace(lines[0]) != "---" {
 		return fields
 	}
 	for index := 1; index < len(lines); index++ {

@@ -1,0 +1,17 @@
+# Groups the pull requests in generated release notes by label.
+changelog:
+  exclude:
+    labels: [skip-changelog]
+  categories:
+    - title: Breaking changes
+      labels: [breaking]
+    - title: Added
+      labels: [enhancement]
+    - title: Fixed
+      labels: [bug, security]
+    - title: Documentation
+      labels: [documentation]
+    - title: Dependencies
+      labels: [dependencies]
+    - title: Other changes
+      labels: ["*"]

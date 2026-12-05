@@ -386,7 +386,7 @@ func TestSomethingThatLooksLikeASecretNeverLeavesTheMachine(t *testing.T) {
 
 	// A file too large for the first look is still read before anything is uploaded.
 	write(t, a.path(".claude/skills/review/SKILL.md"), skill)
-	padding := strings.Repeat("x", 2<<20) + "\n"
+	padding := strings.Repeat(strings.Repeat("x", 99)+"\n", 3<<20/100)
 	write(t, a.path(".claude/skills/review/notes.txt"), padding+"token: "+key+"\n")
 	a.sync()
 	if change := a.changes()[id]; !change.Held {

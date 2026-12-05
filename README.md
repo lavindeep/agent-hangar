@@ -16,11 +16,11 @@
 
 Agent Hangar syncs the global instructions, skills, subagents, and settings that Claude Code, Codex, and Antigravity read. It keeps one copy, called the library, in your private git repository and links that copy into each tool on each machine.
 
-Agents edit those files in place while they work. So an edit is live at once on the machine where it was made, and no other machine's tools get it until you read the diff and accept it.
+Agents edit those files in place while they work. So an edit is live at once on the machine where it was made. In review mode, the default, no other machine's tools get it until you read the diff and accept it.
 
 ## What you get
 
-- **Review before anything spreads.** Every edit waits as a change with a diff. Accept it and every machine that is on has it within about a minute.
+- **Review before anything spreads.** Every edit waits as a change with a diff. Accept it and every machine that is on picks it up within about a minute.
 - **Rollback.** Undo any accepted change from the history, on every machine.
 - **Your files stay yours.** Agent Hangar never overwrites an instructions file, skill, or subagent that a machine already had. It offers the file, and you choose.
 - **Secrets stay put.** Content that looks like an API key, a token, or a private key is held on its machine and never uploaded.
@@ -43,7 +43,7 @@ The script creates three pretend machines (`linuxbox`, `macbook`, and `gaming-pc
 
 ## Install
 
-There is no tagged release yet, so build from source. The build needs Go 1.27 or newer, Node 26, and pnpm. The result is one file named `hangar` that needs only git 2.40 or newer.
+There is no tagged release yet, so build from source. The build needs make, Go 1.27.4 or newer, Node 26, and pnpm. The result is one file named `hangar` that needs only git 2.40 or newer.
 
 ```sh
 git clone https://github.com/lavindeep/agent-hangar.git
@@ -53,7 +53,9 @@ mkdir -p ~/.local/bin
 install -m 755 hangar ~/.local/bin/hangar
 ```
 
-Put the binary in a folder on your `PATH` before you run `hangar init`, because the hooks that `init` installs run it from that path. On Windows, turn on Developer Mode first, so that Agent Hangar can create links.
+Install `hangar` where it will stay before you run `hangar init`. The hooks and the background program run it from that exact location. Put that folder on your `PATH` so that you can type `hangar`.
+
+On Windows, run `make release` on any machine with the build tools, and copy `dist/hangar-windows-amd64.exe` into a folder on your `PATH` as `hangar.exe`. Turn on Developer Mode first, so that Agent Hangar can create links.
 
 Then start the library and open the dashboard:
 

@@ -5,7 +5,7 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 ## Before you start
 
 - Install `hangar` on each machine, as the [README](../README.md#install) shows.
-- Give each machine git access to your repository that needs no password prompt, such as an SSH key or a credential helper. Agent Hangar runs git in the background, where it cannot ask you.
+- Set up each machine to reach your repository with git without a password prompt, such as with an SSH key or a credential helper. Agent Hangar runs git in the background, where it cannot ask you.
 - Open each agent tool once on each machine. Agent Hangar finds a tool by its config folder, such as `~/.claude`, and links nothing into a tool whose folder does not exist yet.
 
 ## Set up the first machine
@@ -26,7 +26,7 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 
 	If `hangar init` said that the background program is not running, run `hangar serve` in a terminal instead, and open the address it prints.
 
-`hangar init` adds Agent Hangar's two hooks to each tool's settings. It leaves your instructions files, skills, and subagents as they are. Each one appears in the dashboard as a change. For each one, choose **Add to library** or keep it on that machine only. **Add all** adds every new file from one machine in one step. The **Machines** page lists the files each machine keeps, and **Offer again** brings the choice back.
+`hangar init` adds Agent Hangar's two hooks to each tool's settings. It leaves your instructions files, skills, and subagents as they are. Each one appears in the dashboard as a change. For each one, choose **Add to library** or keep it on that machine only. When one machine has two or more new files, **Add all** adds them in one step. The **Machines** page lists the files each machine keeps, and **Offer again** brings the choice back.
 
 ## Add another machine
 
@@ -44,7 +44,7 @@ Run `hangar status` to check that each machine lists the tools you expect.
 
 ## Review changes
 
-An edit to a linked file is live at once on the machine where it was made, in every tool that reads the file. Until you accept it, the edit waits in your repository, where the dashboard on any machine can show it, and no other machine's tools get it. After you accept it, each machine that is on gets it within about a minute. A machine that is off gets it when it next starts.
+An edit to a linked file is live at once on the machine where it was made, in every tool that reads the file. Until you accept it, the edit waits in your repository, where the dashboard on any machine can show it, and no other machine's tools get it. After you accept it, each machine that is on picks it up within about a minute, and a machine that is off picks it up when it next starts. A machine with its own unaccepted edit to the same file keeps that edit, and the edit waits as a change.
 
 | You want to | In the dashboard | In a terminal |
 |---|---|---|
@@ -52,10 +52,10 @@ An edit to a linked file is live at once on the machine where it was made, in ev
 | Read a diff | Select the change | `hangar diff 1` |
 | Send a change to every machine | **Accept change** | `hangar accept 1` |
 | Undo an edit | **Discard edit** | `hangar discard 1` |
-| Keep a found file on its machine only | **Keep on <machine> only** | `hangar keep 1` |
+| Keep a machine's own file on that machine only | **Keep on** *machine* **only** | `hangar keep 1` |
 | Undo an accepted change everywhere | **History**, then **Roll back** | `hangar history`, then `hangar rollback <commit>` |
 
-The number is the change's place in the `hangar changes` list. You can give the file's path instead, such as `skills/review`.
+The number is the change's place in the `hangar changes` list. You can give the path that `hangar changes` prints instead, such as `skills/review`.
 
 A change marked **Newer version in library** was made to an older version of the file. Accepting it replaces the newer version, so read the diff first.
 
@@ -80,7 +80,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 ## Agents cannot accept
 
-`hangar accept`, `hangar rollback`, and a mode switch need a person at a terminal. Agent Hangar also installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. An agent runs as you, so a determined agent can get around both. The hook and the terminal check stop an agent that follows instructions.
+`hangar accept`, `hangar rollback`, and `hangar mode auto` or `hangar mode review` need a person at a terminal. Agent Hangar also installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. An agent runs as you, so a determined agent can get around both. The hook and the terminal check stop an agent that follows instructions.
 
 ## Give one tool or machine something different
 
@@ -98,7 +98,7 @@ Each target reads one whole instructions file. To share text between two files, 
 
 ## Import a skill or file
 
-To copy a skill from someone else's repository, paste a link after **Import** on the **Library** page, or run:
+To copy a skill from someone else's repository, paste a link in the **Import** section of the **Library** page, or run:
 
 ```sh
 hangar import https://github.com/anthropics/skills/tree/main/skills/pdf
@@ -106,7 +106,7 @@ hangar import https://github.com/anthropics/skills/tree/main/skills/pdf
 
 Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
 
-**Import** also takes a skill folder, an instructions file, or a subagent from your computer.
+In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer.
 
 ## Share settings
 
@@ -129,7 +129,7 @@ To make a setting the same on every machine, add a settings file to a machine's 
 	approval_policy = "on-request"
 	```
 
-The new file waits in **Changes** like any other edit. After you accept it, each machine sets those keys in the tool's own settings file and leaves every other key alone. A list in `claude.json` replaces the whole list in the tool's settings.
+The new file waits in **Changes** like any other edit. After you accept it, each machine sets those keys in the tool's own settings file and leaves every other key alone. A list replaces the whole list in the tool's settings.
 
 Agent Hangar sets keys and never removes one. When you take a key out of the library, or roll back the change that added it, each machine keeps the last value until you change it there.
 
@@ -146,6 +146,6 @@ Anyone who can open that address can accept changes, so share it only on a tailn
 
 ## Stop using Agent Hangar
 
-Run `hangar service uninstall` to stop the background program. The session-start hook still syncs each time an agent session starts. To stop all syncing on a machine, also delete the hook entries that run `hangar hook` from `~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json`.
+Run `hangar service uninstall` to stop the background program, and stop any `hangar serve` you started in a terminal. The session-start hook still syncs each time an agent session starts. To stop all syncing on a machine, also delete the hook entries that run `hangar hook` from `~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json`, and from the same files in each folder you added with `hangar target add`. Do this before you open another agent session, because one remaining hook puts the others back.
 
 Your links point into the library copy in Agent Hangar's folder. Keep that folder, or replace each link with a copy of its file before you delete the folder.

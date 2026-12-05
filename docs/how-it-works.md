@@ -27,7 +27,7 @@ The background program syncs on three triggers:
 
 Each machine pushes two things to refs under `refs/hangar/` in your repository: a report of its state, and a snapshot of its changes that wait. The dashboard on any machine reads those refs, so it shows every machine. Files that wait are in your private repository before you accept them, outside the `main` branch.
 
-A decision about another machine's change, such as **Discard edit**, travels as a request under `refs/hangar/requests/`. The other machine carries it out at its next sync, so the edit stays live there until then.
+Accepting another machine's change puts it into the library at once. Discarding it, keeping it on that machine, or offering it again travels as a request under `refs/hangar/requests/`. The other machine carries out the request at its next sync, so a discarded edit stays live there until then.
 
 ## How this differs from a dotfile manager
 

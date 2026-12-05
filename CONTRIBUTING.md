@@ -18,7 +18,7 @@ By contributing, you agree that your contribution is released under the [Apache 
 
 ## Setup
 
-You need Go 1.27 or newer, Node 26, pnpm, and git 2.40 or newer.
+You need make, Go 1.27.4 or newer, Node 26, pnpm, and git 2.40 or newer.
 
 ```sh
 make test          # go vet, go test, and the dashboard type check

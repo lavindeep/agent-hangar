@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      # No test cache: CI never reuses it, and recording its inputs took about 4 minutes on Windows.
+      # Runs every test fresh and skips recording test-cache inputs, which took about 4 minutes on Windows.
       - run: go test -count=1 ./...
 
   web:

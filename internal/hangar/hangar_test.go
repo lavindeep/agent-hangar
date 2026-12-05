@@ -636,10 +636,7 @@ func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	}
 
 	a.sync()
-	overview, err := a.Overview()
-	if err != nil {
-		t.Fatal(err)
-	}
+	overview := a.Overview()
 	if len(overview.Machines) != 1 || len(overview.Changes) != 0 {
 		t.Fatalf("alpha should no longer list beta or its edit, got %d machines and %+v", len(overview.Machines), overview.Changes)
 	}

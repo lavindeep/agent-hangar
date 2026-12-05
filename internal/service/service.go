@@ -122,8 +122,7 @@ func Installed(home string) bool {
 		_, err := os.Stat(plistPath(home))
 		return err == nil
 	case "windows":
-		_, err := run("reg", "query", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar")
-		return err == nil
+		return run("reg", "query", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar") == nil
 	}
 	return false
 }

@@ -55,7 +55,7 @@ install -m 755 hangar ~/.local/bin/hangar
 
 Install `hangar` where it will stay before you run `hangar init`. The hooks and the background program run it from that exact location. Put that folder on your `PATH` so that you can type `hangar`.
 
-On Windows, run `make release` on any machine with the build tools, and copy `dist/hangar-windows-amd64.exe` into a folder on your `PATH` as `hangar.exe`. Turn on Developer Mode first, so that Agent Hangar can create links.
+On Windows, run `make release` on Linux, macOS, or WSL with the build tools, and copy `dist/hangar-windows-amd64.exe` into a folder on your `PATH` as `hangar.exe`. Turn on Developer Mode first, so that Agent Hangar can create links.
 
 Then start the library and open the dashboard:
 

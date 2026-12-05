@@ -10,14 +10,14 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 
 ## Set up the first machine
 
-1. Create an empty private repository on any git host.
+1. Create an empty private repository on any git host. With the GitHub CLI signed in, you can skip this step and let `hangar init` create one.
 2. Start the library:
 
 	```sh
 	hangar init git@github.com:you/agent-hangar-library.git
 	```
 
-	Replace the address with your repository's. With the GitHub CLI signed in and no address, `hangar init` creates a private repository named `agent-hangar-library`. Add `--name <name>` to call the machine something other than its hostname.
+	Replace the address with your repository's. If you skipped step 1, run `hangar init` with no address, and it creates a private repository named `agent-hangar-library`. Add `--name <name>` to call the machine something other than its hostname.
 3. Open the dashboard:
 
 	```sh
@@ -55,7 +55,7 @@ An edit to a linked file is live at once on the machine where it was made, in ev
 | Keep a machine's own file on that machine only | **Keep on** *machine* **only** | `hangar keep 1` |
 | Undo an accepted change everywhere | **History**, then **Roll back** | `hangar history`, then `hangar rollback <commit>` |
 
-The number is the change's place in the `hangar changes` list. You can give the path that `hangar changes` prints instead, such as `skills/review`.
+The number is the change's place in the `hangar changes` list. You can give the path that `hangar changes` prints instead, such as `skills/review`, when that path appears only once in the list.
 
 A change marked **Newer version in library** was made to an older version of the file. Accepting it replaces the newer version, so read the diff first.
 
@@ -148,4 +148,4 @@ Anyone who can open that address can accept changes, so share it only on a tailn
 
 Run `hangar service uninstall` to stop the background program, and stop any `hangar serve` you started in a terminal. The session-start hook still syncs each time an agent session starts. To stop all syncing on a machine, also delete the hook entries that run `hangar hook` from `~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json`, and from the same files in each folder you added with `hangar target add`. Do this before you open another agent session, because one remaining hook puts the others back.
 
-Your links point into the library copy in Agent Hangar's folder. Keep that folder, or replace each link with a copy of its file before you delete the folder. Save `backup.zip` from the folder first if you want your backups.
+Your links point into the library copy in Agent Hangar's folder. Keep that folder, or replace each link with a copy of what it points to before you delete the folder. A skill's link points to its whole folder, so copy the folder. Save `backup.zip` from the folder first if you want your backups.

@@ -11,18 +11,18 @@
 </p>
 
 <p align="center">
-  <img src="./docs/changes.png" width="100%" alt="The Changes tab lists what waits from each machine and shows the diff for one change" />
+  <img src="./docs/changes.png" width="100%" alt="The Changes page lists what waits from each machine and shows the diff for one change" />
 </p>
 
 Agent Hangar syncs the global instructions, skills, subagents, and settings that Claude Code, Codex, and Antigravity read. It keeps one copy, called the library, in your private git repository and links that copy into each tool on each machine.
 
-Agents edit those files in place while they work. So an edit is live at once on the machine where it was made, and it reaches no other machine until you read the diff and accept it.
+Agents edit those files in place while they work. So an edit is live at once on the machine where it was made. In review mode, the default, no other machine's tools get it until you read the diff and accept it.
 
 ## What you get
 
-- **Review before anything spreads.** Every edit waits as a change with a diff. Accept it and every other machine has it within a minute.
+- **Review before anything spreads.** Every edit waits as a change with a diff. Accept it and every machine that is on picks it up within about a minute.
 - **Rollback.** Undo any accepted change from the history, on every machine.
-- **Your files stay yours.** Agent Hangar never overwrites a file a machine already had. It offers the file, and you choose.
+- **Your files stay yours.** Agent Hangar never overwrites a differing instructions file, skill, or subagent that a machine already had. It offers the file, and you choose. A copy identical to the library's becomes a link.
 - **Secrets stay put.** Content that looks like an API key, a token, or a private key is held on its machine and never uploaded.
 - **Agents can't accept their own edits.** A hook in each tool blocks it and tells the agent to ask you.
 - **One dashboard for every machine.** Your machines never talk to each other. Each one talks only to your repository.
@@ -30,30 +30,41 @@ Agents edit those files in place while they work. So an edit is live at once on 
 
 ## Try it in two minutes
 
+On Linux or macOS, with the build tools from [Install](#install):
+
 ```sh
+git clone https://github.com/lavindeep/agent-hangar.git
+cd agent-hangar
 make
 scripts/demo.sh
 ```
 
-The script creates three pretend machines (`linuxbox`, `macbook`, and `gaming-pc`) in a temporary folder and starts two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. It reads and writes nothing outside that folder.
+The script creates three pretend machines (`linuxbox`, `macbook`, and `gaming-pc`) in a temporary folder and starts two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. It reads and writes nothing outside that folder. The dashboards run until you stop them with the command the script prints, and running the script again starts over.
 
 ## Install
 
-There is no tagged release yet, so build from source. The build needs Go 1.27 or newer, Node 26, and pnpm. The result is one file named `hangar` that needs only git 2.40 or newer.
+There is no tagged release yet, so build from source. The build needs make, Go 1.27.4 or newer, Node 26, and pnpm. The result is one file named `hangar` that needs only git 2.40 or newer.
 
 ```sh
+git clone https://github.com/lavindeep/agent-hangar.git
+cd agent-hangar
 make
+mkdir -p ~/.local/bin
 install -m 755 hangar ~/.local/bin/hangar
 ```
+
+Install `hangar` where it will stay before you run `hangar init`. The hooks and the background program run it from that exact location. Put that folder on your `PATH` so that you can type `hangar`.
+
+On Windows, run `make release` on Linux, macOS, or WSL with the build tools, and copy `dist/hangar-windows-amd64.exe` into a folder on your `PATH` as `hangar.exe`. Turn on Developer Mode first, so that Agent Hangar can create links.
 
 Then start the library and open the dashboard:
 
 ```sh
-hangar init <address of an empty private repository>
+hangar init git@github.com:you/agent-hangar-library.git
 hangar open
 ```
 
-Run the same `hangar init` on each other machine. The [guide](./docs/guide.md) covers what happens to the files each machine already has.
+Use the address of an empty private repository of your own. Run the same `hangar init` on each other machine. The [guide](./docs/guide.md) covers what each machine needs first, and what happens to the files it already has.
 
 ## "So what's the catch?"
 

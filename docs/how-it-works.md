@@ -27,6 +27,8 @@ The background program syncs on three triggers:
 
 Each machine pushes two things to refs under `refs/hangar/` in your repository: a report of its state, and a snapshot of its changes that wait. The dashboard on any machine reads those refs, so it shows every machine. Files that wait are in your private repository before you accept them, outside the `main` branch.
 
+Accepting another machine's change puts it into the library at once. Discarding it, keeping it on that machine, or offering it again travels as a request under `refs/hangar/requests/`. The other machine carries out the request at its next sync, so a discarded edit stays live there until then.
+
 ## How this differs from a dotfile manager
 
-A dotfile manager copies files and treats every edit as yours. Agent Hangar expects agents to edit these files. It keeps each edit on its machine until you accept the diff, blocks agents from accepting their own changes, holds secrets back, sets only the settings keys you choose, and lets you roll back.
+A dotfile manager copies files and treats every edit as yours. Agent Hangar expects agents to edit these files. It keeps each edit out of other machines' tools until the diff is accepted, blocks agents from accepting their own changes, holds secrets back, sets only the settings keys you choose, and lets you roll back.

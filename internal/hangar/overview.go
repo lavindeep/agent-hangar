@@ -78,11 +78,12 @@ func (d *Hangar) Overview() (api.Overview, error) {
 		for _, req := range d.readRequests(state.ID) {
 			requests[req.Item+"@"+req.Version] = req.Action
 		}
+		_, took := d.taken(state.ID, state.Head, origin)
 		for _, p := range state.Pending {
-			// A report can be a minute old. A change the library already holds was accepted
-			// since, so it no longer waits.
+			// A report can be a minute old, or older when its machine is off. A change the
+			// library holds, or took since that report, no longer waits.
 			current := d.rev(origin + ":" + p.Item)
-			if !p.Held && (current == p.Version || (current == "" && p.Version == "deleted")) {
+			if !p.Held && (current == p.Version || (current == "" && p.Version == "deleted") || took[p.Item+"@"+p.Version]) {
 				continue
 			}
 			p.InLibrary = current != ""

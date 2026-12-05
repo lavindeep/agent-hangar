@@ -217,27 +217,53 @@ func (d *Hangar) advance(to string) error {
 	return nil
 }
 
-// superseded lists the edited paths whose content the library took at some commit after
-// from. Such an edit was accepted, and the library has since moved on from it, by a
-// rollback or a newer change. The machine that made it follows the library like the rest,
-// or the rolled back edit would stay live there and wait for acceptance again.
+// taken reports what the library accepted from one machine in the commits after from, up
+// to to: the commits, and each offer ("item@version") an acceptance used up. A report from
+// that machine that still lists such an offer was written before the acceptance.
+func (d *Hangar) taken(machine, from, to string) (commits []string, offers map[string]bool) {
+	offers = map[string]bool{}
+	if from == "" || to == "" {
+		return nil, offers
+	}
+	trailer := func(key string) string {
+		return "%(trailers:key=Hangar-" + key + ",valueonly=true,separator=%x20)"
+	}
+	out, err := d.repo.Run("log", "--format=%H%x1f"+trailer("Machine")+"%x1f"+trailer("Took")+"%x1e", from+".."+to)
+	if err != nil {
+		return nil, offers
+	}
+	for _, record := range strings.Split(out, "\x1e") {
+		fields := strings.Split(strings.TrimSpace(record), "\x1f")
+		if len(fields) < 3 || strings.TrimSpace(fields[1]) != machine {
+			continue
+		}
+		commits = append(commits, fields[0])
+		if offer := strings.TrimSpace(fields[2]); offer != "" {
+			offers[offer] = true
+		}
+	}
+	return commits, offers
+}
+
+// superseded lists the edited paths whose content the library accepted from this machine
+// at some commit after from. The library has since moved on from that edit, by a rollback
+// or a newer change. The machine that made it follows the library like the rest, or the
+// rolled back edit would stay live there and wait for acceptance again.
 func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
 	if len(edits) == 0 {
 		return nil
 	}
-	commits, err := d.repo.Run("rev-list", from+".."+to)
-	if err != nil || commits == "" {
-		return nil
-	}
+	commits, _ := d.taken(d.id.ID, from, to)
 	var out []string
 	for _, entry := range edits {
 		local := ""
 		if entry.Status != "deleted" {
+			var err error
 			if local, err = d.repo.Run("hash-object", "--", entry.Path); err != nil {
 				continue
 			}
 		}
-		for _, commit := range strings.Fields(commits) {
+		for _, commit := range commits {
 			if d.rev(commit+":"+entry.Path) == local {
 				out = append(out, entry.Path)
 				break

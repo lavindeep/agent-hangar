@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
@@ -363,7 +364,9 @@ func initMachine(env hangar.Env, args []string) error {
 // reach, such as the one in a build folder.
 func warnIfNotOnPath(exe string) {
 	if found, err := exec.LookPath("hangar"); err == nil {
-		if resolved, err := filepath.EvalSymlinks(found); err == nil && resolved == exe {
+		onPath, errPath := os.Stat(found)
+		running, errRunning := os.Stat(exe)
+		if errPath == nil && errRunning == nil && os.SameFile(onPath, running) {
 			return
 		}
 	}
@@ -633,9 +636,15 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 		return fmt.Errorf("couldn't open 127.0.0.1:%d. Is Agent Hangar already running? %w", *port, err)
 	}
 	s := server.New(d, web.Assets(), func() []string { return loadConfig(env).Hosts })
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// systemd and launchd stop the program with SIGTERM. Letting the loop finish its sync
+	// releases the lock, so the next run, such as hangar uninstall, doesn't wait for it.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go s.Loop(ctx)
+	looped := make(chan struct{})
+	go func() {
+		s.Loop(ctx)
+		close(looped)
+	}()
 	httpServer := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -647,6 +656,7 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 	if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-looped
 	return nil
 }
 

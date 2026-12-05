@@ -29,7 +29,7 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 		return err
 	}
 	defer release()
-	_, err = d.publish(func(base string) (string, error) {
+	err = d.publish(func(base string) (string, error) {
 		lib, err := d.accepted(base)
 		if err != nil {
 			return "", err
@@ -109,7 +109,7 @@ func (d *Hangar) Rollback(commit string) error {
 		return err
 	}
 	defer release()
-	_, err = d.publish(func(base string) (string, error) {
+	err = d.publish(func(base string) (string, error) {
 		full := d.rev(commit + "^{commit}")
 		if full == "" {
 			return "", fmt.Errorf("%s isn't a commit in the library", commit)

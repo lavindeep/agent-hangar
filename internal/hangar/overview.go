@@ -12,7 +12,6 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/api"
 	"github.com/lavindeep/agent-hangar/internal/checks"
 	"github.com/lavindeep/agent-hangar/internal/gitx"
-	"github.com/lavindeep/agent-hangar/internal/manifest"
 	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
@@ -43,21 +42,16 @@ func (d *Hangar) states() []machineState {
 }
 
 // Overview is everything the dashboard shows, read from what the last sync left here.
-func (d *Hangar) Overview() (api.Overview, error) {
+func (d *Hangar) Overview() api.Overview {
 	head := d.head()
-	lib, err := d.accepted(head)
-	if err != nil {
-		lib.Manifest = manifest.New()
-	}
+	lib, _ := d.accepted(head) // A malformed manifest leaves the review-mode defaults.
 	l := d.loadLocal()
 	states := d.states()
 	out := api.Overview{
 		Self: d.id.ID, Repo: cleanURL(d.id.Repo), Mode: lib.Manifest.Mode, Head: short(head),
-		CheckedAt: l.CheckedAt, Machines: []api.Machine{}, Changes: []api.Change{}, History: []api.HistoryEntry{},
+		CheckedAt: l.CheckedAt, Machines: []api.Machine{}, Changes: []api.Change{},
 	}
-	names := map[string]string{}
 	for index, state := range states {
-		names[state.ID] = state.Name
 		// A report written by another version may leave lists out. The dashboard expects lists.
 		targets := []api.Target{}
 		for _, t := range state.Targets {
@@ -91,7 +85,7 @@ func (d *Hangar) Overview() (api.Overview, error) {
 			change := api.Change{
 				ID: ChangeID(state.ID, p.Item), Machine: state.ID, Item: p.Item, Kind: kind, Name: name,
 				Origin: p.Origin, InLibrary: p.InLibrary, Files: p.Files, Since: p.Since, Held: p.Held,
-				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Reaches: []string{}, Version: p.Version,
+				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Version: p.Version,
 			}
 			if change.Files == nil {
 				change.Files = []api.FileChange{}
@@ -110,8 +104,8 @@ func (d *Hangar) Overview() (api.Overview, error) {
 		}
 	}
 	out.Library = d.library(head, lib, states)
-	out.History = d.history(head, names)
-	return out, nil
+	out.History = d.history(head)
+	return out
 }
 
 // reaches lists the other machines that get a change once it is accepted.
@@ -188,14 +182,12 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) api.L
 		}
 	}
 	for _, file := range sortedKeys(lib.Instructions) {
-		file := file
 		out.Instructions = append(out.Instructions, api.InstructionFile{
 			File: file, Bytes: sizes[file],
 			UsedBy: holders(func(t api.Target) bool { return t.Instructions != nil && *t.Instructions == file }),
 		})
 	}
 	for _, name := range sortedKeys(lib.Skills) {
-		name := name
 		skill := api.Skill{
 			Name: name, Only: onlyOrNil(m.Skills[name].Only),
 			Recipients: holders(func(t api.Target) bool { return contains(t.Skills, name) }),
@@ -248,7 +240,7 @@ func onlyOrNil(only []string) []string {
 }
 
 // history lists the newest accepted commits, newest first.
-func (d *Hangar) history(head string, names map[string]string) []api.HistoryEntry {
+func (d *Hangar) history(head string) []api.HistoryEntry {
 	trailer := func(key string) string {
 		return "%(trailers:key=Hangar-" + key + ",valueonly=true,separator=%x20)"
 	}

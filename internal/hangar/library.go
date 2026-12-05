@@ -105,7 +105,7 @@ func (d *Hangar) fetch() error {
 
 // remoteDigest summarises the remote's refs without downloading anything.
 func (d *Hangar) remoteDigest() (string, error) {
-	out, err := d.repo.RunWith(gitx.Cmd{}, "ls-remote", "origin", mainRef, "refs/hangar/*")
+	out, err := d.repo.Run("ls-remote", "origin", mainRef, "refs/hangar/*")
 	if err != nil {
 		return "", err
 	}
@@ -447,31 +447,31 @@ var errMoved = errors.New("the library changed while Agent Hangar was working")
 // publish builds a commit on top of the newest accepted commit and pushes it to main.
 // When another machine pushed first, it fetches and builds again. build returns "" when
 // there is nothing to commit.
-func (d *Hangar) publish(build func(base string) (string, error)) (string, error) {
+func (d *Hangar) publish(build func(base string) (string, error)) error {
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := d.fetch(); err != nil {
-			return "", fmt.Errorf("couldn't reach the repository, so nothing was changed: %w", err)
+			return fmt.Errorf("couldn't reach the repository, so nothing was changed: %w", err)
 		}
 		base := d.rev(originRef)
 		if base == "" {
-			return "", errors.New("the repository has no main branch")
+			return errors.New("the repository has no main branch")
 		}
 		commit, err := build(base)
 		if err != nil || commit == "" {
-			return "", err
+			return err
 		}
 		_, err = d.repo.Run("push", "--quiet", "origin", commit+":"+mainRef)
 		if err == nil {
 			if _, err := d.repo.Run("update-ref", originRef, commit); err != nil {
-				return "", err
+				return err
 			}
-			return commit, d.advance(commit)
+			return d.advance(commit)
 		}
 		if !strings.Contains(err.Error(), "rejected") && !strings.Contains(err.Error(), "fetch first") && !strings.Contains(err.Error(), "non-fast-forward") {
-			return "", fmt.Errorf("couldn't push to the repository, so nothing was changed: %w", err)
+			return fmt.Errorf("couldn't push to the repository, so nothing was changed: %w", err)
 		}
 	}
-	return "", errMoved
+	return errMoved
 }
 
 // commitOn builds one commit on base by editing a temporary index. It returns "" when the
@@ -511,13 +511,9 @@ func message(subject string, trailers map[string]string) string {
 	return out.String()
 }
 
-// treeFiles lists the file paths under prefix in a commit.
-func (d *Hangar) treeFiles(commit, prefix string) []string {
-	args := []string{"ls-tree", "-r", "-z", "--name-only", commit}
-	if prefix != "" {
-		args = append(args, "--", prefix)
-	}
-	out, err := d.repo.Raw(gitx.Cmd{}, args...)
+// treeFiles lists the file paths in a commit.
+func (d *Hangar) treeFiles(commit string) []string {
+	out, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-z", "--name-only", commit)
 	if err != nil {
 		return nil
 	}
@@ -528,9 +524,4 @@ func (d *Hangar) treeFiles(commit, prefix string) []string {
 		}
 	}
 	return paths
-}
-
-// sameItem reports whether item is identical in two commits.
-func (d *Hangar) sameItem(a, b, item string) bool {
-	return d.rev(a+":"+item) == d.rev(b+":"+item)
 }

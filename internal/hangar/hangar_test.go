@@ -124,10 +124,7 @@ func (m *machine) isLink(rel string) bool {
 // changes returns the waiting changes this machine's dashboard would show, by id.
 func (m *machine) changes() map[string]api.Change {
 	m.t.Helper()
-	overview, err := m.Overview()
-	if err != nil {
-		m.t.Fatal(err)
-	}
+	overview := m.Overview()
 	out := map[string]api.Change{}
 	for _, change := range overview.Changes {
 		out[change.ID] = change
@@ -339,7 +336,7 @@ func TestAMachinesOwnInstructionsCanJoinTheLibraryAsASeparateFile(t *testing.T) 
 	if got := a.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
 		t.Fatalf("the library's default changed for alpha: %q", got)
 	}
-	overview, _ := a.Overview()
+	overview := a.Overview()
 	if len(overview.Library.Instructions) != 2 {
 		t.Fatalf("the library should hold both files, got %+v", overview.Library.Instructions)
 	}
@@ -427,7 +424,7 @@ func TestRollbackUndoesOneChangeAndKeepsLaterOnes(t *testing.T) {
 	a.sync()
 	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
 
-	overview, _ := a.Overview()
+	overview := a.Overview()
 	var bad string
 	for _, entry := range overview.History {
 		if len(entry.Items) == 1 && entry.Items[0] == "instructions/default.md" && strings.HasPrefix(entry.Subject, "Accept") {
@@ -441,7 +438,7 @@ func TestRollbackUndoesOneChangeAndKeepsLaterOnes(t *testing.T) {
 	if got := a.read(".claude/skills/review/SKILL.md"); !strings.Contains(got, "Then run the tests.") {
 		t.Fatal("rolling back one change undid a later one")
 	}
-	overview, _ = a.Overview()
+	overview = a.Overview()
 	for _, entry := range overview.History {
 		if entry.Commit == bad && !entry.RolledBack {
 			t.Fatal("history should mark the commit as rolled back")
@@ -459,7 +456,7 @@ func TestARolledBackEditDoesNotComeBackFromTheMachineThatMadeIt(t *testing.T) {
 	// Alpha accepts beta's edit and rolls it back before beta syncs again.
 	a.sync()
 	a.must(a.Accept([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil))
-	overview, _ := a.Overview()
+	overview := a.Overview()
 	a.must(a.Rollback(overview.History[0].Commit))
 	if len(a.changes()) != 0 || a.Accept([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil) == nil {
 		t.Fatalf("the rolled back edit is offered again from beta's old report: %+v", a.changes())

@@ -139,12 +139,12 @@ func (s *Server) Handler() http.Handler {
 				if err := handle(r); err != nil {
 					return nil, err
 				}
-				return s.d.Overview()
+				return s.d.Overview(), nil
 			}, r)
 		})
 	}
 
-	get("/api/overview", func(*http.Request) (any, error) { return s.d.Overview() })
+	get("/api/overview", func(*http.Request) (any, error) { return s.d.Overview(), nil })
 	get("/api/changes/diff", func(r *http.Request) (any, error) { return s.d.ChangeDiff(r.URL.Query().Get("id")) })
 	get("/api/history/diff", func(r *http.Request) (any, error) { return s.d.HistoryDiff(r.URL.Query().Get("commit")) })
 	get("/api/library/file", func(r *http.Request) (any, error) { return s.d.File(r.URL.Query().Get("path")) })

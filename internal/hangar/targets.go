@@ -128,7 +128,7 @@ func (d *Hangar) accepted(commit string) (accepted, error) {
 		}
 		out.Manifest = parsed
 	}
-	for _, path := range d.treeFiles(commit, "") {
+	for _, path := range d.treeFiles(commit) {
 		parts := strings.Split(path, "/")
 		switch {
 		case parts[0] == "instructions" && len(parts) >= 2:
@@ -227,9 +227,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				d.placer.Show(dest), place.LinkTarget(dest))
 			return false
 		case place.Differs:
-			if !keepLocal[item] {
-				addFound(item, dest, true, t)
-			}
+			addFound(item, dest, true, t)
 			return false
 		}
 		if err := d.placer.Link(dest, source); err != nil {

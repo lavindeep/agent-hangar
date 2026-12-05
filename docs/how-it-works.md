@@ -31,4 +31,4 @@ Accepting another machine's change puts it into the library at once. Discarding 
 
 ## How this differs from a dotfile manager
 
-A dotfile manager copies files and treats every edit as yours. Agent Hangar expects agents to edit these files. It keeps each edit out of other machines' tools until you accept the diff, blocks agents from accepting their own changes, holds secrets back, sets only the settings keys you choose, and lets you roll back.
+A dotfile manager copies files and treats every edit as yours. Agent Hangar expects agents to edit these files. It keeps each edit out of other machines' tools until the diff is accepted, blocks agents from accepting their own changes, holds secrets back, sets only the settings keys you choose, and lets you roll back.

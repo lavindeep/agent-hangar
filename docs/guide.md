@@ -26,7 +26,7 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 
 	If `hangar init` said that the background program is not running, run `hangar serve` in a terminal instead, and open the address it prints.
 
-`hangar init` adds Agent Hangar's two hooks to each tool's settings. It leaves your instructions files, skills, and subagents as they are. Each one appears in the dashboard as a change. For each one, choose **Add to library** or keep it on that machine only. When one machine has two or more new files, **Add all** adds them in one step. The **Machines** page lists the files each machine keeps, and **Offer again** brings the choice back.
+`hangar init` adds Agent Hangar's two hooks to each tool's settings. It leaves your instructions files, skills, and subagents as they are. Each one appears in the dashboard as a change. For each one, choose **Add to library** or keep it on that machine only. When one machine has two or more files that can be added, **Add all** adds them in one step. The **Machines** page lists the files each machine keeps, and **Offer again** brings the choice back.
 
 ## Add another machine
 
@@ -67,7 +67,7 @@ Agent Hangar does not upload a change that looks like it holds an API key, a tok
 
 ## Choose review mode or auto mode
 
-In review mode, the default, you accept every change. In auto mode, Agent Hangar accepts an edit on its own when the edit passes every check and has not changed for 30 seconds.
+In review mode, the default, you accept every change. In auto mode, Agent Hangar accepts an edit on its own when the edit passes every check and has not changed for 30 seconds. A deleted file or skill can be accepted at the next sync, with no wait.
 
 These changes always wait for you, in both modes:
 
@@ -148,4 +148,4 @@ Anyone who can open that address can accept changes, so share it only on a tailn
 
 Run `hangar service uninstall` to stop the background program, and stop any `hangar serve` you started in a terminal. The session-start hook still syncs each time an agent session starts. To stop all syncing on a machine, also delete the hook entries that run `hangar hook` from `~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json`, and from the same files in each folder you added with `hangar target add`. Do this before you open another agent session, because one remaining hook puts the others back.
 
-Your links point into the library copy in Agent Hangar's folder. Keep that folder, or replace each link with a copy of its file before you delete the folder.
+Your links point into the library copy in Agent Hangar's folder. Keep that folder, or replace each link with a copy of its file before you delete the folder. Save `backup.zip` from the folder first if you want your backups.

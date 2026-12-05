@@ -22,7 +22,7 @@ Agents edit those files in place while they work. So an edit is live at once on 
 
 - **Review before anything spreads.** Every edit waits as a change with a diff. Accept it and every machine that is on picks it up within about a minute.
 - **Rollback.** Undo any accepted change from the history, on every machine.
-- **Your files stay yours.** Agent Hangar never overwrites an instructions file, skill, or subagent that a machine already had. It offers the file, and you choose.
+- **Your files stay yours.** Agent Hangar never overwrites a differing instructions file, skill, or subagent that a machine already had. It offers the file, and you choose. A copy identical to the library's becomes a link.
 - **Secrets stay put.** Content that looks like an API key, a token, or a private key is held on its machine and never uploaded.
 - **Agents can't accept their own edits.** A hook in each tool blocks it and tells the agent to ask you.
 - **One dashboard for every machine.** Your machines never talk to each other. Each one talks only to your repository.
@@ -30,7 +30,7 @@ Agents edit those files in place while they work. So an edit is live at once on 
 
 ## Try it in two minutes
 
-With the build tools from [Install](#install):
+On Linux or macOS, with the build tools from [Install](#install):
 
 ```sh
 git clone https://github.com/lavindeep/agent-hangar.git

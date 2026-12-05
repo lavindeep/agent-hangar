@@ -13,6 +13,19 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/api"
 )
 
+// Git subprocesses must use the test repositories even when a Git hook runs the tests.
+func TestMain(m *testing.M) {
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(key), "GIT_") {
+			os.Unsetenv(key)
+		}
+	}
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	os.Setenv("GIT_ATTR_NOSYSTEM", "1")
+	os.Exit(m.Run())
+}
+
 // world is one shared repository and the fake machines that use it. Each machine has its
 // own home folder, so nothing here touches the real one.
 type world struct {
@@ -29,6 +42,8 @@ func newWorld(t *testing.T) *world {
 		}
 	}
 	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, ".config"))
 	w := &world{t: t, root: root, remote: filepath.Join(root, "remote.git")}
 	run(t, root, "git", "init", "--quiet", "--bare", "--initial-branch=main", w.remote)
 	return w
@@ -60,8 +75,7 @@ func (w *world) machine(name string, files map[string]string) *machine {
 	}
 	env := Env{
 		Home: home, Dir: filepath.Join(w.root, name, "hangar"), Host: name + ".example.net", OS: runtime.GOOS,
-		// The real clock: auto mode compares it with the modification times of the files the test writes.
-		Version: "test", Now: time.Now,
+		Version: "test", Now: func() time.Time { return time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC) },
 	}
 	d, err := Init(env, w.remote)
 	if err != nil {
@@ -375,7 +389,7 @@ func TestSomethingThatLooksLikeASecretNeverLeavesTheMachine(t *testing.T) {
 
 	// A file too large for the first look is still read before anything is uploaded.
 	write(t, a.path(".claude/skills/review/SKILL.md"), skill)
-	padding := strings.Repeat(strings.Repeat("x", 99)+"\n", 3<<20/100)
+	padding := strings.Repeat("x", 2<<20) + "\n"
 	write(t, a.path(".claude/skills/review/notes.txt"), padding+"token: "+key+"\n")
 	a.sync()
 	if change := a.changes()[id]; !change.Held {
@@ -476,7 +490,16 @@ func TestAutoModeAcceptsEditsButNotFilesAMachineHadOfItsOwn(t *testing.T) {
 		".claude/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: Deploy.\n---\n",
 	})
 
-	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Then run the tests.\n")
+	// All three kinds of change are old enough to pass the quiet period.
+	a.env.Quiet, b.env.Quiet = time.Minute, time.Minute
+	modified := a.env.Now().Add(-time.Hour)
+	writeEdit := func(path, content string) {
+		t.Helper()
+		write(t, path, content)
+		a.must(os.Chtimes(path, modified, modified))
+	}
+	b.must(os.Chtimes(b.path(".claude/skills/deploy/SKILL.md"), modified, modified))
+	writeEdit(a.path(".claude/skills/review/SKILL.md"), skill+"Then run the tests.\n")
 	a.sync()
 	b.sync()
 	if got := b.read(".claude/skills/review/SKILL.md"); !strings.Contains(got, "Then run the tests.") {
@@ -487,8 +510,8 @@ func TestAutoModeAcceptsEditsButNotFilesAMachineHadOfItsOwn(t *testing.T) {
 	}
 
 	// So does a skill imported from someone else's repository.
-	write(t, filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: Read PDFs.\n---\n")
-	write(t, filepath.Join(a.Folder(), "skills", "pdf", ".hangar-source.json"), `{"url": "https://example.com/skills.git", "commit": "abc1234"}`)
+	writeEdit(filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: Read PDFs.\n---\n")
+	writeEdit(filepath.Join(a.Folder(), "skills", "pdf", ".hangar-source.json"), `{"url": "https://example.com/skills.git", "commit": "abc1234"}`)
 	a.sync()
 	if _, waiting := a.changes()[ChangeID(a.MachineID(), "skills/pdf")]; !waiting {
 		t.Fatal("an imported skill should wait for a person in auto mode")

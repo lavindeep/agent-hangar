@@ -36,16 +36,21 @@ func read(t *testing.T, path string) string {
 
 func placer(t *testing.T) Placer {
 	t.Helper()
+	home := t.TempDir()
+	return Placer{Home: home, Library: filepath.Join(home, "library"), Backup: filepath.Join(home, "backup.zip")}
+}
+
+func requireSymlinks(t *testing.T) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		if err := os.Symlink(t.TempDir(), filepath.Join(t.TempDir(), "probe")); err != nil {
 			t.Skip("this Windows account can't create symlinks")
 		}
 	}
-	home := t.TempDir()
-	return Placer{Home: home, Library: filepath.Join(home, "library"), Backup: filepath.Join(home, "backup.zip")}
 }
 
 func TestLinkLeavesAFileWithItsOwnContentAlone(t *testing.T) {
+	requireSymlinks(t)
 	p := placer(t)
 	source := write(t, filepath.Join(p.Library, "instructions", "default.md"), "library\n")
 	dest := write(t, filepath.Join(p.Home, ".claude", "CLAUDE.md"), "mine\n")
@@ -74,6 +79,7 @@ func TestLinkLeavesAFileWithItsOwnContentAlone(t *testing.T) {
 }
 
 func TestLinkTakesOverAnIdenticalCopyAndLeavesForeignLinks(t *testing.T) {
+	requireSymlinks(t)
 	p := placer(t)
 	source := write(t, filepath.Join(p.Library, "skills", "review", "SKILL.md"), "x\n")
 	skill := filepath.Dir(source)
@@ -199,9 +205,6 @@ func TestHooksKeepTheOwnersHooksAndReplaceOutdatedHangarOnes(t *testing.T) {
 }
 
 func TestCodexHooksAreRecordedAsTrustedAtTheirPositions(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Windows command wrapper changes the hash")
-	}
 	p := placer(t)
 	hooksPath := write(t, filepath.Join(p.Home, ".codex", "hooks.json"),
 		`{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}`)
@@ -229,8 +232,12 @@ func TestCodexHooksAreRecordedAsTrustedAtTheirPositions(t *testing.T) {
 		t.Fatalf("both hooks should be trusted and on, got %+v", config.Hooks.State)
 	}
 	// Codex hashes this exact text: canonical JSON with sorted keys, no spaces, and the
-	// quotes and pipe left as they are. fleet.py builds the same text with json.dumps.
-	identity := `{"event_name":"pre_tool_use","hooks":[{"async":false,"command":"\"/bin/hangar\" hook guard --tool codex","timeout":10,"type":"command"}],"matcher":"Bash|PowerShell"}`
+	// quotes and pipe left as they are.
+	command := `\"/bin/hangar\" hook guard --tool codex`
+	if runtime.GOOS == "windows" {
+		command = "& " + command + "; exit $LASTEXITCODE"
+	}
+	identity := `{"event_name":"pre_tool_use","hooks":[{"async":false,"command":"` + command + `","timeout":10,"type":"command"}],"matcher":"Bash|PowerShell"}`
 	sum := sha256.Sum256([]byte(identity))
 	if want := "sha256:" + hex.EncodeToString(sum[:]); guard.TrustedHash != want {
 		t.Fatalf("trust hash is %s, want %s", guard.TrustedHash, want)

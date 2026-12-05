@@ -361,3 +361,52 @@ func (p Placer) SaveAs(path, name string) error {
 	}
 	return os.Rename(partial, p.Backup)
 }
+
+// Unlink turns a link into a real copy of what it points at, so the path keeps working once
+// the library is gone. A link that points at nothing is removed.
+func Unlink(path string) error {
+	target := LinkTarget(path)
+	if _, err := os.Stat(target); errors.Is(err, fs.ErrNotExist) {
+		return os.Remove(path)
+	} else if err != nil {
+		return err
+	}
+	scratch, err := os.MkdirTemp(filepath.Dir(path), ".hangar-unlink-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
+	copied := filepath.Join(scratch, "copy")
+	if err := copyTree(target, copied); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return os.Rename(copied, path)
+}
+
+func copyTree(from, to string) error {
+	return filepath.Walk(from, func(file string, info fs.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(from, file)
+		dest := filepath.Join(to, rel)
+		switch {
+		case info.IsDir():
+			return os.MkdirAll(dest, info.Mode().Perm()|0o700)
+		case info.Mode()&fs.ModeSymlink != 0:
+			link, err := os.Readlink(file)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, dest)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dest, data, info.Mode().Perm())
+	})
+}

@@ -549,3 +549,63 @@ func TestAToolAndAMachineChoiceThatDisagreeAskTheOwner(t *testing.T) {
 		t.Fatalf("a target with only one choice should follow it, got %q", got)
 	}
 }
+
+func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/settings.json": `{"model": "opus"}`})
+	b.env.Exe = "/opt/hangar"
+	write(t, b.path(".claude/skills/review/SKILL.md"), skill+"An edit no one accepted.\n")
+	b.sync()
+	a.sync()
+	if !strings.Contains(b.read(".claude/settings.json"), "/opt/hangar") {
+		t.Fatal("beta should have Agent Hangar's hooks before it leaves")
+	}
+	if len(a.changes()) != 1 {
+		t.Fatalf("alpha should see beta's edit before beta leaves, got %+v", a.changes())
+	}
+
+	// A skill started in the library folder waits there, and no tool reads it yet.
+	write(t, filepath.Join(b.Folder(), "skills", "draft", "SKILL.md"), skill)
+
+	problems, err := b.Uninstall()
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("uninstall: %v %v", err, problems)
+	}
+	archive, err := zip.OpenReader(filepath.Join(b.env.Dir, "backup.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := false
+	for _, file := range archive.File {
+		saved = saved || file.Name == "library/skills/draft/SKILL.md"
+	}
+	archive.Close()
+	if !saved {
+		t.Fatal("the skill that waited in the library folder wasn't saved before the folder went")
+	}
+	if b.isLink(".claude/CLAUDE.md") || b.isLink(".claude/skills/review") {
+		t.Fatal("a link into the library is still there")
+	}
+	if _, err := os.Stat(b.env.Dir + "/machine.json"); err == nil {
+		t.Fatal("beta still has its identity, so hangar init would refuse to run there again")
+	}
+	if got := b.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
+		t.Fatalf("the instructions didn't survive deleting Agent Hangar's folder: %q", got)
+	}
+	if got := b.read(".claude/skills/review/SKILL.md"); !strings.Contains(got, "An edit no one accepted.") {
+		t.Fatalf("the skill should keep the version the tool was reading: %q", got)
+	}
+	if got := b.read(".claude/settings.json"); strings.Contains(got, "hangar") || !strings.Contains(got, `"opus"`) {
+		t.Fatalf("settings.json should keep the owner's keys and lose Agent Hangar's hooks:\n%s", got)
+	}
+
+	a.sync()
+	overview, err := a.Overview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(overview.Machines) != 1 || len(overview.Changes) != 0 {
+		t.Fatalf("alpha should no longer list beta or its edit, got %d machines and %+v", len(overview.Machines), overview.Changes)
+	}
+}

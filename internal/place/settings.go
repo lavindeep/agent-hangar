@@ -414,6 +414,128 @@ func (s *Settings) ClaudeHooks(path string, hooks []Hook) {
 	})
 }
 
+// RemoveHooks takes Agent Hangar's hooks out of a Claude Code settings.json and leaves the
+// owner's. Agent Hangar never writes through a link, so a linked file holds none of its hooks.
+func (s *Settings) RemoveHooks(path string) {
+	if !realFile(path) {
+		return
+	}
+	s.JSON(path, func(root *Object) {
+		current, found := root.Get("hooks")
+		if !found {
+			return
+		}
+		if rest, _ := withHooks(current, nil); len(rest.Keys()) > 0 {
+			root.Set("hooks", rest)
+		} else {
+			root.Delete("hooks")
+		}
+	})
+}
+
+// RemoveCodexHooks takes Agent Hangar's hooks out of Codex's hooks.json. Codex keys each trust
+// record by the hook's position, so an owner's hook that moves up takes its record along.
+// The records move first: until hooks.json changes, the old ones still match.
+func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
+	if !realFile(hooksPath) {
+		return
+	}
+	data, err := os.ReadFile(hooksPath)
+	if err != nil {
+		s.problem("couldn't read %s: %v", s.Placer.Show(hooksPath), err)
+		return
+	}
+	moved := map[string]string{}
+	decoded, _ := Decode(data)
+	root, _ := decoded.(*Object)
+	if root != nil {
+		current, _ := root.Get("hooks")
+		hooks, _ := current.(*Object)
+		if hooks != nil {
+			for _, event := range hooks.Keys() {
+				value, _ := hooks.Get(event)
+				groups, _ := value.([]any)
+				prefix := hooksPath + ":" + eventLabel(event) + ":"
+				kept := 0
+				for index, item := range groups {
+					var handlers []any
+					if group, isGroup := item.(*Object); isGroup {
+						raw, _ := group.Get("hooks")
+						handlers, _ = raw.([]any)
+					}
+					ours, theirs := false, 0
+					for position, handler := range handlers {
+						if isHangarHandler(handler) {
+							ours = true
+							continue
+						}
+						moved[fmt.Sprintf("%s%d:%d", prefix, index, position)] = fmt.Sprintf("%s%d:%d", prefix, kept, theirs)
+						theirs++
+					}
+					if !ours || theirs > 0 {
+						kept++
+					}
+				}
+			}
+		}
+	}
+	config := map[string]any{}
+	if realFile(configPath) {
+		if original, err := os.ReadFile(configPath); err == nil && toml.Unmarshal(original, &config) == nil {
+			records, _ := tomlLookup(config, TOMLEntry{Table: []string{"hooks"}, Key: "state"})
+			state, _ := records.(map[string]any)
+			var carried []TOMLEntry
+			for _, from := range sortedKeys(moved) {
+				record, found := state[from].(map[string]any)
+				if to := moved[from]; found && to != from {
+					for _, key := range []string{"trusted_hash", "enabled"} {
+						if value, set := record[key]; set {
+							carried = append(carried, TOMLEntry{Table: []string{"hooks", "state", to}, Key: key, Value: value})
+						}
+					}
+				}
+			}
+			before := len(s.Problems)
+			if s.TOML(configPath, carried); len(s.Problems) > before {
+				return
+			}
+		}
+	}
+	s.JSON(hooksPath, func(root *Object) {
+		current, found := root.Get("hooks")
+		if !found {
+			return
+		}
+		if rest, _ := withHooks(current, nil); len(rest.Keys()) > 0 {
+			root.Set("hooks", rest)
+		} else {
+			root.Delete("hooks")
+		}
+	})
+}
+
+// RemoveAntigravityHooks takes Agent Hangar's entry out of Antigravity's hooks.json.
+func (s *Settings) RemoveAntigravityHooks(path string) {
+	if !realFile(path) {
+		return
+	}
+	s.JSON(path, func(root *Object) { root.Delete("hangar") })
+}
+
+func realFile(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 var upperRe = regexp.MustCompile(`([A-Z])`)
 
 // eventLabel turns SessionStart into session_start, the form Codex uses in trust keys.

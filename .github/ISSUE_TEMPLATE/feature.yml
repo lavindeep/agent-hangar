@@ -1,6 +1,6 @@
 name: Feature request
 description: Something Agent Hangar should do.
-labels: [enhancement]
+labels: [enhancement, needs-triage]
 body:
   - type: textarea
     id: problem

@@ -1,0 +1,35 @@
+# Security policy
+
+## Report a vulnerability
+
+Report a vulnerability privately with the **Report a vulnerability** button on the repository's [Security tab](https://github.com/lavindeep/agent-hangar/security). Do not open a public issue.
+
+Include the version from `hangar version`, your operating system, and the steps that show the problem.
+
+## Supported versions
+
+Only the latest release receives security fixes. Until the first release, fixes land on `main`.
+
+## What each protection covers
+
+- **The dashboard.** The dashboard listens on `127.0.0.1` only. It checks the `Host` header against an allow-list, which blocks DNS rebinding, and every request that changes something needs a token that the page gets when it loads.
+- **Access from another device.** Reaching the dashboard from another device is off until you run `tailscale serve` and `hangar allow <name>`. Anyone who can open that address can accept changes.
+- **The secret check.** The secret check looks for well-known key formats and holds a match on its machine. It is a safety net, and it can miss a secret in an unusual format.
+- **The agent guard.** A hook in each tool and a terminal check stop an agent that follows instructions. An agent runs as you, so the guard is not a security boundary against a hostile process.
+- **Changes that wait.** Each machine pushes its changes that wait to your repository under `refs/hangar/`, outside the `main` branch, so that you can review them from any machine. Keep that repository private.
+- **Imported skills.** Importing a skill from someone else's repository copies code that agents will run. Agent Hangar pins the copy to a commit, holds it until a person accepts it, and shows where it came from.
+
+## In scope
+
+Report anything that lets:
+
+- Content spread to another machine without being accepted.
+- A file of yours be overwritten or deleted without a backup or a choice.
+- A held secret be uploaded.
+- Agent Hangar write outside the library and the tool folders it manages.
+- A web page reach the local dashboard.
+
+## Out of scope
+
+- A process that already runs as you and gets around the agent guard. The guard is a guardrail, as described above.
+- A secret in a format that the secret check does not know. Open a normal issue to ask for a new format.

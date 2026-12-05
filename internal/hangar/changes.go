@@ -173,7 +173,7 @@ func (d *Hangar) keepHere(p pendingItem, l *local) error {
 	if p.Origin != "found" {
 		return fmt.Errorf("%s is the library's own file, edited in place, so it can't stay on one machine only. Discard the edit, or give this target its own copy first", p.Item)
 	}
-	if !contains(l.KeepLocal, p.Item) {
+	if !slices.Contains(l.KeepLocal, p.Item) {
 		l.KeepLocal = append(l.KeepLocal, p.Item)
 	}
 	return nil
@@ -365,12 +365,7 @@ func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) 
 		}
 		if by == Auto {
 			// The library can have moved since this machine looked: fetched again, or on a retry.
-			m := manifest.New()
-			if data, found := d.show(base, manifest.File); found {
-				if parsed, err := manifest.Parse(data); err == nil {
-					m = parsed
-				}
-			}
+			m, _ := d.readManifest(base)
 			if m.Mode != manifest.ModeAuto || d.rev(base+":"+item) != p.Base {
 				return "", fmt.Errorf("%s now needs a person: the mode or the accepted version changed", item)
 			}
@@ -401,13 +396,9 @@ func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) 
 			}
 			// A new instructions file is read by nothing until it is assigned. The first
 			// one becomes the default. A later one stays with the targets it was found on.
-			m := manifest.New()
-			if data, found := d.show(base, manifest.File); found {
-				parsed, err := manifest.Parse(data)
-				if err != nil {
-					return err
-				}
-				m = parsed
+			m, err := d.readManifest(base)
+			if err != nil {
+				return err
 			}
 			if m.Instructions.Default == "" {
 				m.Instructions.Default = name
@@ -434,10 +425,6 @@ func firstFailure(p pendingItem) string {
 	return "it didn't pass its checks"
 }
 
-// autoAccept accepts this machine's own edits in auto mode. It takes only edits to library
-// files that pass every check and have sat untouched for the quiet period, so a file an
-// agent is still writing isn't taken half done. Files the machine had of its own, and the
-// manifest, always wait for a person. It reports whether anything was accepted.
 // acceptSeparate commits a machine's own instructions file under a new name and points the
 // tools it was found on at it.
 func (d *Hangar) acceptSeparate(base, source, machine, from string, p pendingItem, targets []api.Target) (string, error) {
@@ -459,13 +446,9 @@ func (d *Hangar) acceptSeparate(base, source, machine, from string, p pendingIte
 	for n := 2; d.rev(base+":instructions/"+name) != ""; n++ {
 		name = fmt.Sprintf("%s-%d.md", stem, n)
 	}
-	m := manifest.New()
-	if data, found := d.show(base, manifest.File); found {
-		parsed, err := manifest.Parse(data)
-		if err != nil {
-			return "", err
-		}
-		m = parsed
+	m, err := d.readManifest(base)
+	if err != nil {
+		return "", err
 	}
 	for _, id := range p.LiveOn {
 		if err := m.SetInstructions("target", id, name); err != nil {
@@ -483,6 +466,7 @@ func (d *Hangar) acceptSeparate(base, source, machine, from string, p pendingIte
 	})
 }
 
+// autoAccept takes eligible edits after the quiet period and reports the next time to check.
 func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time) {
 	for _, p := range s.State.Pending {
 		if p.Origin != "edit" || p.Held || p.Item == manifest.File {

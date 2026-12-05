@@ -149,38 +149,22 @@ func (s *Server) Handler() http.Handler {
 	get("/api/history/diff", func(r *http.Request) (any, error) { return s.d.HistoryDiff(r.URL.Query().Get("commit")) })
 	get("/api/library/file", func(r *http.Request) (any, error) { return s.d.File(r.URL.Query().Get("path")) })
 
-	type decision struct {
-		IDs      []string          `json:"ids"`
-		Versions map[string]string `json:"versions"`
+	postDecision := func(pattern string, decide func([]string, map[string]string) error) {
+		post(pattern, func(r *http.Request) error {
+			var body struct {
+				IDs      []string          `json:"ids"`
+				Versions map[string]string `json:"versions"`
+			}
+			if err := decode(r, &body); err != nil {
+				return err
+			}
+			return decide(body.IDs, body.Versions)
+		})
 	}
-	post("/api/changes/accept", func(r *http.Request) error {
-		var body decision
-		if err := decode(r, &body); err != nil {
-			return err
-		}
-		return s.d.Accept(body.IDs, body.Versions)
-	})
-	post("/api/changes/accept-separate", func(r *http.Request) error {
-		var body decision
-		if err := decode(r, &body); err != nil {
-			return err
-		}
-		return s.d.AcceptSeparate(body.IDs, body.Versions)
-	})
-	post("/api/changes/discard", func(r *http.Request) error {
-		var body decision
-		if err := decode(r, &body); err != nil {
-			return err
-		}
-		return s.d.Discard(body.IDs, body.Versions)
-	})
-	post("/api/changes/keep-local", func(r *http.Request) error {
-		var body decision
-		if err := decode(r, &body); err != nil {
-			return err
-		}
-		return s.d.KeepLocal(body.IDs, body.Versions)
-	})
+	postDecision("/api/changes/accept", s.d.Accept)
+	postDecision("/api/changes/accept-separate", s.d.AcceptSeparate)
+	postDecision("/api/changes/discard", s.d.Discard)
+	postDecision("/api/changes/keep-local", s.d.KeepLocal)
 	post("/api/changes/offer", func(r *http.Request) error {
 		var body struct {
 			Machine string `json:"machine"`

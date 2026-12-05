@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -130,9 +131,9 @@ func reaches(states []machineState, from string, p pendingItem, kind, name strin
 			case kind == "instructions":
 				gets = gets || (t.Instructions != nil && *t.Instructions == name)
 			case kind == "skill":
-				gets = gets || contains(t.Skills, name)
+				gets = gets || slices.Contains(t.Skills, name)
 			case kind == "agent":
-				gets = gets || contains(t.Agents, name)
+				gets = gets || slices.Contains(t.Agents, name)
 			}
 		}
 		if gets {
@@ -190,7 +191,7 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) api.L
 	for _, name := range sortedKeys(lib.Skills) {
 		skill := api.Skill{
 			Name: name, Only: onlyOrNil(m.Skills[name].Only),
-			Recipients: holders(func(t api.Target) bool { return contains(t.Skills, name) }),
+			Recipients: holders(func(t api.Target) bool { return slices.Contains(t.Skills, name) }),
 		}
 		if data, found := d.show(head, "skills/"+name+"/SKILL.md"); found {
 			skill.Description = checks.Frontmatter(data)["description"]
@@ -207,7 +208,7 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) api.L
 		name := strings.TrimSuffix(file, ".md")
 		out.Agents = append(out.Agents, api.AgentFile{
 			Name: name, Only: onlyOrNil(m.Agents[name].Only),
-			Recipients: holders(func(t api.Target) bool { return contains(t.Agents, name) }),
+			Recipients: holders(func(t api.Target) bool { return slices.Contains(t.Agents, name) }),
 		})
 	}
 	for _, file := range sortedKeys(lib.Settings) {
@@ -241,9 +242,6 @@ func onlyOrNil(only []string) []string {
 
 // history lists the newest accepted commits, newest first.
 func (d *Hangar) history(head string) []api.HistoryEntry {
-	trailer := func(key string) string {
-		return "%(trailers:key=Hangar-" + key + ",valueonly=true,separator=%x20)"
-	}
 	format := "%x1e%H%x1f%s%x1f%aI%x1f%an%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f"
 	out, err := d.repo.Run("log", "-n", "200", "--name-only", "--no-renames", "--format="+format, head)
 	entries := []api.HistoryEntry{}

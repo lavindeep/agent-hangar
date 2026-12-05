@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 
@@ -217,6 +216,10 @@ func (d *Hangar) advance(to string) error {
 	return nil
 }
 
+func trailer(key string) string {
+	return "%(trailers:key=Hangar-" + key + ",valueonly=true,separator=%x20)"
+}
+
 // taken reports what the library accepted from one machine in the commits after from, up
 // to to: the commits, and each offer ("item@version") an acceptance used up. A report from
 // that machine that still lists such an offer was written before the acceptance.
@@ -224,9 +227,6 @@ func (d *Hangar) taken(machine, from, to string) (commits []string, offers map[s
 	offers = map[string]bool{}
 	if from == "" || to == "" {
 		return nil, offers
-	}
-	trailer := func(key string) string {
-		return "%(trailers:key=Hangar-" + key + ",valueonly=true,separator=%x20)"
 	}
 	out, err := d.repo.Run("log", "--format=%H%x1f"+trailer("Machine")+"%x1f"+trailer("Took")+"%x1e", from+".."+to)
 	if err != nil {
@@ -496,14 +496,9 @@ func (d *Hangar) commitOn(base, message string, who signature, edit func(ix *ind
 }
 
 func message(subject string, trailers map[string]string) string {
-	keys := make([]string, 0, len(trailers))
-	for key := range trailers {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
 	var out strings.Builder
 	out.WriteString(subject + "\n\n")
-	for _, key := range keys {
+	for _, key := range sortedKeys(trailers) {
 		if trailers[key] != "" {
 			out.WriteString("Hangar-" + key + ": " + trailers[key] + "\n")
 		}

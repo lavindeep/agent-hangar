@@ -3,9 +3,11 @@ package hangar
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -116,17 +118,28 @@ type accepted struct {
 	Settings     map[string]bool
 }
 
+// readManifest returns review-mode defaults when the manifest is missing or invalid.
+// Callers that change the library also need the parse error.
+func (d *Hangar) readManifest(commit string) (manifest.Manifest, error) {
+	data, found := d.show(commit, manifest.File)
+	if !found {
+		return manifest.New(), nil
+	}
+	m, err := manifest.Parse(data)
+	if err != nil {
+		return manifest.New(), err
+	}
+	return m, nil
+}
+
 func (d *Hangar) accepted(commit string) (accepted, error) {
+	m, err := d.readManifest(commit)
 	out := accepted{
-		Manifest:     manifest.New(),
+		Manifest:     m,
 		Instructions: map[string]bool{}, Skills: map[string]bool{}, Agents: map[string]bool{}, Settings: map[string]bool{},
 	}
-	if data, found := d.show(commit, manifest.File); found {
-		parsed, err := manifest.Parse(data)
-		if err != nil {
-			return out, err
-		}
-		out.Manifest = parsed
+	if err != nil {
+		return out, err
 	}
 	for _, path := range d.treeFiles(commit) {
 		parts := strings.Split(path, "/")
@@ -177,10 +190,8 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	var result applyResult
 	problem := func(format string, args ...any) {
 		message := fmt.Sprintf(format, args...)
-		for _, existing := range result.Problems {
-			if existing == message {
-				return
-			}
+		if slices.Contains(result.Problems, message) {
+			return
 		}
 		result.Problems = append(result.Problems, message)
 	}
@@ -318,13 +329,8 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	return result
 }
 
-func sortedKeys(set map[string]bool) []string {
-	keys := make([]string, 0, len(set))
-	for key := range set {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
+func sortedKeys[V any](set map[string]V) []string {
+	return slices.Sorted(maps.Keys(set))
 }
 
 func realFile(path string) bool {

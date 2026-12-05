@@ -20,12 +20,23 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Tune Windows Git and temp path
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Test-Path 'C:\Program Files\Git\mingw64\bin\git.exe') {
+            'C:\Program Files\Git\mingw64\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8NoBOM -Append
+          }
+          $tmp = Join-Path $env:RUNNER_TEMP 'tmp'
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          "TEMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8NoBOM -Append
+          "TMP=$tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8NoBOM -Append
       - name: Check formatting
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -count=1 ./...
 
   web:
     runs-on: ubuntu-latest

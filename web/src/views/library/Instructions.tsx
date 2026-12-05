@@ -1,6 +1,7 @@
+import { FileText, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { tools, type InstructionsRule } from "../../api/client";
-import { Button, fieldLook } from "../../components/ui";
+import { Button, Chip, IconButton, fieldLook } from "../../components/ui";
 import { href, useHangar } from "../../lib/hangar";
 import { bytes, machineName, parseSelector, places, targetLabel, toolNames } from "../../lib/words";
 import { Lines, Section, fileLink } from "./parts";
@@ -9,12 +10,9 @@ export function Instructions() {
   const hangar = useHangar();
   const { instructions, assignment } = hangar.overview.library;
   return (
-    <Section
-      title="Instructions"
-      intro="The file each tool reads at the start of every session. Every tool reads the default unless you give it a different one."
-    >
+    <Section id="instructions" icon={FileText} title="Instructions" intro="The file each tool reads at the start of every session.">
       {instructions.length === 0 ? (
-        <p className="text-soft">
+        <p className="px-5 py-4 text-muted">
           The library has no instructions file yet. Import one below, or accept one that a machine
           already has from Changes.
         </p>
@@ -24,7 +22,7 @@ export function Instructions() {
             <thead>
               <tr>
                 <th scope="col" className="w-[36%]">File</th>
-                <th scope="col" className="w-[24%]">Size</th>
+                <th scope="col" className="w-[12%]">Size</th>
                 <th scope="col">Read by</th>
               </tr>
             </thead>
@@ -35,9 +33,9 @@ export function Instructions() {
                     <a href={href("library", `instructions/${file}`)} className={fileLink}>
                       {file}
                     </a>
-                    {file === assignment.default && <span className="ml-2.5 text-sm text-soft">the default</span>}
+                    {file === assignment.default && <Chip className="ml-2">Default</Chip>}
                   </td>
-                  <td data-label="Size" className="whitespace-nowrap text-soft">
+                  <td data-label="Size" className="whitespace-nowrap text-muted tabular-nums">
                     {bytes(size)}
                   </td>
                   <td data-label="Read by">
@@ -102,25 +100,26 @@ function Rules({ files }: { files: string[] }) {
   );
 
   return (
-    <div className="mt-8">
-      <h3 className="text-lg font-semibold">Who reads which file</h3>
-      <p className="mt-1 max-w-[70ch] text-soft">
-        The most specific line wins: one tool on one machine, then a machine, then a tool, then the
-        default.
-      </p>
-      <table className="rows mt-4 max-w-[52rem]">
+    <div className="border-t border-line">
+      <div className="px-4 pt-4 sm:px-5">
+        <h3 className="font-semibold">Who reads which file</h3>
+        <p className="max-w-[70ch] text-sm text-muted">
+          The most specific line wins: one tool on one machine, then a machine, then a tool, then the default.
+        </p>
+      </div>
+      <table className="rows mt-2">
         <thead>
           <tr>
             <th scope="col" className="w-[44%]">Who</th>
             <th scope="col" className="w-[28%]">Reads</th>
-            <th scope="col">
+            <th scope="col" className="w-[4.5rem]">
               <span className="sr-only">Remove</span>
             </th>
           </tr>
         </thead>
         <tbody>
-          <tr>
-            <td className="font-semibold">Everything else</td>
+          <tr className="[&>td]:align-middle max-md:[&>td]:items-center">
+            <td className="font-medium">Everything else</td>
             <td data-label="Reads">
               {picker("The default file", assignment.default, (file) =>
                 void assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}.`),
@@ -129,22 +128,22 @@ function Rules({ files }: { files: string[] }) {
             <td />
           </tr>
           {exceptions.map(({ who, ...rule }) => (
-            <tr key={`${rule.scope}:${rule.key}`}>
-              <td className="font-semibold">{who}</td>
+            <tr key={`${rule.scope}:${rule.key}`} className="[&>td]:align-middle max-md:[&>td]:items-center">
+              <td className="font-medium">{who}</td>
               <td data-label="Reads">
                 {picker(`The file that ${who} reads`, rule.file, (file) =>
                   void assign({ ...rule, file }, `Changed. ${who} now reads ${file}.`),
                 )}
               </td>
-              <td>
-                <Button
+              <td className="text-right">
+                <IconButton
+                  icon={X}
+                  label={`Remove the exception for ${who}`}
                   disabled={busy}
                   onClick={() =>
                     void assign({ ...rule, file: null }, `Removed. ${who} goes back to the next line that fits.`)
                   }
-                >
-                  Remove exception
-                </Button>
+                />
               </td>
             </tr>
           ))}
@@ -188,7 +187,7 @@ function AddException({
 
   return (
     <form
-      className="mt-5 flex flex-wrap items-end gap-3"
+      className="flex flex-wrap items-end gap-3 border-t border-line bg-bg/50 px-4 py-4 sm:px-5"
       onSubmit={(event) => {
         event.preventDefault();
         if (!rule || !chosenFile) return;
@@ -198,7 +197,7 @@ function AddException({
       }}
     >
       <label className="flex min-w-0 flex-col gap-1">
-        <span className="text-sm text-soft">Give a tool or a machine a different file</span>
+        <span className="text-xs font-medium text-muted">Give a tool or a machine a different file</span>
         <select value={who} onChange={(event) => setWho(event.target.value)} className={fieldLook}>
           <option value="">Choose who</option>
           {groups.map((group) => (
@@ -215,14 +214,14 @@ function AddException({
         </select>
       </label>
       <label className="flex min-w-0 flex-col gap-1">
-        <span className="text-sm text-soft">File it reads</span>
+        <span className="text-xs font-medium text-muted">File it reads</span>
         <select value={chosenFile} onChange={(event) => setFile(event.target.value)} className={fieldLook}>
           {files.map((each) => (
             <option key={each}>{each}</option>
           ))}
         </select>
       </label>
-      <Button type="submit" disabled={!rule || hangar.busy}>
+      <Button type="submit" icon={Plus} disabled={!rule || hangar.busy}>
         Add exception
       </Button>
     </form>

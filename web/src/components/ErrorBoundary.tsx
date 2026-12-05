@@ -1,4 +1,6 @@
 import { Component, type ReactNode } from "react";
+import { TriangleAlert } from "lucide-react";
+import { Button, Direction } from "./ui";
 
 // Without this, one bad value from the program leaves a blank page with no way forward.
 export class ErrorBoundary extends Component<{ children: ReactNode }, { message: string | null }> {
@@ -11,16 +13,15 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { message:
   render() {
     if (this.state.message === null) return this.props.children;
     return (
-      <main className="mx-auto max-w-xl px-6 py-24">
-        <h1 className="text-2xl font-bold">The dashboard couldn't show this page</h1>
-        <p className="mt-3">
-          Your files and the library are unaffected. Reload the page. If it happens again, run{" "}
-          <code className="font-mono">hangar status</code> in a terminal and report what the dashboard said:
-        </p>
-        <pre className="mt-4 overflow-x-auto font-mono text-sm">{this.state.message}</pre>
-        <button type="button" className="mt-6 underline" onClick={() => window.location.reload()}>
-          Reload
-        </button>
+      <main>
+        <Direction level="h1" icon={TriangleAlert} title="The dashboard couldn't show this page">
+          <p className="text-fg">
+            Your files and the library are unaffected. Reload the page. If it happens again, run{" "}
+            <code className="font-mono">hangar status</code> in a terminal and report what the dashboard said:
+          </p>
+          <pre className="overflow-x-auto rounded-md bg-hover px-3.5 py-2.5 text-left font-mono text-sm">{this.state.message}</pre>
+          <Button onClick={() => window.location.reload()}>Reload</Button>
+        </Direction>
       </main>
     );
   }

@@ -60,32 +60,72 @@ function token(): string {
   return [...tags].findLast((tag) => tag.content)?.content ?? "";
 }
 
+/** A POST the server refused before acting, because this page's token is from an earlier run. */
+class OldToken extends Error {}
+
+// A restarted server has a new token, which it puts in the page it serves.
+async function renewToken() {
+  const page = await fetch(location.pathname, { signal: AbortSignal.timeout(10_000) }).then((response) => response.text());
+  const fresh = [...new DOMParser().parseFromString(page, "text/html").querySelectorAll<HTMLMetaElement>('meta[name="hangar-token"]')]
+    .findLast((tag) => tag.content)?.content;
+  if (!fresh) return;
+  const tag = document.createElement("meta");
+  tag.name = "hangar-token";
+  tag.content = fresh;
+  document.head.append(tag);
+}
+
+/** What a request that got no answer at all says, so the page can tell it from the server's errors. */
+export const unreachable = "Can't reach Agent Hangar.";
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // An action that timed out, even partway through its answer, may still have run, so it isn't
+  // called unreachable or unreadable.
+  const late = () => init?.method === "POST" && init.signal?.aborted === true;
+  const lateText = "Agent Hangar didn't answer in time. Its next report shows whether that went through.";
   const response = await fetch(path, init).catch(() => {
-    throw new Error("Agent Hangar isn't answering on this machine.");
+    throw new Error(late() ? lateText : unreachable);
   });
+  if (response.status === 403 && init?.method === "POST") {
+    const body: Partial<ApiError> = await response.json().catch(() => ({}));
+    throw new OldToken(body.error ?? "This page is out of date. Reload it.");
+  }
   if (!response.ok) {
     const body: Partial<ApiError> = await response.json().catch(() => ({}));
     throw new Error(body.error ?? `Agent Hangar answered with an error (${response.status}).`);
   }
   const body: Promise<T> = response.json();
   return body.catch(() => {
-    throw new Error("Agent Hangar sent an answer this page can't read. Reload the page.");
+    throw new Error(late() ? lateText : "Agent Hangar sent an answer this page can't read. Reload the page.");
   });
 }
 
+// A read that hangs is treated as no answer, so the page can say so and offer to retry.
 const get = <T>(path: string, query?: Record<string, string>) =>
-  request<T>(query ? `${path}?${new URLSearchParams(query)}` : path);
+  request<T>(query ? `${path}?${new URLSearchParams(query)}` : path, { signal: AbortSignal.timeout(10_000) });
 
-const post = <T = Overview>(path: string, body?: object) =>
-  request<T>(path, {
-    method: "POST",
-    headers: {
-      "X-Hangar-Token": token(),
-      ...(body && !(body instanceof FormData) && { "Content-Type": "application/json" }),
-    },
-    body: body instanceof FormData ? body : body && JSON.stringify(body),
-  });
+// After a restart of the server the page's token is stale; the server refuses before acting, so the
+// page takes the new token and sends once more. An action that hangs is given up on after a minute,
+// long enough for a slow fetch of the library, so the page stops waiting and its polls show the result.
+async function post<T = Overview>(path: string, body?: object): Promise<T> {
+  const send = () =>
+    request<T>(path, {
+      method: "POST",
+      signal: AbortSignal.timeout(60_000),
+      headers: {
+        "X-Hangar-Token": token(),
+        ...(body && !(body instanceof FormData) && { "Content-Type": "application/json" }),
+      },
+      body: body instanceof FormData ? body : body && JSON.stringify(body),
+    });
+  try {
+    return await send();
+  } catch (cause) {
+    if (!(cause instanceof OldToken)) throw cause;
+    await renewToken().catch(() => {});
+    return send();
+  }
+}
 
 const decide = (path: string) => (changes: Decided[]) =>
   post(path, {

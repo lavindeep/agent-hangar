@@ -270,7 +270,12 @@ func (s *Server) Handler() http.Handler {
 		return err
 	})
 	post("/api/sync", func(*http.Request) error {
-		_, err := s.d.Sync()
+		report, err := s.d.Sync()
+		// Offline, a check finds nothing new, which must not read as "no new changes".
+		if err == nil && !report.Online {
+			// Named, since the owner may be reading this on another device.
+			err = fmt.Errorf("%s couldn't reach the library's repository, so nothing new came in. Check its network, then try again.", s.d.Name())
+		}
 		return err
 	})
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {

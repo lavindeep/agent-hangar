@@ -1,3 +1,4 @@
+import { FolderOpen, FolderUp, Link2, Plus, Upload as UploadIcon } from "lucide-react";
 import { useState, type DragEvent } from "react";
 import type { Upload } from "../../api/client";
 import type { Overview } from "../../api/types";
@@ -87,10 +88,12 @@ async function fromDrop(entries: FileSystemEntry[]): Promise<Staged> {
 export function Import() {
   return (
     <Section
+      id="import"
+      icon={UploadIcon}
       title="Import"
-      intro="Add a skill, an instructions file or a subagent to the library. It waits in Changes for you to read first. Once you accept it, it reaches every machine within a minute."
+      intro="Add a skill, an instructions file or a subagent. It waits in Changes for you to read first, then reaches every machine within a minute of accepting."
     >
-      <div className="grid gap-x-10 gap-y-8 lg:grid-cols-2">
+      <div className="grid gap-x-8 gap-y-6 p-4 sm:p-5 lg:grid-cols-2">
         <FromFiles />
         <FromLink />
       </div>
@@ -135,16 +138,16 @@ function FromFiles() {
           {plural(staged.files.length, "file")} ready: {list(rest > 0 ? [...shown, `${rest} more`] : shown)}.
         </p>
         <fieldset>
-          <legend className="text-sm text-soft">What this is</legend>
+          <legend className="text-xs font-medium text-muted">What this is</legend>
           <div className="mt-1 flex flex-wrap gap-x-6">
             {kinds.map(({ kind, label }) => (
-              <label key={kind} className="flex min-h-8 items-center gap-2">
+              <label key={kind} className="flex min-h-9 items-center gap-2">
                 <input
                   type="radio"
                   name="kind"
                   checked={staged.kind === kind}
                   onChange={() => setStaged({ ...staged, kind })}
-                  className="size-4 accent-ink"
+                  className="size-4 accent-accent"
                 />
                 {label}
               </label>
@@ -152,17 +155,17 @@ function FromFiles() {
           </div>
         </fieldset>
         <label className="flex flex-col gap-1">
-          <span className="text-sm text-soft">Name in the library</span>
+          <span className="text-xs font-medium text-muted">Name in the library</span>
           <input
             required
             value={staged.name}
             onChange={(event) => setStaged({ ...staged, name: event.target.value })}
             className={cx(fieldLook, "max-w-[24rem]")}
           />
-          <span className="text-sm text-soft">{hint}</span>
+          <span className="text-xs text-faint">{hint}</span>
         </label>
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" look="solid" disabled={busy || !staged.name.trim()}>
+          <Button type="submit" look="primary" icon={Plus} disabled={busy || !staged.name.trim()}>
             Add to library
           </Button>
           <Button onClick={() => setStaged(null)}>Choose something else</Button>
@@ -180,14 +183,23 @@ function FromFiles() {
       onDragLeave={() => setOver(false)}
       onDrop={onDrop}
       className={cx(
-        "rounded-md border-[1.5px] border-dashed border-edge px-5 py-6",
-        over && "border-solid border-ink bg-attention-wash",
+        "flex flex-col items-center rounded-xl border-[1.5px] border-dashed border-line-strong px-5 py-7 text-center transition-[background-color,border-color] duration-200",
+        over && "border-accent bg-accent-wash",
       )}
     >
-      <p className="font-semibold">Drop a skill's folder here</p>
-      <p className="mt-1 text-soft">An instructions file or a subagent's Markdown file works too.</p>
-      {staged?.problem && <p className="mt-3 font-medium">{staged.problem}</p>}
-      <div className="mt-4 flex flex-wrap gap-2">
+      <span
+        aria-hidden="true"
+        className={cx(
+          "mb-3 grid size-10 place-items-center rounded-xl border border-line bg-raised text-muted shadow-(--shadow-card) transition-transform duration-200",
+          over && "-translate-y-1 text-accent",
+        )}
+      >
+        <FolderUp className="size-5" strokeWidth={1.75} />
+      </span>
+      <p className="font-medium">Drop a skill's folder here</p>
+      <p className="mt-0.5 text-sm text-muted">An instructions file or a subagent's Markdown file works too.</p>
+      {staged?.problem && <p className="mt-3 text-sm text-bad">{staged.problem}</p>}
+      <div className="mt-4 flex flex-wrap justify-center gap-2">
         <PickButton label="Choose a folder" folder onPick={(files) => setStaged(fromPicker(files))} />
         <PickButton label="Choose files" onPick={(files) => setStaged(fromPicker(files))} />
       </div>
@@ -198,7 +210,8 @@ function FromFiles() {
 /** A file input dressed as a button. The input stays in the page so the keyboard reaches it. */
 function PickButton({ label, folder = false, onPick }: { label: string; folder?: boolean; onPick: (files: FileList) => void }) {
   return (
-    <label className="inline-flex min-h-10 items-center rounded-md border border-edge px-3.5 font-medium hover:bg-ink/7 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ink sm:min-h-9">
+    <label className="inline-flex h-9 items-center gap-2 rounded-md border border-line-strong bg-raised px-3.5 font-medium shadow-(--shadow-card) transition-colors hover:bg-hover has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent max-sm:h-10">
+      <FolderOpen aria-hidden="true" className="size-4" />
       {label}
       <input
         type="file"
@@ -232,11 +245,11 @@ function FromLink() {
       }}
     >
       <label className="flex flex-col gap-1">
-        <span className="font-semibold">Or paste a link to a skill in a git repository</span>
-        <span className="text-soft">
-          Agent Hangar copies the skill into your library and pins it to the commit it is at now, so it
-          only changes when you import it again.
+        <span className="flex items-center gap-2 font-medium">
+          <Link2 aria-hidden="true" className="size-4 text-faint" />
+          Or paste a link to a skill in a git repository
         </span>
+        <span className="text-sm text-muted">It is pinned to its current commit until you import it again.</span>
         <input
           type="url"
           required
@@ -246,7 +259,7 @@ function FromLink() {
           className={cx(fieldLook, "mt-2")}
         />
       </label>
-      <Button type="submit" disabled={busy || !url.trim()} className="self-start">
+      <Button type="submit" icon={Link2} disabled={busy || !url.trim()} className="self-start">
         Import skill
       </Button>
     </form>

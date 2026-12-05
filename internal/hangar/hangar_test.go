@@ -19,7 +19,6 @@ type world struct {
 	t      *testing.T
 	root   string
 	remote string
-	now    time.Time
 }
 
 func newWorld(t *testing.T) *world {
@@ -30,7 +29,7 @@ func newWorld(t *testing.T) *world {
 		}
 	}
 	root := t.TempDir()
-	w := &world{t: t, root: root, remote: filepath.Join(root, "remote.git"), now: time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)}
+	w := &world{t: t, root: root, remote: filepath.Join(root, "remote.git")}
 	run(t, root, "git", "init", "--quiet", "--bare", "--initial-branch=main", w.remote)
 	return w
 }
@@ -61,7 +60,8 @@ func (w *world) machine(name string, files map[string]string) *machine {
 	}
 	env := Env{
 		Home: home, Dir: filepath.Join(w.root, name, "hangar"), Host: name + ".example.net", OS: runtime.GOOS,
-		Version: "test", Now: func() time.Time { return w.now },
+		// The real clock: auto mode compares it with the modification times of the files the test writes.
+		Version: "test", Now: time.Now,
 	}
 	d, err := Init(env, w.remote)
 	if err != nil {

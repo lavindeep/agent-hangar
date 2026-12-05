@@ -1,4 +1,5 @@
-import { createContext, use, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, type ReactNode, use, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import type { Api } from "../api/client";
 import type { Overview } from "../api/types";
 import type { Index } from "./words";
@@ -9,8 +10,17 @@ export interface Hangar extends Index {
   now: number;
   /** True while a decision is on its way to the server. */
   busy: boolean;
-  /** Runs one action, shows `done` when it worked, and resolves to whether it did. */
-  act: (run: (api: Api) => Promise<Overview>, done: (overview: Overview) => string) => Promise<boolean>;
+  /**
+   * Runs one action, shows `done` when it worked, and resolves to whether it did. A `{ quiet }`
+   * result is only announced, for an outcome the place it was asked from already shows. A
+   * `findings` result is a list whose rows carry their own icons, with the words to announce. A
+   * `still` action applies its result without a transition, so nothing on the page stops taking clicks.
+   */
+  act: (
+    run: (api: Api) => Promise<Overview>,
+    done: (overview: Overview) => ReactNode | { quiet: string } | { findings: ReactNode; spoken: string },
+    options?: { still?: boolean },
+  ) => Promise<boolean>;
 }
 
 export const HangarContext = createContext<Hangar | null>(null);
@@ -34,20 +44,45 @@ export function useOverview(api: Api) {
   });
   // A poll that started before a POST finished would put the old state back.
   const generation = useRef(0);
+  // Polls can overlap on a flaky network, so an answer counts only if no later one has landed.
+  const asked = useRef(0);
+  const answered = useRef(0);
+
+  // The server answers one request at a time, so a read behind a slow check would time out and
+  // look like an outage. Polls wait while an action runs, and what one says meanwhile is dropped.
+  const acting = useRef(0);
 
   const refresh = useCallback(async () => {
+    if (acting.current > 0) return;
     const started = generation.current;
+    const turn = ++asked.current;
+    const isLatest = () => {
+      if (acting.current > 0 || started !== generation.current || turn <= answered.current) return false;
+      answered.current = turn;
+      return true;
+    };
     try {
       const overview = await api.overview();
-      if (started === generation.current) setState({ overview, error: null });
+      if (isLatest()) setState({ overview, error: null });
     } catch (cause) {
-      if (started === generation.current) setState((last) => ({ ...last, error: errorText(cause) }));
+      if (isLatest()) setState((last) => ({ ...last, error: errorText(cause) }));
     }
   }, [api]);
 
-  const apply = useCallback((overview: Overview) => {
+  const during = useCallback(async <T,>(action: Promise<T>) => {
+    acting.current += 1;
+    try {
+      return await action;
+    } finally {
+      acting.current -= 1;
+    }
+  }, []);
+
+  const apply = useCallback((overview: Overview, still = false) => {
     generation.current += 1;
-    setState({ overview, error: null });
+    const update = () => setState({ overview, error: null });
+    if (still) update();
+    else transition(update);
   }, []);
 
   useEffect(() => {
@@ -66,7 +101,7 @@ export function useOverview(api: Api) {
     };
   }, [refresh]);
 
-  return { ...state, apply, refresh };
+  return { ...state, apply, refresh, during };
 }
 
 /** The current time, moved on often enough for "3 minutes ago" to stay true. */
@@ -117,9 +152,29 @@ export const href = (tab: Tab, item?: string) =>
   item ? `#/${tab}/${encodeURIComponent(item)}` : `#/${tab}`;
 
 const subscribeToHash = (onChange: () => void) => {
-  window.addEventListener("hashchange", onChange);
-  return () => window.removeEventListener("hashchange", onChange);
+  const changed = () => transition(onChange);
+  window.addEventListener("hashchange", changed);
+  return () => window.removeEventListener("hashchange", changed);
 };
+
+/** Runs a state change as a view transition, so what changed cross-fades and moves into place. */
+export function transition(update: () => void, type?: string) {
+  // Engines without transition types would run a typed one with the default page cross-fade.
+  const unsupported =
+    !document.startViewTransition || (type !== undefined && !("types" in ViewTransition.prototype));
+  // A transition takes the taps meant for an open dialog, and the page behind it is out of view.
+  const covered = document.querySelector("dialog:modal") !== null;
+  if (unsupported || covered || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    update();
+    return;
+  }
+  const run = () => flushSync(update);
+  // A transition cut short by the next one still applies its update; only the animation is skipped.
+  document.startViewTransition(type ? { update: run, types: [type] } : run).ready.catch(() => {});
+}
+
+/** A view-transition-name for a row, so it slides into place when the rows around it change. */
+export const rowName = (id: string) => `row-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
 export function useRoute(): { tab: Tab; item: string | null } {
   const hash = useSyncExternalStore(subscribeToHash, () => location.hash);
@@ -133,4 +188,39 @@ function decode(part: string): string | null {
   } catch {
     return null;
   }
+}
+
+let decided = false;
+
+/** Notes that a decision ran, so focus on the body afterwards means its button went away. */
+export function noteDecision() {
+  decided = true;
+}
+
+let followed = false;
+
+/** Notes that the owner followed a link to a change from outside the page, so its heading takes focus. */
+export function noteFollow() {
+  followed = true;
+}
+
+/**
+ * Moves focus to the heading of the change that just opened when it was followed to or focus was lost: the
+ * decided change's button is gone, or a phone hid the row that was picked.
+ */
+export function useFocusWhenLost(key?: unknown) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    const active = document.activeElement;
+    // A fresh page also has focus on the body, but only a decision can take it away.
+    const dropped = decided && (!active || active === document.body);
+    const follow = followed;
+    followed = false;
+    const lost = follow || dropped || (active instanceof HTMLElement && active !== document.body && !active.checkVisibility());
+    if (!lost) return;
+    // On a phone the list can show instead of this pane; its heading takes focus then.
+    const target = heading.current?.checkVisibility() ? heading.current : document.querySelector<HTMLElement>("main h1[tabindex]");
+    target?.focus({ preventScroll: true });
+  }, [key]);
+  return heading;
 }

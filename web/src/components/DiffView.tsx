@@ -1,7 +1,8 @@
+import { ChevronRight, FileText, RotateCw } from "lucide-react";
 import { useMemo } from "react";
 import type { Diff, DiffFile, FileStatus } from "../api/types";
 import type { Loaded } from "../lib/hangar";
-import { Button, cx } from "./ui";
+import { Button, Chip, cx, type Tone } from "./ui";
 
 type Line =
   | { kind: "hunk"; start: number; section: string }
@@ -39,78 +40,120 @@ export function parsePatch(patch: string): Line[] {
   });
 }
 
-const statusWords: Record<FileStatus, string> = {
-  added: "New file",
-  modified: "Changed",
-  deleted: "Deleted",
+const statusChips: Record<FileStatus, { label: string; tone: Tone }> = {
+  added: { label: "New", tone: "ok" },
+  modified: { label: "Changed", tone: "neutral" },
+  deleted: { label: "Deleted", tone: "bad" },
 };
 
 const signs = { add: "+", del: "−", context: "" };
-const number = "w-[4ch] select-none px-1.5 text-right align-top text-soft/80 tabular-nums";
+const number = "w-[4.5ch] select-none px-2 text-right align-top text-faint tabular-nums";
+
+/** Five squares in green and red, in proportion to the lines added and removed. */
+function Spread({ added, removed }: { added: number; removed: number }) {
+  const total = added + removed;
+  const green = total === 0 ? 0 : Math.round((added / total) * 5);
+  return (
+    <span aria-hidden="true" className="flex gap-px">
+      {Array.from({ length: 5 }, (_, index) => (
+        <span
+          key={index}
+          className={cx("size-2 rounded-[2px]", total === 0 ? "bg-hover" : index < green ? "bg-add" : "bg-del")}
+        />
+      ))}
+    </span>
+  );
+}
 
 function FileDiff({ file }: { file: DiffFile }) {
   const lines = useMemo(() => parsePatch(file.patch), [file.patch]);
   const added = lines.filter((line) => line.kind === "add").length;
   const removed = lines.filter((line) => line.kind === "del").length;
+  const slash = file.path.lastIndexOf("/");
+  const chip = statusChips[file.status];
   return (
-    <details open className="group overflow-hidden rounded-md border border-line">
-      <summary className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 bg-paper px-3 py-2 -outline-offset-2 group-open:border-b group-open:border-line">
-        <span className="font-mono text-sm font-bold [overflow-wrap:anywhere]">{file.path}</span>
-        <span className="text-sm text-soft">{statusWords[file.status]}</span>
+    <details open className="group overflow-hidden rounded-lg border border-line bg-panel shadow-(--shadow-card)">
+      <summary className="flex min-h-11 items-center gap-2.5 bg-bg/60 px-3 py-2 -outline-offset-2 transition-colors hover:bg-hover group-open:border-b group-open:border-line">
+        <ChevronRight
+          aria-hidden="true"
+          className="size-4 shrink-0 text-faint transition-transform duration-200 group-open:rotate-90"
+        />
+        <FileText aria-hidden="true" className="size-4 shrink-0 text-muted" />
+        <span className="min-w-0 font-mono text-[0.8125rem] [overflow-wrap:anywhere]">
+          {slash >= 0 && <span className="text-faint">{file.path.slice(0, slash + 1)}</span>}
+          <span className="font-medium">{file.path.slice(slash + 1)}</span>
+        </span>
+        <Chip tone={chip.tone}>{chip.label}</Chip>
         {!file.binary && (
-          <span className="ml-auto font-mono text-sm">
-            <span className="text-add">+{added}</span> <span className="text-del">−{removed}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-2 font-mono text-xs tabular-nums">
+            <span className="text-add">+{added}</span>
+            <span className="text-del">−{removed}</span>
+            <Spread added={added} removed={removed} />
           </span>
         )}
       </summary>
       {file.binary ? (
-        <p className="px-3 py-3 text-soft">This is a binary file, so there is no text to compare.</p>
+        <p className="px-4 py-3 text-muted">This is a binary file, so there is no text to compare.</p>
       ) : lines.length === 0 ? (
-        <p className="px-3 py-3 text-soft">The file is empty.</p>
+        <p className="px-4 py-3 text-muted">The file is empty.</p>
       ) : (
-        <table className="w-full border-collapse font-mono text-sm leading-[1.55]">
-          <tbody>
-            {lines.map((line, index) =>
-              line.kind === "hunk" ? (
-                <tr key={index} className="bg-paper text-soft">
-                  <td colSpan={4} className="px-3 py-1 font-sans">
-                    Line {line.start}
-                    {line.section && <span className="ml-3 font-mono">{line.section}</span>}
-                  </td>
-                </tr>
-              ) : line.kind === "note" ? (
-                <tr key={index} className="text-soft">
-                  <td colSpan={4} className="px-3 py-0.5 font-sans">
-                    {line.text}
-                  </td>
-                </tr>
-              ) : (
-                <tr
-                  key={index}
-                  className={cx(
-                    line.kind === "add" && "bg-add-wash",
-                    line.kind === "del" && "bg-del-wash",
-                  )}
-                >
-                  <td className={cx(number, "max-sm:hidden")}>{"old" in line && line.old}</td>
-                  <td className={number}>{"new" in line && line.new}</td>
-                  <td
-                    className={cx(
-                      "w-[2ch] select-none text-center align-top font-bold",
-                      line.kind === "add" && "text-add",
-                      line.kind === "del" && "text-del",
-                    )}
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse font-mono text-[0.8125rem] leading-[1.6]">
+            <tbody>
+              {lines.map((line, index) =>
+                line.kind === "hunk" ? (
+                  <tr key={index} className="bg-accent-wash/60 text-faint">
+                    <td colSpan={4} className="px-3 py-1 text-xs">
+                      <span className="font-sans">Line {line.start}</span>
+                      {line.section && <span className="ml-3 text-muted">{line.section}</span>}
+                    </td>
+                  </tr>
+                ) : line.kind === "note" ? (
+                  <tr key={index} className="text-faint">
+                    <td colSpan={4} className="px-3 py-0.5 font-sans text-xs">
+                      {line.text}
+                    </td>
+                  </tr>
+                ) : (
+                  <tr
+                    key={index}
+                    className={cx(line.kind === "add" && "bg-add-wash", line.kind === "del" && "bg-del-wash")}
                   >
-                    {signs[line.kind]}
-                  </td>
-                  <td className="py-px pr-3 whitespace-pre-wrap [overflow-wrap:anywhere]">
-                    {line.text || " "}
-                  </td>
-                </tr>
-              ),
-            )}
-          </tbody>
-        </table>
+                    <td
+                      className={cx(
+                        number,
+                        "max-sm:hidden",
+                        line.kind === "add" && "bg-add-strong/50",
+                        line.kind === "del" && "bg-del-strong/50",
+                      )}
+                    >
+                      {"old" in line && line.old}
+                    </td>
+                    <td
+                      className={cx(
+                        number,
+                        line.kind === "add" && "bg-add-strong/50",
+                        line.kind === "del" && "bg-del-strong/50",
+                      )}
+                    >
+                      {"new" in line && line.new}
+                    </td>
+                    <td
+                      className={cx(
+                        "w-[2.5ch] select-none text-center align-top",
+                        line.kind === "add" && "text-add",
+                        line.kind === "del" && "text-del",
+                      )}
+                    >
+                      {signs[line.kind]}
+                    </td>
+                    <td className="py-px pr-4 whitespace-pre-wrap [overflow-wrap:anywhere]">{line.text || " "}</td>
+                  </tr>
+                ),
+              )}
+            </tbody>
+          </table>
+        </div>
       )}
     </details>
   );
@@ -118,18 +161,32 @@ function FileDiff({ file }: { file: DiffFile }) {
 
 /** A diff with its loading and error states. `empty` says why there are no files. */
 export function DiffView({ diff, empty }: { diff: Loaded<Diff>; empty: string }) {
-  if (diff.status === "loading") return <p className="text-soft">Loading the diff.</p>;
-  if (diff.status === "error") {
+  if (diff.status === "loading") {
     return (
-      <div className="space-y-3">
-        <p>The diff did not load. {diff.message}</p>
-        <Button onClick={diff.retry}>Load the diff again</Button>
+      <div aria-busy="true" className="overflow-hidden rounded-lg border border-line">
+        <span className="sr-only">Loading the diff.</span>
+        <div className="h-11 border-b border-line bg-bg/60" />
+        <div aria-hidden="true" className="space-y-2.5 p-4">
+          {[72, 54, 88, 40, 66].map((width) => (
+            <div key={width} className="skeleton h-3 rounded" style={{ width: `${width}%` }} />
+          ))}
+        </div>
       </div>
     );
   }
-  if (diff.value.files.length === 0) return <p className="text-soft">{empty}</p>;
+  if (diff.status === "error") {
+    return (
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-bad/25 bg-bad-wash px-4 py-3">
+        <p className="min-w-0 flex-1">The diff did not load. {diff.message}</p>
+        <Button size="sm" icon={RotateCw} onClick={diff.retry}>
+          Load again
+        </Button>
+      </div>
+    );
+  }
+  if (diff.value.files.length === 0) return <p className="text-muted">{empty}</p>;
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {diff.value.files.map((file) => (
         <FileDiff key={file.path} file={file} />
       ))}

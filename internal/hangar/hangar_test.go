@@ -13,7 +13,8 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/api"
 )
 
-// Git subprocesses must use the test repositories even when a Git hook runs the tests.
+// Git subprocesses must use the test repositories even when a Git hook runs the tests,
+// and must not read the owner's Git config. Set here once, so the tests can run in parallel.
 func TestMain(m *testing.M) {
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
@@ -21,9 +22,17 @@ func TestMain(m *testing.M) {
 			os.Unsetenv(key)
 		}
 	}
+	home, err := os.MkdirTemp("", "hangar-test-home")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	os.Setenv("GIT_ATTR_NOSYSTEM", "1")
-	os.Exit(m.Run())
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
 }
 
 // world is one shared repository and the fake machines that use it. Each machine has its
@@ -36,14 +45,14 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
+	// Each test spends its time waiting on Git processes, which are slow to start on Windows.
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		if err := os.Symlink(t.TempDir(), filepath.Join(t.TempDir(), "probe")); err != nil {
 			t.Skip("this Windows account can't create symlinks")
 		}
 	}
 	root := t.TempDir()
-	t.Setenv("HOME", root)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, ".config"))
 	w := &world{t: t, root: root, remote: filepath.Join(root, "remote.git")}
 	run(t, root, "git", "init", "--quiet", "--bare", "--initial-branch=main", w.remote)
 	return w

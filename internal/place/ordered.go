@@ -77,13 +77,8 @@ func marshal(value any) ([]byte, error) {
 	return bytes.TrimRight(out.Bytes(), "\n"), nil
 }
 
-// Encode renders a settings value the way the agent tools write theirs: two-space indent,
-// non-ASCII characters as themselves, a trailing newline.
-func Encode(value any) ([]byte, error) {
-	compact, err := marshal(value)
-	if err != nil {
-		return nil, err
-	}
+// indent formats compact settings JSON with two spaces and a trailing newline.
+func indent(compact []byte) ([]byte, error) {
 	var out bytes.Buffer
 	if err := json.Indent(&out, compact, "", "  "); err != nil {
 		return nil, err

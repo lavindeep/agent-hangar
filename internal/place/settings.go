@@ -84,7 +84,7 @@ func (s *Settings) JSON(path string, edit func(root *Object)) {
 	if err != nil || bytes.Equal(before, after) {
 		return
 	}
-	content, err := Encode(root)
+	content, err := indent(after)
 	if err != nil {
 		return
 	}
@@ -136,7 +136,7 @@ func tomlPart(part string) string {
 
 func tomlValue(value any) (string, bool) {
 	switch typed := value.(type) {
-	case bool, int, int64, float64, string:
+	case bool, int64, float64, string:
 		out, _ := marshal(typed)
 		return string(out), true
 	case []any:
@@ -175,14 +175,13 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 			parts[index] = double
 		}
 		headerRe := regexp.MustCompile(`^\[` + strings.Join(parts, `\.`) + `\]\s*(#.*)?$`)
-		found := false
 		for index, current := range lines {
 			if headerRe.MatchString(strings.TrimSpace(current)) {
-				start, found = index, true
+				start = index
 				break
 			}
 		}
-		if !found {
+		if start == -1 {
 			names := make([]string, len(entry.Table))
 			for index, part := range entry.Table {
 				names[index] = tomlPart(part)
@@ -227,16 +226,6 @@ func tomlLookup(data map[string]any, entry TOMLEntry) (any, bool) {
 	return value, found
 }
 
-func tomlEqual(a, b any) bool {
-	normalize := func(value any) any {
-		if number, isInt := value.(int); isInt {
-			return int64(number)
-		}
-		return value
-	}
-	return reflect.DeepEqual(normalize(a), normalize(b))
-}
-
 // TOML sets each wanted entry in a TOML file, one at a time, so a table this editor can't
 // handle blocks only its own keys. Every edit is checked by parsing the result.
 func (s *Settings) TOML(path string, wanted []TOMLEntry) {
@@ -256,7 +245,7 @@ func (s *Settings) TOML(path string, wanted []TOMLEntry) {
 	var failed []string
 	holds := func(data map[string]any, entries []TOMLEntry) bool {
 		for _, entry := range entries {
-			if value, found := tomlLookup(data, entry); !found || !tomlEqual(value, entry.Value) {
+			if value, found := tomlLookup(data, entry); !found || !reflect.DeepEqual(value, entry.Value) {
 				return false
 			}
 		}
@@ -358,14 +347,11 @@ func withHooks(current any, hooks []Hook) (*Object, map[string]int) {
 		placed := false
 		for _, item := range existing {
 			group, isGroup := item.(*Object)
-			handlers, _ := func() ([]any, bool) {
-				if !isGroup {
-					return nil, false
-				}
+			var handlers []any
+			if isGroup {
 				raw, _ := group.Get("hooks")
-				list, isList := raw.([]any)
-				return list, isList
-			}()
+				handlers, _ = raw.([]any)
+			}
 			hasOurs := false
 			for _, handler := range handlers {
 				hasOurs = hasOurs || isHangarHandler(handler)
@@ -567,7 +553,7 @@ func (s *Settings) CodexHooks(hooksPath, configPath string, hooks []Hook) {
 		root.Set("hooks", merged)
 	})
 	if positions == nil {
-		return // hooks.json couldn't be read or written, and the problem is already recorded
+		return // Editing stopped before the hooks could be placed.
 	}
 	var trust []TOMLEntry
 	for _, hook := range hooks {

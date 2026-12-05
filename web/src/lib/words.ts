@@ -77,7 +77,7 @@ export const isAway = (machine: Machine, now: number, checkedAt: string | null) 
   !machine.self && Math.min(now, checkedAt ? Date.parse(checkedAt) : now) - Date.parse(machine.seenAt) > awayAfterMs;
 
 /** One part of a machine's status. A "bad" tone marks a problem. */
-export interface StatePhrase {
+interface StatePhrase {
   text: string;
   tone?: "bad";
 }
@@ -131,7 +131,7 @@ export function parseSelector(selector: Selector): { scope: Scope; key: string }
 
 const isTool = (key: string): key is Tool => key in toolNames;
 
-export function selectorLabel(selector: Selector, index: Index): string {
+function selectorLabel(selector: Selector, index: Index): string {
   const parsed = parseSelector(selector);
   if (!parsed) return selector;
   if (parsed.scope === "tool") return isTool(parsed.key) ? toolNames[parsed.key] : parsed.key;

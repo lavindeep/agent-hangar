@@ -702,7 +702,7 @@ function MachineLink({
   );
 }
 
-/** A healthy machine checks the library at least every 5 minutes, so an older check means trouble. */
+/** Show the last check time once it is more than ten minutes old. */
 const staleCheckMs = 10 * 60 * 1000;
 
 /** One check, shared by the sidebar, the drawer and the bar, so it carries across a layout change. */
@@ -783,13 +783,16 @@ function useCheckNow() {
           else if (back && machine.behind && clear) good.push("is catching up");
           if (good.length > 0) found.push({ ...about, tone: "ok", rest: list(good) });
         }
+        const changeLocation = (change: Change) => {
+          const machine = next.machines.find((each) => each.id === change.machine)?.name ?? change.machine;
+          return `${kindNames[change.kind].toLowerCase()} on ${machine}`;
+        };
         // An edit still waiting that the library moved past: accepting it now replaces the newer version.
         const staleBefore = new Set(listedBefore.filter((change) => change.stale).map((change) => change.id));
         for (const change of next.changes) {
           // One row for it, also when it arrives already behind the library.
           if (!change.request && change.stale && !staleBefore.has(change.id)) {
-            const machine = next.machines.find((each) => each.id === change.machine)?.name ?? change.machine;
-            const where = `${kindNames[change.kind].toLowerCase()} on ${machine}`;
+            const where = changeLocation(change);
             found.push({
               tone: "stale",
               name: change.name,
@@ -805,13 +808,11 @@ function useCheckNow() {
           // Decided on another device since: it no longer waits for the owner.
           const sentBefore = listedBefore.some((each) => each.id === change.id && each.request);
           if (change.request && beforeIds.has(change.id) && !sentBefore) {
-            const machine = next.machines.find((each) => each.id === change.machine)?.name ?? change.machine;
             const sent = change.request === "discard" ? "discard sent" : "keep sent";
-            found.push({ tone: "warn", name: change.name, rest: `${kindNames[change.kind].toLowerCase()} on ${machine} stopped waiting: ${sent}`, left: true });
+            found.push({ tone: "warn", name: change.name, rest: `${changeLocation(change)} stopped waiting: ${sent}` });
           }
           if (change.request || before.has(`${change.id}@${change.version}`)) continue;
-          const machine = next.machines.find((each) => each.id === change.machine)?.name ?? change.machine;
-          const where = `${kindNames[change.kind].toLowerCase()} on ${machine}`;
+          const where = changeLocation(change);
           found.push({
             tone: "warn",
             name: change.name,
@@ -826,10 +827,9 @@ function useCheckNow() {
         const nextIds = new Set(next.changes.map((change) => change.id));
         for (const change of listedBefore) {
           if (nextIds.has(change.id)) continue;
-          const machine = next.machines.find((each) => each.id === change.machine)?.name ?? change.machine;
           // Said as what happened, so it stays true if the same item comes back as a new edit.
-          const left = `${kindNames[change.kind].toLowerCase()} on ${machine} stopped waiting`;
-          found.push({ tone: "warn", name: change.name, rest: left, left: true });
+          const left = `${changeLocation(change)} stopped waiting`;
+          found.push({ tone: "warn", name: change.name, rest: left });
         }
         // The library can move on without any edit here changing: an import or a decision elsewhere.
         const recorded = next.history.filter((entry) => !historyBefore.has(entry.commit));
@@ -865,7 +865,6 @@ interface Finding {
   rest: string;
   /** Where the row's link goes. A change that left the list during the check has no link. */
   to?: string;
-  left?: boolean;
   /** The machine a finding is about, which its link brings back into view if it is already open. */
   machine?: string;
   /** The change a finding is about, and what the row says once it no longer waits. */
@@ -897,12 +896,12 @@ function Findings({ found }: { found: Finding[] }) {
       {found.map((finding) => {
         const [Icon, tone] = findingIcons[finding.tone];
         const key = `${finding.tone} ${finding.name} ${finding.rest}`;
-        if (finding.left || !finding.to || (finding.change && !waiting.has(finding.change))) {
+        if (!finding.to || (finding.change && !waiting.has(finding.change))) {
           return (
             <li key={key} className="flex gap-3 px-1.5 py-0.5 leading-5 text-muted first:pr-8 max-lg:py-2.5">
               <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
               <span className="min-w-0 text-pretty [overflow-wrap:anywhere]">
-                <span className="font-medium text-fg">{finding.name}</span> {finding.left ? finding.rest : finding.gone}
+                <span className="font-medium text-fg">{finding.name}</span> {finding.to ? finding.gone : finding.rest}
               </span>
             </li>
           );
@@ -1319,8 +1318,9 @@ function MobileBar({
     />
   );
   // Says what the dot shows: from md up the Machines tab carries problems, so the dot is only a stale check.
+  const problemCount = troubled > 0 && !tabsShown && plural(troubled, "machine has a problem", "machines have problems");
   const notice = [
-    troubled > 0 && !tabsShown && plural(troubled, "machine has a problem", "machines have problems"),
+    problemCount,
     stale && "the last check is old",
   ]
     .filter((part) => part !== false)
@@ -1328,7 +1328,7 @@ function MobileBar({
     .join("");
   // The same news for a pointer, worded as it reads in the drawer.
   const menuNews = [
-    troubled > 0 && !tabsShown && plural(troubled, "machine has a problem", "machines have problems"),
+    problemCount,
     stale && (overview.checkedAt ? `Last checked ${ago(overview.checkedAt, now)}` : "Not checked yet"),
   ].filter((part) => part !== false);
   const waiting = overview.changes.filter((change) => !change.request).length;

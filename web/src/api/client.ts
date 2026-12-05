@@ -8,7 +8,7 @@ export interface InstructionsRule {
   file: string | null;
 }
 
-export interface OnlyRule {
+interface OnlyRule {
   kind: "skill" | "agent";
   name: string;
   only: Selector[] | null;
@@ -55,8 +55,8 @@ export const tools = ["claude", "codex", "antigravity"] as const satisfies reado
 
 // Takes the last non-empty tag, so it works whether the server fills in the tag in
 // index.html or adds one of its own.
-function token(): string {
-  const tags = document.querySelectorAll<HTMLMetaElement>('meta[name="hangar-token"]');
+function token(page = document): string {
+  const tags = page.querySelectorAll<HTMLMetaElement>('meta[name="hangar-token"]');
   return [...tags].findLast((tag) => tag.content)?.content ?? "";
 }
 
@@ -66,8 +66,7 @@ class OldToken extends Error {}
 // A restarted server has a new token, which it puts in the page it serves.
 async function renewToken() {
   const page = await fetch(location.pathname, { signal: AbortSignal.timeout(10_000) }).then((response) => response.text());
-  const fresh = [...new DOMParser().parseFromString(page, "text/html").querySelectorAll<HTMLMetaElement>('meta[name="hangar-token"]')]
-    .findLast((tag) => tag.content)?.content;
+  const fresh = token(new DOMParser().parseFromString(page, "text/html"));
   if (!fresh) return;
   const tag = document.createElement("meta");
   tag.name = "hangar-token";
@@ -107,9 +106,9 @@ const get = <T>(path: string, query?: Record<string, string>) =>
 // After a restart of the server the page's token is stale; the server refuses before acting, so the
 // page takes the new token and sends once more. An action that hangs is given up on after a minute,
 // long enough for a slow fetch of the library, so the page stops waiting and its polls show the result.
-async function post<T = Overview>(path: string, body?: object): Promise<T> {
+async function post(path: string, body?: object): Promise<Overview> {
   const send = () =>
-    request<T>(path, {
+    request<Overview>(path, {
       method: "POST",
       signal: AbortSignal.timeout(60_000),
       headers: {

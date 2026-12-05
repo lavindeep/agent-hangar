@@ -98,14 +98,14 @@ export interface Change {
   version: string;
 }
 
-export interface Check {
+interface Check {
   name: "secrets" | "skill-format" | "stale";
   ok: boolean;
   /** One plain sentence. */
   detail: string;
 }
 
-export interface Library {
+interface Library {
   instructions: InstructionFile[];
   skills: Skill[];
   agents: AgentFile[];
@@ -114,7 +114,7 @@ export interface Library {
 }
 
 /** Which instructions file a target reads. The most specific entry wins. */
-export interface Assignment {
+interface Assignment {
   default: string;
   tool: Partial<Record<Tool, string>>;
   /** Machine id to file. */
@@ -123,7 +123,7 @@ export interface Assignment {
   target: Record<string, string>;
 }
 
-export interface InstructionFile {
+interface InstructionFile {
   file: string;
   bytes: number;
   /** Target ids that read this file. */
@@ -146,13 +146,13 @@ export interface Skill {
   source: { url: string; path: string; commit: string } | null;
 }
 
-export interface AgentFile {
+interface AgentFile {
   name: string;
   only: Selector[] | null;
   recipients: string[];
 }
 
-export interface SettingsFile {
+interface SettingsFile {
   file: string;
   tool: Tool;
 }
@@ -170,7 +170,7 @@ export interface HistoryEntry {
   rolledBack: boolean;
 }
 
-/** From GET /api/changes/{id}/diff and GET /api/history/{commit}/diff. */
+/** From GET /api/changes/diff and GET /api/history/diff. */
 export interface Diff {
   files: DiffFile[];
 }

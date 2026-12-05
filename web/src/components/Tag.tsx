@@ -1,7 +1,7 @@
 import type { Machine } from "../api/types";
 import { cx } from "./ui";
 
-const sizes = { xs: "size-4 rounded", sm: "size-5 rounded-[5px]", md: "size-7 rounded-md", lg: "size-10 rounded-lg" } as const;
+const sizes = { xs: "size-4 rounded", sm: "size-5 rounded-[5px]", lg: "size-10 rounded-lg" } as const;
 
 // A tail fin seen from the side, nose to the left: a swept leading edge, an upright trailing
 // edge, and a wide root.
@@ -14,12 +14,12 @@ export const fin = "M1.5 36H30.5V31L28.4 5.5Q28 2 24.6 2H17.8Q15 2 13.6 4.4L1.5 
  */
 export function Tag({
   machine,
-  size = "md",
+  size,
   away = false,
   className,
 }: {
-  machine: Pick<Machine, "name" | "tag">;
-  size?: keyof typeof sizes;
+  machine: Pick<Machine, "tag">;
+  size: keyof typeof sizes;
   away?: boolean;
   className?: string;
 }) {

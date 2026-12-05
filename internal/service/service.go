@@ -112,6 +112,22 @@ func Install(home, exe string) (string, error) {
 	return "", fmt.Errorf("Agent Hangar can't start itself on %s. Run `hangar serve` yourself", runtime.GOOS)
 }
 
+// Installed reports whether Install set the background program up for this home folder.
+func Installed(home string) bool {
+	switch runtime.GOOS {
+	case "linux":
+		_, err := os.Stat(unitPath(home))
+		return err == nil
+	case "darwin":
+		_, err := os.Stat(plistPath(home))
+		return err == nil
+	case "windows":
+		_, err := run("reg", "query", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar")
+		return err == nil
+	}
+	return false
+}
+
 // Uninstall stops the background program and removes what Install wrote.
 func Uninstall(home string) error {
 	switch runtime.GOOS {

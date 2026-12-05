@@ -3,7 +3,7 @@
 <p align="center">One agent setup on every machine you own. Nothing spreads until you accept it.</p>
 
 <p align="center">
-  <a href="#try-it-in-two-minutes"><strong>Try it</strong></a> ·
+  <a href="#try-it"><strong>Try it</strong></a> ·
   <a href="#install">Install</a> ·
   <a href="./docs/guide.md">Guide</a> ·
   <a href="./docs/how-it-works.md">How it works</a> ·
@@ -28,43 +28,48 @@ Agents edit those files in place while they work. So an edit is live at once on 
 - **One dashboard for every machine.** Your machines never talk to each other. Each one talks only to your repository.
 - **Nothing hosted.** There is no account, no server, and no telemetry.
 
-## Try it in two minutes
-
-On Linux or macOS, with the build tools from [Install](#install):
+## Try it
 
 ```sh
-git clone https://github.com/lavindeep/agent-hangar.git
-cd agent-hangar
-make
-scripts/demo.sh
+curl -fsSL https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh | bash
 ```
 
-The script creates three pretend machines (`linuxbox`, `macbook`, and `gaming-pc`) in a temporary folder and starts two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. It reads and writes nothing outside that folder. The dashboards run until you stop them with the command the script prints, and running the script again starts over.
+The script creates three pretend machines (`linuxbox`, `macbook`, and `gaming-pc`) in a temporary folder and starts two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. It reads and writes nothing outside that folder. When `hangar` isn't installed, the script downloads it into the same folder. The script runs on Linux and macOS.
 
 ## Install
 
-There is no tagged release yet, so build from source. The build needs make, Go 1.27.4 or newer, Node 26, and pnpm. The result is one file named `hangar` that needs only git 2.40 or newer.
+On Linux or macOS:
 
 ```sh
-git clone https://github.com/lavindeep/agent-hangar.git
-cd agent-hangar
-make
-mkdir -p ~/.local/bin
-install -m 755 hangar ~/.local/bin/hangar
+curl -fsSL https://raw.githubusercontent.com/lavindeep/agent-hangar/main/install.sh | sh
 ```
 
-Install `hangar` where it will stay before you run `hangar init`. The hooks and the background program run it from that exact location. Put that folder on your `PATH` so that you can type `hangar`.
+The script downloads the latest release, checks it against the release's checksums, and puts `hangar` in `~/.local/bin`. On Windows, download `hangar-windows-amd64.exe` from the [releases page](https://github.com/lavindeep/agent-hangar/releases), rename it to `hangar.exe`, and put it in a folder on your PATH. Windows also needs Developer Mode, which lets Agent Hangar create links. Every system needs git 2.40 or newer.
 
-On Windows, run `make release` on Linux, macOS, or WSL with the build tools, and copy `dist/hangar-windows-amd64.exe` into a folder on your `PATH` as `hangar.exe`. Turn on Developer Mode first, so that Agent Hangar can create links.
-
-Then start the library and open the dashboard:
+Start the library on your first machine and open the dashboard:
 
 ```sh
-hangar init git@github.com:you/agent-hangar-library.git
+hangar init
 hangar open
 ```
 
-Use the address of an empty private repository of your own. Run the same `hangar init` on each other machine. The [guide](./docs/guide.md) covers what each machine needs first, and what happens to the files it already has.
+With the GitHub CLI installed, `hangar init` creates a private repository named `agent-hangar-library`. Without it, create an empty private repository and run `hangar init <address>`.
+
+On each other machine, install `hangar` and run `hangar init <address>` with the same address. `hangar status` prints the address. Each machine needs git access to the repository without a password prompt, such as an SSH key or `gh auth login`, because Agent Hangar runs git in the background. The [guide](./docs/guide.md) covers what happens to the files each machine already has.
+
+To build from source, follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+### Update
+
+Run the install command again. When Agent Hangar runs in the background, it restarts on the new version. On Windows, run `hangar service uninstall`, replace `hangar.exe`, then run `hangar service install`.
+
+### Uninstall
+
+```sh
+hangar uninstall
+```
+
+Each tool keeps a real copy of every file it reads, Agent Hangar's hooks leave each tool, and the other machines stop listing this machine. Then delete the `hangar` binary. Your library repository stays as it is.
 
 ## "So what's the catch?"
 

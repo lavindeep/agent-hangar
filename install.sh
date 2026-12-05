@@ -1,0 +1,65 @@
+#!/bin/sh
+# Install or update hangar on Linux or macOS:
+#
+#   curl -fsSL https://raw.githubusercontent.com/lavindeep/agent-hangar/main/install.sh | sh
+#
+# Downloads the latest release for this system, checks it against the release's checksums,
+# and puts it in ~/.local/bin. When Agent Hangar already runs in the background from there,
+# it restarts on the new version. HANGAR_INSTALL_DIR picks another folder.
+set -eu
+
+dir=${HANGAR_INSTALL_DIR:-$HOME/.local/bin}
+base=${HANGAR_DOWNLOAD:-https://github.com/lavindeep/agent-hangar/releases/latest/download}
+
+case $(uname -s) in
+Linux) os=linux ;;
+Darwin) os=macos ;;
+*)
+	echo "This script installs on Linux and macOS. On Windows, download hangar-windows-amd64.exe from https://github.com/lavindeep/agent-hangar/releases" >&2
+	exit 1
+	;;
+esac
+case $(uname -m) in
+x86_64 | amd64) arch=amd64 ;;
+arm64 | aarch64) arch=arm64 ;;
+*)
+	echo "There is no hangar release for $(uname -m)." >&2
+	exit 1
+	;;
+esac
+file=hangar-$os-$arch
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+curl -fsSL -o "$tmp/$file" "$base/$file"
+curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt"
+(
+	cd "$tmp"
+	grep " $file\$" checksums.txt > expected
+	if command -v sha256sum > /dev/null; then sha256sum -c --quiet expected; else shasum -a 256 -c --quiet expected; fi
+) || {
+	echo "The download doesn't match the release's checksum, so nothing was installed." >&2
+	exit 1
+}
+
+mkdir -p "$dir"
+install -m 755 "$tmp/$file" "$dir/hangar"
+echo "Installed $("$dir/hangar" version) in $dir"
+
+# The background program keeps running the old version until it restarts.
+for service in "$HOME/.config/systemd/user/hangar.service" "$HOME/Library/LaunchAgents/dev.hangar.serve.plist"; do
+	if [ -f "$service" ] && grep -qF "$dir/hangar" "$service"; then
+		if "$dir/hangar" service install > /dev/null; then
+			echo "Restarted Agent Hangar on the new version."
+		else
+			echo "Restart Agent Hangar on the new version with: hangar service install"
+		fi
+	fi
+done
+
+found=$(command -v hangar || true)
+if [ -z "$found" ]; then
+	echo "Add $dir to your PATH, then open a new terminal."
+elif ! [ "$found" -ef "$dir/hangar" ]; then
+	echo "Typing hangar runs $found, not this one. Remove that copy, or put $dir first on your PATH."
+fi

@@ -6,24 +6,30 @@
 # Nothing outside the temporary folder is read or written.
 #
 # Usage: scripts/demo.sh [first port, default 4801]
-# Needs the binary built first: run `make` in the repository root.
+#    or: curl -fsSL https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh | bash
+# Runs the hangar built in this repository, or else the one on your PATH, or else downloads
+# the latest release into the temporary folder.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN=$ROOT/hangar
 PORT=${1:-4801}
 WORLD=${HANGAR_DEMO_DIR:-${TMPDIR:-/tmp}/hangar-demo}
-
-if [ ! -x "$BIN" ]; then
-	echo "Build the binary first: run make in $ROOT" >&2
-	exit 1
-fi
 
 if [ -f "$WORLD/pids" ]; then
 	xargs kill 2>/dev/null < "$WORLD/pids" || true
 fi
 rm -rf "$WORLD"
 mkdir -p "$WORLD"
+
+BIN=
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -x "$(dirname "${BASH_SOURCE[0]}")/../hangar" ]; then
+	BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/hangar
+elif command -v hangar > /dev/null; then
+	BIN=$(command -v hangar)
+else
+	curl -fsSL https://raw.githubusercontent.com/lavindeep/agent-hangar/main/install.sh |
+		HANGAR_INSTALL_DIR="$WORLD/bin" sh > /dev/null
+	BIN=$WORLD/bin/hangar
+fi
 git init --quiet --bare "$WORLD/remote.git"
 
 # ./d <machine> <hangar arguments> runs the binary as that pretend machine.
@@ -70,6 +76,16 @@ echo $! >> "$WORLD/pids"
 "$WORLD/d" macbook serve --port "$((PORT + 1))" > "$WORLD/macbook.log" 2>&1 &
 echo $! >> "$WORLD/pids"
 sleep 2
+for log in linuxbox macbook; do
+	if ! grep -q "is running" "$WORLD/$log.log"; then
+		echo "The $log dashboard didn't start:" >&2
+		cat "$WORLD/$log.log" >&2
+		echo "Pass a free first port, like: bash -s 4901 or scripts/demo.sh 4901" >&2
+		xargs kill 2>/dev/null < "$WORLD/pids" || true
+		rm -f "$WORLD/pids"
+		exit 1
+	fi
+done
 "$WORLD/d" gaming-pc sync > /dev/null
 
 cat <<EOF
@@ -83,4 +99,5 @@ Run the command line as a machine:   $WORLD/d macbook status
 Edit a file as a machine:            $WORLD/linuxbox/home/.claude/CLAUDE.md
 Stop the dashboards:                 xargs kill < $WORLD/pids
 Start over:                          run this script again
+Clean up:                            xargs kill < $WORLD/pids; rm -rf $WORLD
 EOF

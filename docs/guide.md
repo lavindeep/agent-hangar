@@ -146,6 +146,14 @@ Anyone who can open that address can accept changes, so share it only on a tailn
 
 ## Stop using Agent Hangar
 
-Run `hangar service uninstall` to stop the background program, and stop any `hangar serve` you started in a terminal. The session-start hook still syncs each time an agent session starts. To stop all syncing on a machine, also delete the hook entries that run `hangar hook` from `~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json`, and from the same files in each folder you added with `hangar target add`. Do this before you open another agent session, because one remaining hook puts the others back.
+To stop the background program on one machine, run `hangar service uninstall`, and stop any `hangar serve` you started in a terminal. Your files and links stay as they are, and each agent session still syncs the machine when it starts. `hangar service install` starts the background program again.
 
-Your links point into the library copy in Agent Hangar's folder. Keep that folder, or replace each link with a copy of what it points to before you delete the folder. A skill's link points to its whole folder, so copy the folder. Save `backup.zip` from the folder first if you want your backups.
+To take Agent Hangar off a machine, run `hangar uninstall`:
+
+- Each link becomes a real copy of the file the tool reads now, including edits nobody accepted.
+- Agent Hangar's hooks leave each tool.
+- This machine's reports leave the repository, so the other machines stop listing it and its waiting changes.
+- Settings keys the library set stay.
+- Files Agent Hangar replaced stay in `backup.zip` in Agent Hangar's folder. The command prints where.
+
+To join again later, run `hangar init <address>`.

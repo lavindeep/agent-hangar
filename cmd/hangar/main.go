@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
@@ -58,7 +59,8 @@ Other
   hangar sync                 Sync this machine now.
   hangar serve                Run the background program in this terminal.
   hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
-  hangar service uninstall    Stop running in the background.
+  hangar service uninstall    Stop running in the background until hangar service install.
+  hangar uninstall            Take Agent Hangar off this machine. Each tool keeps its files.
   hangar version
 `
 
@@ -267,6 +269,8 @@ func run(args []string) error {
 		}
 		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d\n", rest[0], c.Port)
 		return nil
+	case "uninstall":
+		return uninstall(env, d)
 	case "service":
 		if len(rest) == 1 && rest[0] == "install" {
 			message, err := service.Install(env.Home, env.Exe)
@@ -314,6 +318,9 @@ func initMachine(env hangar.Env, args []string) error {
 	if len(positional) == 1 {
 		address = positional[0]
 	}
+	if err := gitx.CheckVersion(); err != nil {
+		return err
+	}
 	if address == "" {
 		if _, err := exec.LookPath("gh"); err != nil {
 			return errors.New("give the address of an empty private git repository: hangar init <address>. With the GitHub CLI installed, hangar init creates one for you")
@@ -339,6 +346,7 @@ func initMachine(env hangar.Env, args []string) error {
 	if report.Waiting > 0 {
 		fmt.Println("Files this machine already had were left exactly as they are. They wait for you to add them to the library or keep them here.")
 	}
+	warnIfNotOnPath(env.Exe)
 	if *noService {
 		return nil
 	}
@@ -349,6 +357,56 @@ func initMachine(env hangar.Env, args []string) error {
 	}
 	fmt.Println(message)
 	fmt.Println("Open the dashboard with: hangar open")
+	return nil
+}
+
+// warnIfNotOnPath warns when the tools' hooks run a copy of hangar that typing hangar doesn't
+// reach, such as the one in a build folder.
+func warnIfNotOnPath(exe string) {
+	if found, err := exec.LookPath("hangar"); err == nil {
+		onPath, errPath := os.Stat(found)
+		running, errRunning := os.Stat(exe)
+		if errPath == nil && errRunning == nil && os.SameFile(onPath, running) {
+			return
+		}
+	}
+	fmt.Printf("The tools' hooks run %s, which isn't the hangar on your PATH. "+
+		"Keep it where it is. To switch to another copy later, run that copy's hangar sync, and its hangar service install if Agent Hangar runs in the background.\n", exe)
+}
+
+func uninstall(env hangar.Env, d *hangar.Hangar) error {
+	if err := ownerOnly("uninstall"); err != nil {
+		return err
+	}
+	if !confirm("Take Agent Hangar off this machine? Each tool keeps a real copy of every file it reads now, and the other machines stop listing this one.") {
+		return errors.New("nothing was changed")
+	}
+	// A pretend machine, like the demo's, has no service of its own. The service manager
+	// would stop the real one.
+	if service.Installed(env.Home) {
+		if err := service.Uninstall(env.Home); err != nil {
+			return err
+		}
+	}
+	problems, err := d.Uninstall()
+	if err != nil {
+		return err
+	}
+	for _, problem := range problems {
+		fmt.Println("Needs you: " + problem)
+	}
+	if len(problems) > 0 {
+		return errors.New("Agent Hangar is only partly off this machine. Fix what needs you, then run hangar uninstall again")
+	}
+	_ = os.Remove(configPath(env))
+	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and your library repository is unchanged.")
+	if os.Remove(env.Dir) != nil {
+		fmt.Printf("Files Agent Hangar replaced are saved in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))
+	}
+	// HANGAR_DIR points at a pretend machine, like the demo's, which shares the real binary.
+	if os.Getenv("HANGAR_DIR") == "" {
+		fmt.Println("To finish, delete " + env.Exe)
+	}
 	return nil
 }
 
@@ -578,9 +636,15 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 		return fmt.Errorf("couldn't open 127.0.0.1:%d. Is Agent Hangar already running? %w", *port, err)
 	}
 	s := server.New(d, web.Assets(), func() []string { return loadConfig(env).Hosts })
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// systemd and launchd stop the program with SIGTERM. Letting the loop finish its sync
+	// releases the lock, so the next run, such as hangar uninstall, doesn't wait for it.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go s.Loop(ctx)
+	looped := make(chan struct{})
+	go func() {
+		s.Loop(ctx)
+		close(looped)
+	}()
 	httpServer := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -592,6 +656,7 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 	if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-looped
 	return nil
 }
 

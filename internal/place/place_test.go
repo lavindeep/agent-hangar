@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -233,5 +234,38 @@ func TestCodexHooksAreRecordedAsTrustedAtTheirPositions(t *testing.T) {
 	sum := sha256.Sum256([]byte(identity))
 	if want := "sha256:" + hex.EncodeToString(sum[:]); guard.TrustedHash != want {
 		t.Fatalf("trust hash is %s, want %s", guard.TrustedHash, want)
+	}
+}
+
+func TestRemovingCodexHooksCarriesTheOwnersTrustToItsNewPosition(t *testing.T) {
+	p := placer(t)
+	// The owner added a hook after Agent Hangar's, so Codex trusts it at position 1.
+	hooksPath := write(t, filepath.Join(p.Home, ".codex", "hooks.json"), `{"hooks": {"SessionStart": [
+		{"hooks": [{"type": "command", "command": "\"/bin/hangar\" hook session-start --tool codex", "timeout": 15}]},
+		{"hooks": [{"type": "command", "command": "echo mine"}]}]}}`)
+	key := hooksPath + ":session_start:"
+	configPath := write(t, filepath.Join(p.Home, ".codex", "config.toml"), fmt.Sprintf(
+		"[hooks.state.%q]\ntrusted_hash = \"sha256:hangar\"\n\n[hooks.state.%q]\ntrusted_hash = \"sha256:mine\"\nenabled = true\n", key+"0:0", key+"1:0"))
+
+	s := Settings{Placer: p}
+	s.RemoveCodexHooks(hooksPath, configPath)
+	if len(s.Problems) != 0 {
+		t.Fatal(s.Problems)
+	}
+	if got := read(t, hooksPath); strings.Contains(got, "hangar") || !strings.Contains(got, "echo mine") {
+		t.Fatalf("hooks.json should hold only the owner's hook:\n%s", got)
+	}
+	var config struct {
+		Hooks struct {
+			State map[string]struct {
+				TrustedHash string `toml:"trusted_hash"`
+			} `toml:"state"`
+		} `toml:"hooks"`
+	}
+	if err := toml.Unmarshal([]byte(read(t, configPath)), &config); err != nil {
+		t.Fatal(err)
+	}
+	if got := config.Hooks.State[key+"0:0"].TrustedHash; got != "sha256:mine" {
+		t.Fatalf("the owner's hook moved to position 0 and should keep its trust there, got %q", got)
 	}
 }

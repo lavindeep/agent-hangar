@@ -1,0 +1,394 @@
+package hangar
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/checks"
+	"github.com/lavindeep/agent-hangar/internal/gitx"
+	"github.com/lavindeep/agent-hangar/internal/manifest"
+	"github.com/lavindeep/agent-hangar/internal/tools"
+)
+
+// states returns every machine's last report, this machine's from disk and the others'
+// from the refs the last fetch brought in.
+func (d *Hangar) states() []machineState {
+	var out []machineState
+	if self, known := d.readState(d.id.ID); known {
+		out = append(out, self)
+	}
+	refs, _ := d.repo.Run("for-each-ref", "--format=%(refname)", "refs/hangar/state/")
+	for _, ref := range strings.Fields(refs) {
+		machine := strings.TrimPrefix(ref, "refs/hangar/state/")
+		if machine == d.id.ID {
+			continue
+		}
+		if state, known := d.readState(machine); known {
+			out = append(out, state)
+		}
+	}
+	sort.SliceStable(out, func(a, b int) bool {
+		if !out[a].CreatedAt.Equal(out[b].CreatedAt) {
+			return out[a].CreatedAt.Before(out[b].CreatedAt)
+		}
+		return out[a].ID < out[b].ID
+	})
+	return out
+}
+
+// Overview is everything the dashboard shows, read from what the last sync left here.
+func (d *Hangar) Overview() (api.Overview, error) {
+	head := d.head()
+	lib, err := d.accepted(head)
+	if err != nil {
+		lib.Manifest = manifest.New()
+	}
+	l := d.loadLocal()
+	states := d.states()
+	out := api.Overview{
+		Self: d.id.ID, Repo: cleanURL(d.id.Repo), Mode: lib.Manifest.Mode, Head: short(head),
+		CheckedAt: l.CheckedAt, Machines: []api.Machine{}, Changes: []api.Change{}, History: []api.HistoryEntry{},
+	}
+	names := map[string]string{}
+	for index, state := range states {
+		names[state.ID] = state.Name
+		// A report written by another version may leave lists out. The dashboard expects lists.
+		targets := []api.Target{}
+		for _, t := range state.Targets {
+			t.Skills, t.Agents = orEmpty(t.Skills), orEmpty(t.Agents)
+			targets = append(targets, t)
+		}
+		state.Targets, state.Problems = targets, orEmpty(state.Problems)
+		states[index] = state
+		out.Machines = append(out.Machines, api.Machine{
+			ID: state.ID, Name: state.Name, OS: state.OS, Self: state.ID == d.id.ID, SeenAt: state.SeenAt,
+			Head: short(state.Head), Behind: state.Head != head, Version: state.Hangar, Tag: index % 6,
+			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept),
+		})
+	}
+	origin := d.rev(originRef)
+	for _, state := range states {
+		requests := map[string]string{}
+		for _, req := range d.readRequests(state.ID) {
+			requests[req.Item+"@"+req.Version] = req.Action
+		}
+		for _, p := range state.Pending {
+			// A report can be a minute old. A change the library already holds was accepted
+			// since, so it no longer waits.
+			current := d.rev(origin + ":" + p.Item)
+			if !p.Held && (current == p.Version || (current == "" && p.Version == "deleted")) {
+				continue
+			}
+			p.InLibrary = current != ""
+			kind, name := kindOf(p.Item)
+			change := api.Change{
+				ID: ChangeID(state.ID, p.Item), Machine: state.ID, Item: p.Item, Kind: kind, Name: name,
+				Origin: p.Origin, InLibrary: p.InLibrary, Files: p.Files, Since: p.Since, Held: p.Held,
+				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Reaches: []string{}, Version: p.Version,
+			}
+			if change.Files == nil {
+				change.Files = []api.FileChange{}
+			}
+			// The accepted version moved on after this machine made its edit.
+			if p.Origin == "edit" && origin != "" && current != p.Base {
+				change.Stale = true
+				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false,
+					Detail: "The accepted version changed after this edit was made. Accepting replaces it."})
+			}
+			if action, sent := requests[p.Item+"@"+p.Version]; sent {
+				change.Request = &action
+			}
+			change.Reaches = reaches(states, state.ID, p, kind, name, lib.Manifest.Instructions.Default == "")
+			out.Changes = append(out.Changes, change)
+		}
+	}
+	out.Library = d.library(head, lib, states)
+	out.History = d.history(head, names)
+	return out, nil
+}
+
+// reaches lists the other machines that get a change once it is accepted.
+func reaches(states []machineState, from string, p pendingItem, kind, name string, noDefault bool) []string {
+	out := []string{}
+	for _, state := range states {
+		if state.ID == from {
+			continue
+		}
+		gets := false
+		for _, t := range state.Targets {
+			switch {
+			case kind == "manifest" || kind == "settings":
+				gets = true
+			case !p.InLibrary && kind == "instructions":
+				// The first instructions file becomes everyone's default. A later one stays
+				// with the targets it was found on until the owner assigns it.
+				gets = gets || noDefault
+			case !p.InLibrary:
+				// New to the library, so it goes wherever its kind can go.
+				gets = gets || kind != "agent" || t.Tool == string(tools.Claude)
+			case kind == "instructions":
+				gets = gets || (t.Instructions != nil && *t.Instructions == name)
+			case kind == "skill":
+				gets = gets || contains(t.Skills, name)
+			case kind == "agent":
+				gets = gets || contains(t.Agents, name)
+			}
+		}
+		if gets {
+			out = append(out, state.ID)
+		}
+	}
+	return out
+}
+
+func cleanURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User == nil {
+		return raw
+	}
+	parsed.User = nil
+	return parsed.String()
+}
+
+func (d *Hangar) library(head string, lib accepted, states []machineState) api.Library {
+	m := lib.Manifest
+	out := api.Library{
+		Instructions: []api.InstructionFile{}, Skills: []api.Skill{}, Agents: []api.AgentFile{}, Settings: []api.SettingsFile{},
+		Assignment: api.Assignment{
+			Default: m.Instructions.Default,
+			Tool:    orEmptyMap(m.Instructions.Tool), Machine: orEmptyMap(m.Instructions.Machine), Target: orEmptyMap(m.Instructions.Target),
+		},
+	}
+	holders := func(has func(api.Target) bool) []string {
+		ids := []string{}
+		for _, state := range states {
+			for _, t := range state.Targets {
+				if has(t) {
+					ids = append(ids, t.ID)
+				}
+			}
+		}
+		return ids
+	}
+	sizes := map[string]int{}
+	listing, _ := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-l", "-z", head, "--", "instructions")
+	for _, record := range bytes.Split(bytes.TrimRight(listing, "\x00"), []byte{0}) {
+		meta, path, found := strings.Cut(string(record), "\t")
+		if fields := strings.Fields(meta); found && len(fields) == 4 {
+			var size int
+			fmt.Sscan(fields[3], &size)
+			sizes[strings.TrimPrefix(path, "instructions/")] = size
+		}
+	}
+	for _, file := range sortedKeys(lib.Instructions) {
+		file := file
+		out.Instructions = append(out.Instructions, api.InstructionFile{
+			File: file, Bytes: sizes[file],
+			UsedBy: holders(func(t api.Target) bool { return t.Instructions != nil && *t.Instructions == file }),
+		})
+	}
+	for _, name := range sortedKeys(lib.Skills) {
+		name := name
+		skill := api.Skill{
+			Name: name, Only: onlyOrNil(m.Skills[name].Only),
+			Recipients: holders(func(t api.Target) bool { return contains(t.Skills, name) }),
+		}
+		if data, found := d.show(head, "skills/"+name+"/SKILL.md"); found {
+			skill.Description = checks.Frontmatter(data)["description"]
+		}
+		if data, found := d.show(head, "skills/"+name+"/"+sourceFile); found {
+			var source api.Source
+			if json.Unmarshal(data, &source) == nil && source.URL != "" {
+				skill.Source = &source
+			}
+		}
+		out.Skills = append(out.Skills, skill)
+	}
+	for _, file := range sortedKeys(lib.Agents) {
+		name := strings.TrimSuffix(file, ".md")
+		out.Agents = append(out.Agents, api.AgentFile{
+			Name: name, Only: onlyOrNil(m.Agents[name].Only),
+			Recipients: holders(func(t api.Target) bool { return contains(t.Agents, name) }),
+		})
+	}
+	for _, file := range sortedKeys(lib.Settings) {
+		tool := ""
+		switch file {
+		case "claude.json":
+			tool = string(tools.Claude)
+		case "codex.toml":
+			tool = string(tools.Codex)
+		}
+		if tool != "" {
+			out.Settings = append(out.Settings, api.SettingsFile{File: file, Tool: tool})
+		}
+	}
+	return out
+}
+
+func orEmptyMap(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+func onlyOrNil(only []string) []string {
+	if len(only) == 0 {
+		return nil
+	}
+	return only
+}
+
+// history lists the newest accepted commits, newest first.
+func (d *Hangar) history(head string, names map[string]string) []api.HistoryEntry {
+	trailer := func(key string) string {
+		return "%(trailers:key=Hangar-" + key + ",valueonly=true,separator=%x20)"
+	}
+	format := "%x1e%H%x1f%s%x1f%aI%x1f%an%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f"
+	out, err := d.repo.Run("log", "-n", "200", "--name-only", "--no-renames", "--format="+format, head)
+	entries := []api.HistoryEntry{}
+	if err != nil {
+		return entries
+	}
+	rolledBack := map[string]bool{}
+	for _, record := range strings.Split(out, "\x1e")[1:] {
+		fields := strings.SplitN(record, "\x1f", 8)
+		if len(fields) < 8 {
+			continue
+		}
+		at, _ := time.Parse(time.RFC3339, fields[2])
+		entry := api.HistoryEntry{
+			Commit: fields[0], Subject: fields[1], At: at, By: fields[3],
+			Kind: strings.TrimSpace(fields[4]), Items: []string{},
+		}
+		if entry.Kind == "" {
+			entry.Kind = "other"
+		}
+		if machine := strings.TrimSpace(fields[5]); machine != "" {
+			entry.Machine = &machine
+		}
+		if target := strings.TrimSpace(fields[6]); target != "" {
+			rolledBack[target] = true
+		}
+		seen := map[string]bool{}
+		for _, path := range strings.Split(strings.TrimSpace(fields[7]), "\n") {
+			if item := itemOf(strings.TrimSpace(path)); item != "" && !seen[item] {
+				seen[item] = true
+				entry.Items = append(entry.Items, item)
+			}
+		}
+		entries = append(entries, entry)
+	}
+	for index := range entries {
+		entries[index].RolledBack = rolledBack[entries[index].Commit]
+	}
+	return entries
+}
+
+// ChangeDiff shows what accepting a change would do to the library.
+func (d *Hangar) ChangeDiff(id string) (api.Diff, error) {
+	machine, item, err := splitChangeID(id)
+	if err != nil {
+		return api.Diff{}, err
+	}
+	source := d.rev(pendingRef(machine))
+	if machine == d.id.ID {
+		// This machine's own snapshot is rebuilt at every sync, and the ref holds the last one pushed.
+		release, err := d.lock()
+		if err != nil {
+			return api.Diff{}, err
+		}
+		l := d.loadLocal()
+		s, err := d.survey(&l)
+		release()
+		if err != nil {
+			return api.Diff{}, err
+		}
+		source = s.Snapshot
+	}
+	base := d.rev(originRef)
+	if base == "" {
+		base = d.head()
+	}
+	if source == "" {
+		return api.Diff{Files: []api.DiffFile{}}, nil
+	}
+	return d.diff(base, source, item)
+}
+
+// HistoryDiff shows what one accepted commit changed.
+func (d *Hangar) HistoryDiff(commit string) (api.Diff, error) {
+	full := d.rev(commit + "^{commit}")
+	if full == "" {
+		return api.Diff{}, fmt.Errorf("%s isn't a commit in the library", commit)
+	}
+	parent := d.rev(full + "^")
+	if parent == "" {
+		parent = "4b825dc642cb6eb9a060e54bf8d69288fbee4904" // git's empty tree
+	}
+	return d.diff(parent, full, "")
+}
+
+func (d *Hangar) diff(from, to, path string) (api.Diff, error) {
+	args := []string{"diff", "--no-color", "--no-renames", "--no-ext-diff", "-U3", from, to}
+	if path != "" {
+		args = append(args, "--", path)
+	}
+	out, err := d.repo.Run(args...)
+	if err != nil {
+		return api.Diff{}, err
+	}
+	diff := api.Diff{Files: []api.DiffFile{}}
+	for _, section := range strings.Split("\n"+out, "\ndiff --git ")[1:] {
+		header, body, hasHunks := strings.Cut(section, "\n@@")
+		file := api.DiffFile{Status: "modified"}
+		for _, line := range strings.Split(header, "\n") {
+			switch {
+			case strings.HasPrefix(line, "new file mode"):
+				file.Status = "added"
+			case strings.HasPrefix(line, "deleted file mode"):
+				file.Status = "deleted"
+			case strings.HasPrefix(line, "Binary files"), strings.HasPrefix(line, "GIT binary patch"):
+				file.Binary = true
+			case strings.HasPrefix(line, "+++ b/"):
+				file.Path = strings.TrimPrefix(line, "+++ b/")
+			case strings.HasPrefix(line, "--- a/") && file.Path == "":
+				file.Path = strings.TrimPrefix(line, "--- a/")
+			}
+		}
+		if file.Path == "" {
+			// A binary or empty file has no --- or +++ line. Its path is in "a/x b/x".
+			first, _, _ := strings.Cut(header, "\n")
+			if _, after, found := strings.Cut(first, " b/"); found {
+				file.Path = after
+			}
+		}
+		if hasHunks {
+			file.Patch = "@@" + body
+		}
+		diff.Files = append(diff.Files, file)
+	}
+	return diff, nil
+}
+
+// File returns one accepted library file for reading.
+func (d *Hangar) File(path string) (api.FileContent, error) {
+	if itemOf(path) == "" {
+		return api.FileContent{}, fmt.Errorf("%s isn't a library file", path)
+	}
+	data, found := d.show(d.head(), path)
+	if !found {
+		return api.FileContent{}, fmt.Errorf("%s isn't in the library", path)
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return api.FileContent{Path: path, Binary: true}, nil
+	}
+	return api.FileContent{Path: path, Content: string(data)}, nil
+}

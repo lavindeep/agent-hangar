@@ -1,0 +1,510 @@
+package hangar
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+
+	"github.com/lavindeep/agent-hangar/internal/gitx"
+	"github.com/lavindeep/agent-hangar/internal/place"
+)
+
+// The library clone is a normal checkout of main that Agent Hangar never commits in. Its
+// working tree is always "the accepted commit, plus this machine's edits". Every commit
+// is built with plumbing against a temporary index, so the owner's edits stay untouched.
+//
+// What other machines need to see travels as refs in the same repository:
+//
+//	refs/heads/main              the accepted library
+//	refs/hangar/state/<id>       one machine's report, a commit holding state.json
+//	refs/hangar/pending/<id>     one machine's waiting changes: main plus its edits
+//	refs/hangar/requests/<id>    decisions made elsewhere for that machine to carry out
+
+const (
+	mainRef   = "refs/heads/main"
+	originRef = "refs/remotes/origin/main"
+)
+
+func stateRef(machine string) string    { return "refs/hangar/state/" + machine }
+func pendingRef(machine string) string  { return "refs/hangar/pending/" + machine }
+func requestsRef(machine string) string { return "refs/hangar/requests/" + machine }
+
+// contentRoots are the library paths Agent Hangar manages. Anything else in the repository,
+// like a README, is the owner's and is left alone.
+var contentRoots = []string{"instructions", "skills", "agents", "settings", "hangar.toml"}
+
+// itemOf maps a library file path to the item it belongs to: one instructions file, one
+// skill folder, one subagent file, one settings file, or the manifest. Empty for other paths.
+func itemOf(path string) string {
+	parts := strings.Split(path, "/")
+	switch {
+	case path == "hangar.toml":
+		return path
+	case len(parts) < 2:
+		return ""
+	case parts[0] == "skills":
+		return parts[0] + "/" + parts[1]
+	case parts[0] == "instructions", parts[0] == "agents", parts[0] == "settings":
+		return path
+	}
+	return ""
+}
+
+func kindOf(item string) (kind, name string) {
+	root, rest, _ := strings.Cut(item, "/")
+	switch root {
+	case "instructions":
+		return "instructions", rest
+	case "skills":
+		return "skill", rest
+	case "agents":
+		return "agent", strings.TrimSuffix(rest, ".md")
+	case "settings":
+		return "settings", rest
+	}
+	return "manifest", item
+}
+
+func (d *Hangar) rev(name string) string {
+	out, err := d.repo.Run("rev-parse", "--verify", "--quiet", name)
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+func (d *Hangar) head() string { return d.rev("HEAD") }
+
+func short(commit string) string {
+	if len(commit) > 7 {
+		return commit[:7]
+	}
+	return commit
+}
+
+// show returns a file from a commit, and false when the commit has no such file.
+func (d *Hangar) show(commit, path string) ([]byte, bool) {
+	out, err := d.repo.Raw(gitx.Cmd{}, "cat-file", "blob", commit+":"+path)
+	return out, err == nil
+}
+
+// fetch brings main and every machine's refs up to date.
+func (d *Hangar) fetch() error {
+	_, err := d.repo.Run("fetch", "--prune", "--quiet", "origin",
+		"+refs/heads/main:"+originRef, "+refs/hangar/*:refs/hangar/*")
+	return err
+}
+
+// remoteDigest summarises the remote's refs without downloading anything.
+func (d *Hangar) remoteDigest() (string, error) {
+	out, err := d.repo.RunWith(gitx.Cmd{}, "ls-remote", "origin", mainRef, "refs/hangar/*")
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(out))
+	return hex.EncodeToString(sum[:8]), nil
+}
+
+type statusEntry struct {
+	Path   string
+	Status string // added, modified or deleted
+}
+
+// localEdits lists every path in the working tree that differs from the accepted commit.
+func (d *Hangar) localEdits() ([]statusEntry, error) {
+	out, err := d.repo.Raw(gitx.Cmd{}, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+	if err != nil {
+		return nil, err
+	}
+	var entries []statusEntry
+	for _, record := range bytes.Split(out, []byte{0}) {
+		if len(record) < 4 {
+			continue
+		}
+		code, path := string(record[:2]), string(record[3:])
+		status := "modified"
+		switch {
+		case code == "??" || strings.Contains(code, "A"):
+			status = "added"
+		case strings.Contains(code, "D"):
+			status = "deleted"
+		}
+		entries = append(entries, statusEntry{Path: path, Status: status})
+	}
+	return entries, nil
+}
+
+// advance moves the clone to a newer accepted commit. A path this machine has edited keeps
+// its edit; every other path takes the new content.
+func (d *Hangar) advance(to string) error {
+	from := d.head()
+	if from == to {
+		return nil
+	}
+	edits, err := d.localEdits()
+	if err != nil {
+		return err
+	}
+	edited := map[string]bool{}
+	for _, entry := range edits {
+		edited[entry.Path] = true
+	}
+	out, err := d.repo.Raw(gitx.Cmd{}, "diff", "--name-status", "-z", "--no-renames", from, to)
+	if err != nil {
+		return err
+	}
+	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
+	var checkout bytes.Buffer
+	var remove []string
+	for _, path := range d.superseded(edits, from, to) {
+		if d.rev(to+":"+path) == "" {
+			remove = append(remove, path)
+			continue
+		}
+		checkout.WriteString(path)
+		checkout.WriteByte(0)
+	}
+	for index := 0; index+1 < len(fields); index += 2 {
+		status, path := string(fields[index]), string(fields[index+1])
+		if edited[path] {
+			continue
+		}
+		if status == "D" {
+			remove = append(remove, path)
+			continue
+		}
+		checkout.WriteString(path)
+		checkout.WriteByte(0)
+	}
+	if _, err := d.repo.Run("read-tree", to); err != nil {
+		return err
+	}
+	// The clone counts as moved only once every file is in place. On a failure the index
+	// goes back, so the next sync starts this move again.
+	undo := func(err error) error {
+		_, _ = d.repo.Run("read-tree", from)
+		return err
+	}
+	// Removals go first, so a file that became a folder is out of the way.
+	for _, path := range remove {
+		full := filepath.Join(d.repo.Dir, filepath.FromSlash(path))
+		// A path under something that is now a file is as gone as one that isn't there.
+		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return undo(err)
+		}
+		for dir := filepath.Dir(full); dir != d.repo.Dir; dir = filepath.Dir(dir) {
+			if os.Remove(dir) != nil {
+				break
+			}
+		}
+	}
+	if checkout.Len() > 0 {
+		if _, err := d.repo.RunWith(gitx.Cmd{Stdin: checkout.Bytes()}, "checkout-index", "-f", "-z", "--stdin"); err != nil {
+			return undo(err)
+		}
+	}
+	if _, err := d.repo.Run("update-ref", mainRef, to); err != nil {
+		return err
+	}
+	return nil
+}
+
+// superseded lists the edited paths whose content the library took at some commit after
+// from. Such an edit was accepted, and the library has since moved on from it, by a
+// rollback or a newer change. The machine that made it follows the library like the rest,
+// or the rolled back edit would stay live there and wait for acceptance again.
+func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
+	if len(edits) == 0 {
+		return nil
+	}
+	commits, err := d.repo.Run("rev-list", from+".."+to)
+	if err != nil || commits == "" {
+		return nil
+	}
+	var out []string
+	for _, entry := range edits {
+		local := ""
+		if entry.Status != "deleted" {
+			if local, err = d.repo.Run("hash-object", "--", entry.Path); err != nil {
+				continue
+			}
+		}
+		for _, commit := range strings.Fields(commits) {
+			if d.rev(commit+":"+entry.Path) == local {
+				out = append(out, entry.Path)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// index is a temporary git index for building one commit.
+type index struct {
+	d    *Hangar
+	path string
+}
+
+func (d *Hangar) newIndex(base string) (*index, error) {
+	file, err := os.CreateTemp(d.env.Dir, "index-*")
+	if err != nil {
+		return nil, err
+	}
+	file.Close()
+	os.Remove(file.Name()) // git wants to create it
+	ix := &index{d: d, path: file.Name()}
+	if base != "" {
+		if _, err := ix.run(nil, "read-tree", base); err != nil {
+			ix.close()
+			return nil, err
+		}
+	}
+	return ix, nil
+}
+
+func (ix *index) close() {
+	os.Remove(ix.path)
+	os.Remove(ix.path + ".lock")
+}
+
+func (ix *index) run(stdin []byte, args ...string) (string, error) {
+	return ix.d.repo.RunWith(gitx.Cmd{Env: []string{"GIT_INDEX_FILE=" + ix.path}, Stdin: stdin}, args...)
+}
+
+// drop removes everything at or under path.
+func (ix *index) drop(path string) error {
+	_, err := ix.run(nil, "rm", "--cached", "-r", "-q", "-f", "--ignore-unmatch", "--", path)
+	return err
+}
+
+// put writes one file's content at path.
+func (ix *index) put(path string, content []byte, executable bool) error {
+	oid, err := ix.d.repo.RunWith(gitx.Cmd{Stdin: content}, "hash-object", "-w", "--stdin")
+	if err != nil {
+		return err
+	}
+	mode := "100644"
+	if executable {
+		mode = "100755"
+	}
+	_, err = ix.run(nil, "update-index", "--add", "--cacheinfo", mode+","+oid+","+path)
+	return err
+}
+
+// copyItem makes item in the index equal to what it is in commit. An item the commit
+// doesn't have is removed.
+func (ix *index) copyItem(commit, item string) error {
+	if err := ix.drop(item); err != nil {
+		return err
+	}
+	entries, err := ix.d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-z", commit, "--", item)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	_, err = ix.run(entries, "update-index", "-z", "--index-info")
+	return err
+}
+
+// addFolder writes a real file or folder from outside the clone at item.
+func (ix *index) addFolder(source, item string) error {
+	if err := ix.drop(item); err != nil {
+		return err
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		content, err := os.ReadFile(source)
+		if err != nil {
+			return err
+		}
+		return ix.put(item, content, false)
+	}
+	return filepath.WalkDir(source, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if place.Ignored(entry.Name()) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(source, path)
+		info, _ := entry.Info()
+		executable := info != nil && info.Mode()&0o111 != 0 && ix.d.env.OS != "windows"
+		return ix.put(item+"/"+filepath.ToSlash(rel), content, executable)
+	})
+}
+
+func (ix *index) tree() (string, error) {
+	return ix.run(nil, "write-tree")
+}
+
+type signature struct {
+	Name, Email string
+	// Fixed makes the commit id depend only on its content, so an unchanged report or
+	// snapshot is the same commit as last time and needs no push.
+	Fixed bool
+}
+
+func (d *Hangar) owner() signature {
+	name, _ := d.repo.Run("config", "user.name")
+	email, _ := d.repo.Run("config", "user.email")
+	if name == "" {
+		name = "Agent Hangar"
+	}
+	if email == "" {
+		email = "hangar@" + shortHost(d.env.Host)
+	}
+	return signature{Name: name, Email: email}
+}
+
+func (d *Hangar) commitTree(tree string, parents []string, message string, who signature) (string, error) {
+	env := []string{
+		"GIT_AUTHOR_NAME=" + who.Name, "GIT_AUTHOR_EMAIL=" + who.Email,
+		"GIT_COMMITTER_NAME=" + who.Name, "GIT_COMMITTER_EMAIL=" + who.Email,
+	}
+	if who.Fixed {
+		env = append(env, "GIT_AUTHOR_DATE=1700000000 +0000", "GIT_COMMITTER_DATE=1700000000 +0000")
+	} else {
+		stamp := d.env.Now().Format("2006-01-02T15:04:05-07:00")
+		env = append(env, "GIT_AUTHOR_DATE="+stamp, "GIT_COMMITTER_DATE="+stamp)
+	}
+	args := []string{"commit-tree", tree}
+	for _, parent := range parents {
+		args = append(args, "-p", parent)
+	}
+	return d.repo.RunWith(gitx.Cmd{Env: env, Stdin: []byte(message)}, args...)
+}
+
+var machineSignature = signature{Name: "Agent Hangar", Email: "hangar@localhost", Fixed: true}
+
+// fileCommit wraps one file in a commit with no history, for a machine's report or its requests.
+func (d *Hangar) fileCommit(name string, content []byte) (string, error) {
+	ix, err := d.newIndex("")
+	if err != nil {
+		return "", err
+	}
+	defer ix.close()
+	if err := ix.put(name, content, false); err != nil {
+		return "", err
+	}
+	tree, err := ix.tree()
+	if err != nil {
+		return "", err
+	}
+	return d.commitTree(tree, nil, name, machineSignature)
+}
+
+var errMoved = errors.New("the library changed while Agent Hangar was working")
+
+// publish builds a commit on top of the newest accepted commit and pushes it to main.
+// When another machine pushed first, it fetches and builds again. build returns "" when
+// there is nothing to commit.
+func (d *Hangar) publish(build func(base string) (string, error)) (string, error) {
+	for attempt := 0; attempt < 4; attempt++ {
+		if err := d.fetch(); err != nil {
+			return "", fmt.Errorf("couldn't reach the repository, so nothing was changed: %w", err)
+		}
+		base := d.rev(originRef)
+		if base == "" {
+			return "", errors.New("the repository has no main branch")
+		}
+		commit, err := build(base)
+		if err != nil || commit == "" {
+			return "", err
+		}
+		_, err = d.repo.Run("push", "--quiet", "origin", commit+":"+mainRef)
+		if err == nil {
+			if _, err := d.repo.Run("update-ref", originRef, commit); err != nil {
+				return "", err
+			}
+			return commit, d.advance(commit)
+		}
+		if !strings.Contains(err.Error(), "rejected") && !strings.Contains(err.Error(), "fetch first") && !strings.Contains(err.Error(), "non-fast-forward") {
+			return "", fmt.Errorf("couldn't push to the repository, so nothing was changed: %w", err)
+		}
+	}
+	return "", errMoved
+}
+
+// commitOn builds one commit on base by editing a temporary index. It returns "" when the
+// edit changes nothing.
+func (d *Hangar) commitOn(base, message string, who signature, edit func(ix *index) error) (string, error) {
+	ix, err := d.newIndex(base)
+	if err != nil {
+		return "", err
+	}
+	defer ix.close()
+	if err := edit(ix); err != nil {
+		return "", err
+	}
+	tree, err := ix.tree()
+	if err != nil {
+		return "", err
+	}
+	if tree == d.rev(base+"^{tree}") {
+		return "", nil
+	}
+	return d.commitTree(tree, []string{base}, message, who)
+}
+
+func message(subject string, trailers map[string]string) string {
+	keys := make([]string, 0, len(trailers))
+	for key := range trailers {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var out strings.Builder
+	out.WriteString(subject + "\n\n")
+	for _, key := range keys {
+		if trailers[key] != "" {
+			out.WriteString("Hangar-" + key + ": " + trailers[key] + "\n")
+		}
+	}
+	return out.String()
+}
+
+// treeFiles lists the file paths under prefix in a commit.
+func (d *Hangar) treeFiles(commit, prefix string) []string {
+	args := []string{"ls-tree", "-r", "-z", "--name-only", commit}
+	if prefix != "" {
+		args = append(args, "--", prefix)
+	}
+	out, err := d.repo.Raw(gitx.Cmd{}, args...)
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	for _, path := range bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0}) {
+		if len(path) > 0 {
+			paths = append(paths, string(path))
+		}
+	}
+	return paths
+}
+
+// sameItem reports whether item is identical in two commits.
+func (d *Hangar) sameItem(a, b, item string) bool {
+	return d.rev(a+":"+item) == d.rev(b+":"+item)
+}

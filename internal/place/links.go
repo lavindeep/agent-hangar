@@ -1,0 +1,363 @@
+// Package place puts library files where agent tools read them: links for instructions,
+// skills and subagents, and key-by-key edits for settings files the tools rewrite.
+// It never overwrites a file it did not create without saving it first.
+package place
+
+import (
+	"archive/zip"
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+)
+
+// Placer links into one library clone and saves what it replaces into one backup archive.
+type Placer struct {
+	Home    string
+	Library string
+	Backup  string
+}
+
+// State is what sits at a destination, compared with the library file that belongs there.
+type State int
+
+const (
+	Missing State = iota
+	// Linked: a link to exactly the wanted library path.
+	Linked
+	// Owned: a link into the library, to some other path. Agent Hangar made it and may move it.
+	Owned
+	// Foreign: a link to somewhere outside the library. Not Agent Hangar's to touch.
+	Foreign
+	// Same: a real file or folder whose content equals the library's.
+	Same
+	// Differs: a real file or folder with its own content.
+	Differs
+	// Inside: the path is already inside the library through a linked parent folder.
+	Inside
+)
+
+// Show prints a path relative to home, like ~/.claude/CLAUDE.md.
+func (p Placer) Show(path string) string {
+	if rel, err := filepath.Rel(p.Home, path); err == nil && !strings.HasPrefix(rel, "..") {
+		return "~/" + filepath.ToSlash(rel)
+	}
+	return path
+}
+
+func isLink(info fs.FileInfo) bool {
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return true
+	}
+	// Windows directory junctions are reparse points Go reports as irregular files.
+	return runtime.GOOS == "windows" && info.Mode()&fs.ModeIrregular != 0
+}
+
+// IsLink reports whether path is a symlink or a Windows junction.
+func IsLink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && isLink(info)
+}
+
+// LinkTarget returns where a link points, as an absolute cleaned path.
+func LinkTarget(path string) string {
+	raw, err := os.Readlink(path)
+	if err != nil {
+		return ""
+	}
+	raw = strings.TrimPrefix(raw, `\\?\`)
+	if !filepath.IsAbs(raw) {
+		raw = filepath.Join(filepath.Dir(path), raw)
+	}
+	return filepath.Clean(raw)
+}
+
+func within(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// Owns reports whether path is a link into the library, including one that now dangles.
+func (p Placer) Owns(path string) bool {
+	return IsLink(path) && within(LinkTarget(path), p.Library)
+}
+
+// Inspect compares dest with the library path source that belongs there.
+func (p Placer) Inspect(dest, source string) State {
+	info, err := os.Lstat(dest)
+	if err != nil {
+		return Missing
+	}
+	if isLink(info) {
+		target := LinkTarget(dest)
+		switch {
+		case target == filepath.Clean(source):
+			return Linked
+		case within(target, p.Library):
+			return Owned
+		}
+		return Foreign
+	}
+	if resolved, err := filepath.EvalSymlinks(dest); err == nil {
+		if library, err := filepath.EvalSymlinks(p.Library); err == nil && within(resolved, library) {
+			return Inside
+		}
+	}
+	if SameContent(dest, source) {
+		return Same
+	}
+	return Differs
+}
+
+// Link makes dest a link to source. It replaces only what Inspect calls Missing, Owned or
+// Same. Anything else is an error, because the caller has to decide what happens to it.
+func (p Placer) Link(dest, source string) error {
+	switch p.Inspect(dest, source) {
+	case Linked, Inside:
+		return nil
+	case Owned:
+		if err := os.Remove(dest); err != nil {
+			return err
+		}
+	case Same:
+		// The comparison skips ignored entries such as .git, so the copy can hold things
+		// the library's doesn't. Those are saved before the copy goes.
+		if holdsIgnored(dest) {
+			if err := p.Save(dest); err != nil {
+				return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
+			}
+		}
+		if err := os.RemoveAll(dest); err != nil {
+			return err
+		}
+	case Foreign:
+		return fmt.Errorf("%s links to %s, not Agent Hangar", p.Show(dest), LinkTarget(dest))
+	case Differs:
+		return fmt.Errorf("%s has its own content", p.Show(dest))
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return err
+	}
+	if err := os.Symlink(source, dest); err != nil {
+		if runtime.GOOS == "windows" {
+			return fmt.Errorf("Windows needs Developer Mode to create links. Turn it on in Settings, then run hangar sync: %w", err)
+		}
+		return err
+	}
+	return nil
+}
+
+// Replace saves whatever real file or folder is at dest, then links dest to source.
+func (p Placer) Replace(dest, source string) error {
+	state := p.Inspect(dest, source)
+	if state == Foreign {
+		return fmt.Errorf("%s links to %s, not Agent Hangar", p.Show(dest), LinkTarget(dest))
+	}
+	if state == Differs {
+		if err := p.Save(dest); err != nil {
+			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
+		}
+		if err := os.RemoveAll(dest); err != nil {
+			return err
+		}
+	}
+	return p.Link(dest, source)
+}
+
+// Prune removes Agent Hangar's links in dir whose names are not in keep, and returns their names.
+func (p Placer) Prune(dir string, keep map[string]bool) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var removed []string
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if keep[entry.Name()] || !p.Owns(path) {
+			continue
+		}
+		if os.Remove(path) == nil {
+			removed = append(removed, entry.Name())
+		}
+	}
+	return removed
+}
+
+// ForeignParent returns the first folder below root on the way to path that is a link to
+// somewhere outside the library. Agent Hangar does not write through such a link. The root itself
+// may be a link, as it is when a dotfiles manager owns the tool's whole config folder.
+func (p Placer) ForeignParent(root, path string) string {
+	rel, err := filepath.Rel(root, filepath.Dir(path))
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return ""
+	}
+	current := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		if IsLink(current) && !p.Owns(current) {
+			return current
+		}
+	}
+	return ""
+}
+
+// SameContent compares two files, or two folders file by file.
+func SameContent(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	if errA != nil || errB != nil || infoA.IsDir() != infoB.IsDir() {
+		return false
+	}
+	if !infoA.IsDir() {
+		dataA, errA := os.ReadFile(a)
+		dataB, errB := os.ReadFile(b)
+		return errA == nil && errB == nil && bytes.Equal(dataA, dataB)
+	}
+	names := func(dir string) ([]string, bool) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, false
+		}
+		var out []string
+		for _, entry := range entries {
+			if !Ignored(entry.Name()) {
+				out = append(out, entry.Name())
+			}
+		}
+		sort.Strings(out)
+		return out, true
+	}
+	namesA, okA := names(a)
+	namesB, okB := names(b)
+	if !okA || !okB || len(namesA) != len(namesB) {
+		return false
+	}
+	for index, name := range namesA {
+		if namesB[index] != name || !SameContent(filepath.Join(a, name), filepath.Join(b, name)) {
+			return false
+		}
+	}
+	return true
+}
+
+func holdsIgnored(root string) bool {
+	found := false
+	_ = filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
+		if err == nil && Ignored(entry.Name()) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+// Ignored names are clutter that operating systems and interpreters leave in folders.
+// They are never part of a skill.
+func Ignored(name string) bool {
+	switch name {
+	case ".DS_Store", "Thumbs.db", "desktop.ini", "__pycache__", ".git", "node_modules":
+		return true
+	}
+	return false
+}
+
+// Save copies a file or folder into the backup archive, replacing the older copy of the
+// same path, so there is one backup of each. Inside a zip, a saved instructions file or
+// skill can't load as instructions. The archive is private to this user.
+func (p Placer) Save(path string) error {
+	name := filepath.ToSlash(filepath.Base(path))
+	if rel, err := filepath.Rel(p.Home, path); err == nil && !strings.HasPrefix(rel, "..") {
+		name = filepath.ToSlash(rel)
+	}
+	return p.SaveAs(path, name)
+}
+
+// SaveAs is Save with the name the copy gets inside the archive.
+func (p Placer) SaveAs(path, name string) error {
+	if err := os.MkdirAll(filepath.Dir(p.Backup), 0o700); err != nil {
+		return err
+	}
+	partial := p.Backup + ".tmp"
+	out, err := os.OpenFile(partial, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(partial)
+	writer := zip.NewWriter(out)
+	fail := func(err error) error {
+		writer.Close()
+		out.Close()
+		return err
+	}
+	if old, err := zip.OpenReader(p.Backup); err == nil {
+		for _, item := range old.File {
+			if item.Name == name || strings.HasPrefix(item.Name, name+"/") {
+				continue
+			}
+			if err := writer.Copy(item); err != nil {
+				old.Close()
+				return fail(err)
+			}
+		}
+		old.Close()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fail(fmt.Errorf("the existing backup at %s can't be read: %w", p.Show(p.Backup), err))
+	}
+	add := func(file, inside string, info fs.FileInfo) error {
+		header, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		header.Name, header.Method = inside, zip.Deflate
+		entry, err := writer.CreateHeader(header)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(file)
+			if err != nil {
+				return err
+			}
+			_, err = io.WriteString(entry, target)
+			return err
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		_, err = entry.Write(data)
+		return err
+	}
+	err = filepath.Walk(path, func(file string, info fs.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		inside := name
+		if rel, _ := filepath.Rel(path, file); rel != "." {
+			inside = name + "/" + filepath.ToSlash(rel)
+		}
+		if info.IsDir() {
+			_, err := writer.Create(inside + "/")
+			return err
+		}
+		return add(file, inside, info)
+	})
+	if err != nil {
+		return fail(err)
+	}
+	if err := writer.Close(); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(partial, p.Backup)
+}

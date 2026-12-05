@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Try Agent Hangar without touching your real setup.
+#
+# Builds three pretend machines in a temporary folder, each with its own home folder and
+# its own files, all sharing one local git repository. Starts a dashboard for two of them.
+# Nothing outside the temporary folder is read or written.
+#
+# Usage: scripts/demo.sh [first port, default 4801]
+# Needs the binary built first: run `make` in the repository root.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BIN=$ROOT/hangar
+PORT=${1:-4801}
+WORLD=${HANGAR_DEMO_DIR:-${TMPDIR:-/tmp}/hangar-demo}
+
+if [ ! -x "$BIN" ]; then
+	echo "Build the binary first: run make in $ROOT" >&2
+	exit 1
+fi
+
+if [ -f "$WORLD/pids" ]; then
+	xargs kill 2>/dev/null < "$WORLD/pids" || true
+fi
+rm -rf "$WORLD"
+mkdir -p "$WORLD"
+git init --quiet --bare "$WORLD/remote.git"
+
+# ./d <machine> <hangar arguments> runs the binary as that pretend machine.
+cat > "$WORLD/d" <<EOF
+#!/usr/bin/env bash
+machine=\$1; shift
+HOME="$WORLD/\$machine/home" HANGAR_DIR="$WORLD/\$machine/hangar" exec "$BIN" "\$@"
+EOF
+chmod +x "$WORLD/d"
+
+put() {
+	mkdir -p "$(dirname "$1")"
+	printf '%s' "$2" > "$1"
+}
+
+# linuxbox: the machine with the most set up.
+H=$WORLD/linuxbox/home
+put "$H/.claude/CLAUDE.md" $'# How I work\n\n- Keep implementations simple.\n- Ask before adding a dependency.\n- Run the tests before you say a task is done.\n'
+put "$H/.codex/AGENTS.md" $'# How I work\n\n- Keep implementations simple.\n- Ask before adding a dependency.\n- Run the tests before you say a task is done.\n'
+put "$H/.claude/skills/review/SKILL.md" $'---\nname: review\ndescription: Review a diff for bugs before a pull request.\n---\n\n# Review\n\nRead the diff. Report bugs first, then style.\n'
+put "$H/.claude/skills/review/checklist.md" $'- Does every new branch have a test?\n- Does any error get swallowed?\n'
+put "$H/.claude/skills/release-notes/SKILL.md" $'---\nname: release-notes\ndescription: Write release notes from merged pull requests.\n---\n\n# Release notes\n\nGroup changes by what the user sees.\n'
+put "$H/.claude/agents/researcher.md" $'---\nname: researcher\ndescription: Reads code and reports findings. Never edits.\n---\n\nYou read code and report what you find.\n'
+
+# macbook: its own version of the instructions and of one skill, plus a skill of its own.
+H=$WORLD/macbook/home
+put "$H/.claude/CLAUDE.md" $'# How I work\n\n- Keep implementations simple.\n- Ask before adding a dependency.\n- Prefer pnpm on this laptop.\n'
+put "$H/.claude/skills/review/SKILL.md" $'---\nname: review\ndescription: Review a diff for bugs before a pull request.\n---\n\n# Review\n\nRead the diff. Report bugs first, then style. Keep it under ten findings.\n'
+put "$H/.claude/skills/review/checklist.md" $'- Does every new branch have a test?\n- Does any error get swallowed?\n'
+put "$H/.claude/skills/ios-build/SKILL.md" $'---\nname: ios-build\ndescription: Build and run the iOS app in the simulator.\n---\n\n# iOS build\n\nUse xcodebuild with the Debug scheme.\n'
+put "$H/.gemini/GEMINI.md" $'# Gemini notes\n\nPrefer short answers.\n'
+
+# gaming-pc: nearly empty, and it runs no background program.
+H=$WORLD/gaming-pc/home
+put "$H/.claude/skills/unity/SKILL.md" $'---\nname: unity\ndescription: Work in a Unity project.\n---\n\n# Unity\n\nNever commit the Library folder.\n'
+
+for machine in linuxbox macbook gaming-pc; do
+	"$WORLD/d" "$machine" init "$WORLD/remote.git" --name "$machine" --no-service > /dev/null
+done
+
+: > "$WORLD/pids"
+"$WORLD/d" linuxbox serve --port "$PORT" > "$WORLD/linuxbox.log" 2>&1 &
+echo $! >> "$WORLD/pids"
+"$WORLD/d" macbook serve --port "$((PORT + 1))" > "$WORLD/macbook.log" 2>&1 &
+echo $! >> "$WORLD/pids"
+sleep 2
+"$WORLD/d" gaming-pc sync > /dev/null
+
+cat <<EOF
+Three pretend machines are ready in $WORLD
+
+  linuxbox dashboard   http://127.0.0.1:$PORT
+  macbook dashboard    http://127.0.0.1:$((PORT + 1))
+  gaming-pc            no dashboard. Sync it by hand: $WORLD/d gaming-pc sync
+
+Run the command line as a machine:   $WORLD/d macbook status
+Edit a file as a machine:            $WORLD/linuxbox/home/.claude/CLAUDE.md
+Stop the dashboards:                 xargs kill < $WORLD/pids
+Start over:                          run this script again
+EOF

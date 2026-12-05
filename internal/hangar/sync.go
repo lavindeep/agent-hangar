@@ -1,0 +1,704 @@
+package hangar
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/checks"
+	"github.com/lavindeep/agent-hangar/internal/gitx"
+	"github.com/lavindeep/agent-hangar/internal/manifest"
+	"github.com/lavindeep/agent-hangar/internal/place"
+	"github.com/lavindeep/agent-hangar/internal/tools"
+)
+
+// pendingItem is one difference between this machine and the library that waits for the owner.
+type pendingItem struct {
+	Item      string           `json:"item"`
+	Origin    string           `json:"origin"`
+	InLibrary bool             `json:"inLibrary"`
+	Files     []api.FileChange `json:"files"`
+	Since     time.Time        `json:"since"`
+	Held      bool             `json:"held"`
+	Checks    []api.Check      `json:"checks"`
+	LiveOn    []string         `json:"liveOn"`
+	// Base is the id of the item's accepted content when the change was first noticed.
+	// When the library's copy no longer matches it, the change is stale.
+	Base string `json:"base"`
+	// Version is the id of the item's content in this machine's snapshot. A decision names
+	// the version it was made on, so it never lands on content the owner didn't see.
+	Version string `json:"version"`
+
+	source string    // for a found item, the real path
+	latest time.Time // newest modification among its files
+}
+
+// machineState is state.json, one machine's report to the others.
+type machineState struct {
+	Version   int           `json:"version"`
+	ID        string        `json:"id"`
+	Name      string        `json:"name"`
+	OS        string        `json:"os"`
+	Hangar    string        `json:"hangar"`
+	CreatedAt time.Time     `json:"createdAt"`
+	SeenAt    time.Time     `json:"seenAt"`
+	Head      string        `json:"head"`
+	Targets   []api.Target  `json:"targets"`
+	Problems  []string      `json:"problems"`
+	Pending   []pendingItem `json:"pending"`
+	Kept      []string      `json:"kept,omitempty"`
+}
+
+// survey is one look at this machine: what it links, what it found, what waits.
+type survey struct {
+	State    machineState
+	Library  accepted
+	Snapshot string // commit holding main plus every waiting change that may leave the machine
+}
+
+// Report is what one sync did, for the command line.
+type Report struct {
+	Problems []string
+	Waiting  int
+	Online   bool
+	// Recheck is when an edit that auto mode can't accept yet becomes old enough. Zero
+	// when there is none.
+	Recheck time.Time
+}
+
+// Sync brings this machine in line with the library and reports its state to the others.
+func (d *Hangar) Sync() (Report, error) {
+	release, err := d.lock()
+	if err != nil {
+		return Report{}, err
+	}
+	defer release()
+	return d.sync()
+}
+
+func (d *Hangar) sync() (Report, error) {
+	l := d.loadLocal()
+	var problems []string
+	online := true
+	if err := d.fetch(); err != nil {
+		online = false
+		problems = append(problems, fmt.Sprintf("couldn't reach the repository, so this machine may be behind: %v.", err))
+	} else {
+		now := d.env.Now()
+		l.CheckedAt = &now
+		if digest, err := d.remoteDigest(); err == nil {
+			l.RemoteDigest = digest
+		}
+	}
+	// Edits are noticed against the accepted version they were made on, before the clone
+	// moves to a newer one. That is how an edit made offline is known to be stale.
+	d.notice(&l)
+	if origin := d.rev(originRef); origin != "" {
+		if err := d.advance(origin); err != nil {
+			problems = append(problems, fmt.Sprintf("couldn't apply the newest accepted changes: %v.", err))
+		}
+	}
+	s, err := d.survey(&l)
+	if err != nil {
+		return Report{}, err
+	}
+	var recheck time.Time
+	if online {
+		ran, failed := d.runRequests(&l, s)
+		if ran {
+			if s, err = d.survey(&l); err != nil {
+				return Report{}, err
+			}
+		}
+		problems = append(problems, failed...)
+		if s.Library.Manifest.Mode == manifest.ModeAuto {
+			var accepted bool
+			if accepted, recheck = d.autoAccept(s); accepted {
+				if s, err = d.survey(&l); err != nil {
+					return Report{}, err
+				}
+			}
+		}
+	}
+	s.State.Problems = orEmpty(append(problems, s.State.Problems...))
+	if err := writeJSON(d.statePath(), s.State); err != nil {
+		return Report{}, err
+	}
+	if online {
+		if err := d.report(s, &l); err != nil {
+			s.State.Problems = append(s.State.Problems, fmt.Sprintf("couldn't report this machine's state: %v.", err))
+			_ = writeJSON(d.statePath(), s.State)
+		}
+	}
+	if err := d.saveLocal(l); err != nil {
+		return Report{}, err
+	}
+	return Report{Problems: s.State.Problems, Waiting: len(s.State.Pending), Online: online, Recheck: recheck}, nil
+}
+
+// notice records when each edited item was first seen and what its accepted version was.
+func (d *Hangar) notice(l *local) {
+	edits, err := d.localEdits()
+	if err != nil {
+		return
+	}
+	head := d.head()
+	for _, entry := range edits {
+		item := itemOf(entry.Path)
+		if _, known := l.Seen[item]; item == "" || known || hasIgnoredPart(entry.Path) {
+			continue
+		}
+		l.Seen[item] = noticed{At: d.env.Now(), Base: d.rev(head + ":" + item)}
+	}
+}
+
+func (d *Hangar) statePath() string { return filepath.Join(d.env.Dir, "state.json") }
+
+// survey applies the accepted library to this machine and lists what waits.
+func (d *Hangar) survey(l *local) (survey, error) {
+	head := d.head()
+	if head == "" {
+		return survey{}, fmt.Errorf("the library clone at %s has no commit. Remove %s and run hangar init again", d.repo.Dir, d.env.Dir)
+	}
+	var problems []string
+	lib, err := d.accepted(head)
+	applied := applyResult{}
+	if err != nil {
+		// A broken manifest must not unlink everything. Leave the machine as it is.
+		problems = append(problems, fmt.Sprintf("%v, so Agent Hangar changed nothing on this machine.", err))
+	} else {
+		applied = d.apply(lib, *l)
+		problems = append(problems, applied.Problems...)
+		problems = append(problems, d.applySettings(lib, d.targets(*l))...)
+	}
+	pending, err := d.pending(head, applied, l)
+	if err != nil {
+		return survey{}, err
+	}
+	snapshot, err := d.snapshot(head, pending)
+	if err != nil {
+		return survey{}, err
+	}
+	state := machineState{
+		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
+		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
+		Targets: []api.Target{}, Problems: problems, Pending: pending, Kept: l.KeepLocal,
+	}
+	for _, p := range applied.Placements {
+		t := api.Target{
+			ID: p.Target.ID, Tool: string(p.Target.Layout.Tool), Name: p.Target.Name,
+			Dir: d.placer.Show(p.Target.Dir), Standard: p.Target.Standard,
+			Skills: orEmpty(p.Skills), Agents: orEmpty(p.Agents),
+		}
+		if p.Instructions != "" {
+			file := p.Instructions
+			t.Instructions = &file
+		}
+		state.Targets = append(state.Targets, t)
+	}
+	if state.Problems == nil {
+		state.Problems = []string{}
+	}
+	return survey{State: state, Library: lib, Snapshot: snapshot}, nil
+}
+
+func orEmpty(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
+}
+
+// applySettings sets the library's settings keys and Agent Hangar's own hooks in each tool.
+func (d *Hangar) applySettings(lib accepted, targets []target) []string {
+	settings := place.Settings{Placer: d.placer}
+	head := d.head()
+	var hooks []place.Hook
+	hookFor := func(tool tools.Tool) []place.Hook {
+		if d.env.Exe == "" {
+			return nil
+		}
+		exe := `"` + filepath.ToSlash(d.env.Exe) + `"`
+		return []place.Hook{
+			{Event: "SessionStart", Command: exe + " hook session-start --tool " + string(tool), Timeout: 15},
+			{Event: "PreToolUse", Matcher: "Bash|PowerShell", Command: exe + " hook guard --tool " + string(tool), Timeout: 10},
+		}
+	}
+	for _, t := range targets {
+		hooks = hookFor(t.Layout.Tool)
+		switch t.Layout.Tool {
+		case tools.Claude:
+			path := filepath.Join(t.Dir, "settings.json")
+			if data, found := d.show(head, "settings/claude.json"); found && lib.Settings["claude.json"] {
+				settings.MergeJSONFile(path, data, "settings/claude.json")
+			}
+			if hooks != nil {
+				settings.ClaudeHooks(path, hooks)
+			}
+		case tools.Codex:
+			config := filepath.Join(t.Dir, "config.toml")
+			if data, found := d.show(head, "settings/codex.toml"); found && lib.Settings["codex.toml"] {
+				settings.MergeTOMLFile(config, data, "settings/codex.toml")
+			}
+			if hooks != nil {
+				settings.CodexHooks(filepath.Join(t.Dir, "hooks.json"), config, hooks)
+			}
+		case tools.Antigravity:
+			path := filepath.Join(t.Dir, "config", "hooks.json")
+			if blocked := d.placer.ForeignParent(t.Dir, path); blocked != "" {
+				settings.Problems = append(settings.Problems, fmt.Sprintf("%s links to %s, so Agent Hangar won't write into it.", d.placer.Show(blocked), place.LinkTarget(blocked)))
+			} else if hooks != nil {
+				settings.AntigravityHooks(path, hooks)
+			}
+		}
+	}
+	return settings.Problems
+}
+
+func hasIgnoredPart(path string) bool {
+	for _, part := range strings.Split(path, "/") {
+		if place.Ignored(part) {
+			return true
+		}
+	}
+	return false
+}
+
+// pending lists this machine's waiting changes: edits made in place to library files, and
+// real files in the tools' folders that the library didn't put there.
+func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingItem, error) {
+	edits, err := d.localEdits()
+	if err != nil {
+		return nil, err
+	}
+	byItem := map[string]*pendingItem{}
+	var order []string
+	for _, entry := range edits {
+		item := itemOf(entry.Path)
+		if item == "" || hasIgnoredPart(entry.Path) {
+			continue
+		}
+		p, seen := byItem[item]
+		if !seen {
+			p = &pendingItem{Item: item, Origin: "edit", InLibrary: d.rev(head+":"+item) != ""}
+			byItem[item] = p
+			order = append(order, item)
+		}
+		p.Files = append(p.Files, api.FileChange{Path: entry.Path, Status: entry.Status})
+	}
+	for _, f := range applied.Found {
+		if _, edited := byItem[f.Item]; edited {
+			continue
+		}
+		byItem[f.Item] = &pendingItem{Item: f.Item, Origin: "found", InLibrary: f.InLibrary, LiveOn: f.Targets, source: f.Source}
+		order = append(order, f.Item)
+	}
+	sort.Strings(order)
+
+	now := d.env.Now()
+	seen := map[string]noticed{}
+	out := make([]pendingItem, 0, len(order))
+	for _, item := range order {
+		p := byItem[item]
+		kind, name := kindOf(item)
+		root := d.libraryPath(item)
+		if p.Origin == "found" {
+			root = p.source
+		} else {
+			for _, placement := range applied.Placements {
+				holds := (kind == "instructions" && placement.Instructions == name) ||
+					(kind == "skill" && contains(placement.Skills, name)) ||
+					(kind == "agent" && contains(placement.Agents, name))
+				if holds {
+					p.LiveOn = append(p.LiveOn, placement.Target.ID)
+				}
+			}
+		}
+		files, latest := readFiles(root, item)
+		// An edit is judged on the files it touched. An accepted file is not judged again.
+		changed := map[string]bool{}
+		for _, file := range p.Files {
+			changed[file.Path] = true
+		}
+		p.latest = latest
+		p.Checks = []api.Check{}
+		scanned := files
+		if p.Origin == "edit" {
+			scanned = nil
+			for _, file := range files {
+				if changed[file.Path] {
+					scanned = append(scanned, file)
+				}
+			}
+		}
+		if reason := checks.Secret(scanned); reason != "" {
+			p.Held = true
+			p.Checks = append(p.Checks, api.Check{Name: "secrets", OK: false,
+				Detail: reason + ". It stays on this machine until that is removed."})
+		} else {
+			p.Checks = append(p.Checks, api.Check{Name: "secrets", OK: true, Detail: "Nothing in it looks like a key or a password."})
+		}
+		if kind == "skill" && len(files) > 0 {
+			var skillFile []byte
+			for _, file := range files {
+				if file.Path == item+"/SKILL.md" {
+					skillFile = file.Content
+				}
+			}
+			if reason := checks.SkillFormat(skillFile); reason != "" {
+				p.Checks = append(p.Checks, api.Check{Name: "skill-format", OK: false, Detail: reason + "."})
+			} else {
+				p.Checks = append(p.Checks, api.Check{Name: "skill-format", OK: true, Detail: "SKILL.md has a name and a description."})
+			}
+		}
+		if kind == "settings" {
+			p.Checks = append(p.Checks, api.Check{Name: "settings", OK: false,
+				Detail: "Shared settings change what agents may do on every machine, so this waits for you in auto mode too."})
+		}
+		if p.Origin == "edit" && changed[item+"/"+sourceFile] {
+			p.Checks = append(p.Checks, api.Check{Name: "import", OK: false, Detail: importNote(filepath.Join(root, sourceFile))})
+		}
+		if p.Origin == "found" && p.Held {
+			for _, file := range files {
+				p.Files = append(p.Files, api.FileChange{Path: file.Path, Status: "added"})
+			}
+		}
+		first, known := l.Seen[item]
+		if !known {
+			first = noticed{At: now, Base: d.rev(head + ":" + item)}
+		}
+		p.Since, p.Base = first.At, first.Base
+		seen[item] = first
+		p.LiveOn = orEmpty(p.LiveOn)
+		out = append(out, *p)
+	}
+	l.Seen = seen
+	return out, nil
+}
+
+// importNote says where an imported skill came from. Its check never passes, so someone
+// else's code waits for a person in auto mode too. The note goes into this machine's
+// report, so it shows the address without a login, a query, or anything secret-like.
+func importNote(path string) string {
+	var source struct{ URL, Commit string }
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &source)
+	}
+	const waits = "Someone else wrote it, so it waits for you in auto mode too."
+	shown := ""
+	if parsed, err := url.Parse(source.URL); err == nil && parsed.Host != "" {
+		parsed.User, parsed.RawQuery, parsed.Fragment = nil, "", ""
+		shown = parsed.String()
+	}
+	if shown == "" || checks.Secret([]checks.File{{Content: []byte(shown)}}) != "" {
+		return "Imported from another repository. " + waits
+	}
+	return fmt.Sprintf("Imported from %s at commit %s. %s", shown, short(source.Commit), waits)
+}
+
+func contains(list []string, value string) bool {
+	for _, item := range list {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+// readFiles reads a file or folder as library paths under item, with the newest
+// modification time among them. A missing path reads as no files.
+func readFiles(root, item string) ([]checks.File, time.Time) {
+	var files []checks.File
+	var latest time.Time
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if place.Ignored(entry.Name()) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil || info.Size() > 2<<20 {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		name := item
+		if rel, _ := filepath.Rel(root, path); rel != "." {
+			name = item + "/" + filepath.ToSlash(rel)
+		}
+		files = append(files, checks.File{Path: name, Content: content})
+		if info.ModTime().After(latest) {
+			latest = info.ModTime()
+		}
+		return nil
+	})
+	return files, latest
+}
+
+// snapshot builds a commit holding the accepted library plus every waiting change that may
+// leave this machine, and fills in each change's version and files. It returns "" when
+// nothing waits. A held change is left out, so a secret never reaches the repository.
+func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
+	ix, err := d.newIndex(head)
+	if err != nil {
+		return "", err
+	}
+	defer ix.close()
+	for _, p := range pending {
+		if p.Held {
+			continue
+		}
+		if p.Origin == "found" {
+			err = ix.addFolder(p.source, p.Item)
+		} else {
+			_, err = ix.run(nil, "add", "-A", "--", p.Item)
+		}
+		if err != nil {
+			return "", fmt.Errorf("couldn't record %s: %w", p.Item, err)
+		}
+	}
+	tree, err := ix.tree()
+	if err != nil {
+		return "", err
+	}
+	if tree == d.rev(head+"^{tree}") {
+		return "", nil
+	}
+	commit, err := d.commitTree(tree, []string{head}, "waiting changes", machineSignature)
+	if err != nil {
+		return "", err
+	}
+	// The check that counts is on the exact bytes about to be uploaded. A file can change
+	// after the first look, and the first look skips large files.
+	heldMore := false
+	for index := range pending {
+		p := &pending[index]
+		if p.Held {
+			continue
+		}
+		if reason := d.secretIn(head, commit, p.Item); reason != "" {
+			p.Held, heldMore = true, true
+			for at := range p.Checks {
+				if p.Checks[at].Name == "secrets" {
+					p.Checks[at] = api.Check{Name: "secrets", OK: false, Detail: reason + ". It stays on this machine until that is removed."}
+				}
+			}
+		}
+	}
+	if heldMore {
+		return d.snapshot(head, pending)
+	}
+	for index := range pending {
+		p := &pending[index]
+		if p.Held {
+			continue
+		}
+		p.Version = d.rev(commit + ":" + p.Item)
+		if p.Version == "" {
+			p.Version = "deleted"
+		}
+		if p.Origin == "found" {
+			p.Files = d.changedFiles(head, commit, p.Item)
+		}
+	}
+	return commit, nil
+}
+
+// scanLimit is the largest file Agent Hangar reads to look for secrets. A larger one is held.
+const scanLimit = 32 << 20
+
+// secretIn checks what commit changes in item against head, reading the committed bytes.
+func (d *Hangar) secretIn(head, commit, item string) string {
+	// What can't be read can't be called clean, so every failure here holds the item.
+	const unreadable = " couldn't be read to check it for secrets"
+	changed, err := d.diffFiles(head, commit, item)
+	if err != nil {
+		return item + unreadable
+	}
+	if len(changed) == 0 {
+		return ""
+	}
+	sizes := map[string]int{}
+	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-l", "-z", commit, "--", item)
+	if err != nil {
+		return item + unreadable
+	}
+	for _, record := range bytes.Split(listing, []byte{0}) {
+		meta, path, found := strings.Cut(string(record), "\t")
+		if fields := strings.Fields(meta); found && len(fields) == 4 {
+			sizes[path], _ = strconv.Atoi(fields[3])
+		}
+	}
+	for _, file := range changed {
+		if file.Status == "deleted" {
+			continue
+		}
+		size, listed := sizes[file.Path]
+		if !listed {
+			return file.Path + unreadable
+		}
+		if size > scanLimit {
+			return file.Path + " is too large to check for secrets"
+		}
+		content, read := d.show(commit, file.Path)
+		if !read {
+			return file.Path + unreadable
+		}
+		if reason := checks.Secret([]checks.File{{Path: file.Path, Content: content}}); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+func (d *Hangar) changedFiles(from, to, item string) []api.FileChange {
+	files, _ := d.diffFiles(from, to, item)
+	return files
+}
+
+func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {
+	out, err := d.repo.Raw(gitx.Cmd{}, "diff", "--name-status", "-z", "--no-renames", from, to, "--", item)
+	if err != nil {
+		return nil, err
+	}
+	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
+	files := []api.FileChange{}
+	for index := 0; index+1 < len(fields); index += 2 {
+		status := "modified"
+		switch string(fields[index]) {
+		case "A":
+			status = "added"
+		case "D":
+			status = "deleted"
+		}
+		files = append(files, api.FileChange{Path: string(fields[index+1]), Status: status})
+	}
+	return files, nil
+}
+
+// report pushes this machine's state and its snapshot of waiting changes. The state is
+// pushed when something in it changed, and otherwise every 5 minutes so the other machines
+// can tell this one is awake.
+func (d *Hangar) report(s survey, l *local) error {
+	state := s.State
+	state.SeenAt = time.Time{}
+	body, _ := json.Marshal(state)
+	sum := sha256.Sum256(body)
+	digest := hex.EncodeToString(sum[:8])
+	now := d.env.Now()
+	if digest == l.ReportDigest && now.Sub(l.ReportedAt) < 5*time.Minute {
+		state.SeenAt = l.ReportedAt
+	} else {
+		state.SeenAt = now.UTC().Truncate(time.Second)
+	}
+	content, _ := json.MarshalIndent(state, "", "  ")
+	commit, err := d.fileCommit("state.json", content)
+	if err != nil {
+		return err
+	}
+	var refspecs []string
+	updates := map[string]string{}
+	if d.rev(stateRef(d.id.ID)) != commit {
+		refspecs = append(refspecs, "+"+commit+":"+stateRef(d.id.ID))
+		updates[stateRef(d.id.ID)] = commit
+	}
+	if current := d.rev(pendingRef(d.id.ID)); current != s.Snapshot {
+		if s.Snapshot == "" {
+			refspecs = append(refspecs, ":"+pendingRef(d.id.ID))
+		} else {
+			refspecs = append(refspecs, "+"+s.Snapshot+":"+pendingRef(d.id.ID))
+		}
+		updates[pendingRef(d.id.ID)] = s.Snapshot
+	}
+	if len(refspecs) > 0 {
+		if _, err := d.repo.Run(append([]string{"push", "--quiet", "origin"}, refspecs...)...); err != nil {
+			return err
+		}
+		for ref, value := range updates {
+			if value == "" {
+				_, _ = d.repo.Run("update-ref", "-d", ref)
+			} else {
+				_, _ = d.repo.Run("update-ref", ref, value)
+			}
+		}
+	}
+	l.ReportDigest, l.ReportedAt = digest, state.SeenAt
+	return nil
+}
+
+// Fingerprint changes whenever something Agent Hangar watches on this machine changes: the
+// library clone's files and the tools' folders. The background program compares it every
+// couple of seconds, which costs a few hundred stat calls and no git.
+func (d *Hangar) Fingerprint() string {
+	hash := sha256.New()
+	walk := func(root string) {
+		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if place.Ignored(entry.Name()) {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if info, err := entry.Info(); err == nil {
+				fmt.Fprintf(hash, "%s %d %d %s\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
+			}
+			return nil
+		})
+	}
+	for _, root := range contentRoots {
+		walk(d.libraryPath(root))
+	}
+	for _, t := range d.targets(d.loadLocal()) {
+		fmt.Fprintf(hash, "target %s\n", t.Dir)
+		walk(t.Layout.InstructionsPath(t.Dir))
+		for _, dir := range []string{t.Layout.SkillsPath(t.Dir), t.Layout.AgentsPath(t.Dir)} {
+			if dir == "" {
+				continue
+			}
+			entries, _ := os.ReadDir(dir)
+			for _, entry := range entries {
+				path := filepath.Join(dir, entry.Name())
+				if place.IsLink(path) {
+					fmt.Fprintf(hash, "link %s %s\n", path, place.LinkTarget(path))
+				} else {
+					walk(path)
+				}
+			}
+		}
+	}
+	return hex.EncodeToString(hash.Sum(nil)[:12])
+}
+
+// RemoteChanged asks the repository whether any ref moved since the last sync, without
+// downloading anything. It also reports true when the 5-minute heartbeat is due.
+func (d *Hangar) RemoteChanged() bool {
+	l := d.loadLocal()
+	if d.env.Now().Sub(l.ReportedAt) >= 5*time.Minute {
+		return true
+	}
+	digest, err := d.remoteDigest()
+	return err != nil || digest != l.RemoteDigest
+}

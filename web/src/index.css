@@ -1,0 +1,188 @@
+@import "tailwindcss";
+@import "@fontsource-variable/archivo/wdth.css";
+@import "@fontsource/commit-mono/400.css";
+@import "@fontsource/commit-mono/700.css";
+
+/*
+  Tokens. Green and red appear only on added and removed diff lines. Yellow means something
+  waits, so no machine tag is yellow. Tag colours are plastic: the same in light and dark.
+*/
+@theme static {
+  --color-*: initial;
+  --color-paper: #f3f5f2;
+  --color-surface: #ffffff;
+  --color-ink: #1b2420;
+  --color-soft: #55615b;
+  --color-line: #d5dad4;
+  --color-edge: #7f8c84;
+  --color-attention: #f2c230;
+  --color-attention-wash: #fbf0c4;
+  --color-add: #1c6b3b;
+  --color-add-wash: #def3e4;
+  --color-del: #a5322a;
+  --color-del-wash: #fbe2df;
+  --color-tag-ink: #1b2420;
+  --color-tag-0: #5b95e8;
+  --color-tag-1: #ee7d33;
+  --color-tag-2: #45ad72;
+  --color-tag-3: #e3699c;
+  --color-tag-4: #9683ea;
+  --color-tag-5: #2cafb8;
+
+  --font-sans: "Archivo Variable", ui-sans-serif, sans-serif;
+  --font-mono: "Commit Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.125rem;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.375rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 2rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-paper: #141b18;
+    --color-surface: #1b2420;
+    --color-ink: #e8ece7;
+    --color-soft: #9ba8a0;
+    --color-line: #2f3b35;
+    --color-edge: #6b7a72;
+    --color-attention-wash: #3b3210;
+    --color-add: #8fd9a8;
+    --color-add-wash: #173a2a;
+    --color-del: #f2a59d;
+    --color-del-wash: #48221f;
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--color-attention);
+    color: var(--color-tag-ink);
+  }
+
+  dialog::backdrop {
+    background: rgb(20 27 24 / 0.55);
+  }
+
+  button:not(:disabled),
+  summary,
+  select,
+  label:has(input) {
+    cursor: pointer;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      transition-duration: 0s !important;
+      animation-duration: 0s !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  /* A table on a wide screen. On a phone each row stacks, with the column name beside each value. */
+  .rows {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+  }
+
+  .rows th {
+    padding: 0 1rem 0.5rem 0;
+    border-bottom: 1px solid var(--color-line);
+    color: var(--color-soft);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .rows td {
+    padding: 0.625rem 1rem 0.625rem 0;
+    border-bottom: 1px solid var(--color-line);
+    vertical-align: top;
+  }
+
+  .rows :is(th, td):last-child {
+    padding-right: 0;
+  }
+
+  .rows tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  @media (width >= 48rem) {
+    .rows {
+      table-layout: fixed;
+    }
+  }
+
+  @media (width < 48rem) {
+    .rows thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .rows tr {
+      display: block;
+      padding: 0.625rem 0;
+      border-bottom: 1px solid var(--color-line);
+    }
+
+    .rows tbody tr:last-child {
+      border-bottom: 0;
+    }
+
+    .rows td {
+      display: grid;
+      grid-template-columns: 6.5rem minmax(0, 1fr);
+      gap: 0.75rem;
+      padding: 0.1875rem 0;
+      border: 0;
+    }
+
+    .rows td::before {
+      content: attr(data-label);
+      color: var(--color-soft);
+      font-size: var(--text-sm);
+    }
+
+    .rows td:not([data-label]) {
+      display: block;
+    }
+
+    .rows td:not([data-label])::before {
+      content: none;
+    }
+  }
+}

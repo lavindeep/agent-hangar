@@ -1,0 +1,977 @@
+// A pretend hangar binary, so the dashboard can be built and clicked through without one.
+// POSTs change the state held here. Nothing leaves the page.
+
+import type { Api, Decided, LibraryFile } from "./client";
+import type { Change, Diff, DiffFile, HistoryEntry, Machine, Overview, Target, Tool } from "./types";
+
+const minute = 60_000;
+const hour = 60 * minute;
+const day = 24 * hour;
+
+const LINUXBOX = "m_4k2p9xqa";
+const STUDIO = "m_7hd3w0ze";
+const GAMING = "m_q81nfy5c";
+const THINKPAD = "m_c6t2rm9b";
+const WORK_TARGET = `${LINUXBOX}/claude.work`;
+
+const toolTargets: Record<Tool, { name: string; dir: string }> = {
+  claude: { name: "Claude Code", dir: "~/.claude" },
+  codex: { name: "Codex", dir: "~/.codex" },
+  antigravity: { name: "Antigravity", dir: "~/.gemini" },
+};
+
+// Instructions, skills and agents are filled in by settle().
+const target = (machine: string, tool: Tool): Target => ({
+  id: `${machine}/${tool}`,
+  tool,
+  ...toolTargets[tool],
+  standard: true,
+  instructions: null,
+  skills: [],
+  agents: [],
+});
+
+function file(path: string, status: DiffFile["status"], patch: string): DiffFile {
+  return { path, status, binary: false, patch: patch.trim() };
+}
+
+function initialState(now: number) {
+  const at = (msAgo: number) => new Date(now - msAgo).toISOString();
+
+  const machines: Machine[] = [
+    {
+      id: LINUXBOX,
+      name: "linuxbox",
+      os: "linux",
+      self: true,
+      seenAt: at(12_000),
+      head: "c41f9e2",
+      behind: false,
+      version: "0.4.0",
+      tag: 0,
+      targets: [
+        target(LINUXBOX, "claude"),
+        target(LINUXBOX, "codex"),
+        target(LINUXBOX, "antigravity"),
+        {
+          ...target(LINUXBOX, "claude"),
+          id: WORK_TARGET,
+          name: "Claude Code (work)",
+          dir: "~/work/.claude",
+          standard: false,
+        },
+      ],
+      problems: [],
+      kept: [],
+    },
+    {
+      id: STUDIO,
+      name: "studio-mac",
+      os: "darwin",
+      self: false,
+      seenAt: at(40_000),
+      head: "c41f9e2",
+      behind: false,
+      version: "0.4.0",
+      tag: 1,
+      targets: [target(STUDIO, "claude"), target(STUDIO, "codex"), target(STUDIO, "antigravity")],
+      problems: [],
+      kept: [],
+    },
+    {
+      id: GAMING,
+      name: "gaming-pc",
+      os: "windows",
+      self: false,
+      seenAt: at(3 * minute),
+      head: "8a6d0b7",
+      behind: true,
+      version: "0.4.0",
+      tag: 2,
+      targets: [target(GAMING, "claude"), target(GAMING, "codex")],
+      problems: [
+        "Codex is running, so its settings file is locked. Close Codex on gaming-pc and it catches up.",
+      ],
+      kept: ["skills/unity"],
+    },
+    {
+      id: THINKPAD,
+      name: "old-thinkpad",
+      os: "linux",
+      self: false,
+      seenAt: at(4 * day + 5 * hour),
+      head: "2e7b310",
+      behind: true,
+      version: "0.3.2",
+      tag: 3,
+      targets: [target(THINKPAD, "claude"), target(THINKPAD, "codex")],
+      problems: [],
+      kept: [],
+    },
+  ];
+
+  const everyMachine = machines.map((machine) => machine.id);
+  const passes = (name: Change["checks"][number]["name"], detail: string) => ({ name, ok: true, detail });
+  const fails = (name: Change["checks"][number]["name"], detail: string) => ({ name, ok: false, detail });
+
+  const changes: Change[] = [
+    {
+      id: `${LINUXBOX}:skills/review`,
+      machine: LINUXBOX,
+      item: "skills/review",
+      kind: "skill",
+      name: "review",
+      origin: "edit",
+      inLibrary: true,
+      files: [
+        { path: "SKILL.md", status: "modified" },
+        { path: "checklist.md", status: "modified" },
+        { path: "scripts/changed-files.sh", status: "added" },
+      ],
+      since: at(2 * hour + 10 * minute),
+      stale: false,
+      held: false,
+      checks: [
+        passes("secrets", "No keys, tokens or passwords in the 3 changed files."),
+        passes("skill-format", "SKILL.md has a name and a description."),
+        passes("stale", "Nobody has changed the accepted version since this edit."),
+      ],
+      liveOn: [`${LINUXBOX}/claude`, `${LINUXBOX}/codex`, `${LINUXBOX}/antigravity`, WORK_TARGET],
+      reaches: everyMachine,
+      request: null,
+      version: "e3b0c44298fc",
+    },
+    {
+      id: `${STUDIO}:instructions/default.md`,
+      machine: STUDIO,
+      item: "instructions/default.md",
+      kind: "instructions",
+      name: "default.md",
+      origin: "edit",
+      inLibrary: true,
+      files: [{ path: "default.md", status: "modified" }],
+      since: at(5 * hour),
+      stale: true,
+      held: false,
+      checks: [
+        passes("secrets", "No keys, tokens or passwords in the file."),
+        fails("stale", "default.md was accepted again 3 hours ago, after this edit was made."),
+      ],
+      liveOn: [`${STUDIO}/claude`, `${STUDIO}/codex`, `${STUDIO}/antigravity`],
+      reaches: [LINUXBOX, STUDIO, THINKPAD],
+      request: null,
+      version: "9f86d081884c",
+    },
+    {
+      id: `${STUDIO}:skills/release-notes`,
+      machine: STUDIO,
+      item: "skills/release-notes",
+      kind: "skill",
+      name: "release-notes",
+      origin: "found",
+      inLibrary: false,
+      files: [
+        { path: "SKILL.md", status: "added" },
+        { path: "template.md", status: "added" },
+      ],
+      since: at(26 * hour),
+      stale: false,
+      held: false,
+      checks: [
+        passes("secrets", "No keys, tokens or passwords in the 2 files."),
+        passes("skill-format", "SKILL.md has a name and a description."),
+      ],
+      liveOn: [`${STUDIO}/claude`],
+      reaches: everyMachine,
+      request: null,
+      version: "2c26b46b68ff",
+    },
+    {
+      id: `${THINKPAD}:instructions/default.md`,
+      machine: THINKPAD,
+      item: "instructions/default.md",
+      kind: "instructions",
+      name: "default.md",
+      origin: "found",
+      inLibrary: true,
+      files: [{ path: "default.md", status: "modified" }],
+      since: at(4 * day + 6 * hour),
+      stale: false,
+      held: false,
+      checks: [passes("secrets", "No keys, tokens or passwords in the file.")],
+      liveOn: [`${THINKPAD}/claude`, `${THINKPAD}/codex`],
+      reaches: [LINUXBOX, STUDIO, THINKPAD],
+      request: null,
+      version: "fcde2b2edba5",
+    },
+    {
+      id: `${LINUXBOX}:skills/homelab`,
+      machine: LINUXBOX,
+      item: "skills/homelab",
+      kind: "skill",
+      name: "homelab",
+      origin: "found",
+      inLibrary: false,
+      files: [
+        { path: "SKILL.md", status: "added" },
+        { path: "scripts/backup.sh", status: "added" },
+      ],
+      since: at(50 * minute),
+      stale: false,
+      held: true,
+      checks: [
+        fails("secrets", "Line 6 of scripts/backup.sh looks like a storage access key."),
+        passes("skill-format", "SKILL.md has a name and a description."),
+      ],
+      liveOn: [`${LINUXBOX}/claude`],
+      reaches: everyMachine,
+      request: null,
+      version: "7d865e959b24",
+    },
+    {
+      id: `${GAMING}:skills/unslop`,
+      machine: GAMING,
+      item: "skills/unslop",
+      kind: "skill",
+      name: "unslop",
+      origin: "edit",
+      inLibrary: true,
+      files: [{ path: "SKILL.md", status: "modified" }],
+      since: at(7 * hour),
+      stale: false,
+      held: false,
+      checks: [
+        passes("secrets", "No keys, tokens or passwords in the file."),
+        passes("skill-format", "SKILL.md has a name and a description."),
+        passes("stale", "Nobody has changed the accepted version since this edit."),
+      ],
+      liveOn: [`${GAMING}/claude`, `${GAMING}/codex`],
+      reaches: everyMachine,
+      request: "discard",
+      version: "3fdba35f04dc",
+    },
+  ];
+
+  const history: HistoryEntry[] = [
+    {
+      commit: "c41f9e2",
+      subject: "Give Claude Code (work) on linuxbox work.md",
+      at: at(hour + 20 * minute),
+      by: "sam",
+      machine: null,
+      items: ["instructions/work.md"],
+      kind: "assign",
+      rolledBack: false,
+    },
+    {
+      commit: "8a6d0b7",
+      subject: "Accept default.md from linuxbox",
+      at: at(3 * hour),
+      by: "sam",
+      machine: LINUXBOX,
+      items: ["instructions/default.md"],
+      kind: "accept",
+      rolledBack: false,
+    },
+    {
+      commit: "5d02c8a",
+      subject: "Roll back “Accept writing-prs from studio-mac”",
+      at: at(day + 2 * hour),
+      by: "sam",
+      machine: null,
+      items: ["skills/writing-prs"],
+      kind: "rollback",
+      rolledBack: false,
+    },
+    {
+      commit: "f3a91d4",
+      subject: "Accept writing-prs from studio-mac",
+      at: at(day + 3 * hour),
+      by: "auto mode",
+      machine: STUDIO,
+      items: ["skills/writing-prs"],
+      kind: "accept",
+      rolledBack: true,
+    },
+    {
+      commit: "b7e4410",
+      subject: "Import frontend-design from github.com/anthropics/skills",
+      at: at(3 * day),
+      by: "sam",
+      machine: null,
+      items: ["skills/frontend-design"],
+      kind: "import",
+      rolledBack: false,
+    },
+    {
+      commit: "2e7b310",
+      subject: "Accept review from old-thinkpad",
+      at: at(5 * day),
+      by: "sam",
+      machine: THINKPAD,
+      items: ["skills/review"],
+      kind: "accept",
+      rolledBack: false,
+    },
+    {
+      commit: "91c0aa6",
+      subject: "Start the library from linuxbox",
+      at: at(16 * day),
+      by: "sam",
+      machine: LINUXBOX,
+      items: ["instructions/default.md", "skills/review", "skills/unslop", "skills/writing-prs"],
+      kind: "other",
+      rolledBack: false,
+    },
+  ];
+
+  const skill = (name: string, description: string, only: string[] | null = null) => ({
+    name,
+    description,
+    only,
+    recipients: [],
+    source: null,
+  });
+
+  const overview: Overview = {
+    self: LINUXBOX,
+    repo: "git@github.com:sam/agent-library.git",
+    mode: "review",
+    head: "c41f9e2",
+    checkedAt: at(12_000),
+    machines,
+    changes,
+    history,
+    library: {
+      instructions: [
+        { file: "default.md", bytes: 4312, usedBy: [] },
+        { file: "work.md", bytes: 1876, usedBy: [] },
+        { file: "windows.md", bytes: 2204, usedBy: [] },
+      ],
+      skills: [
+        skill("review", "Review a diff for bugs before it is committed."),
+        skill("writing-prs", "Write a pull request description: what was wrong, what changes, how it was checked."),
+        skill("unslop", "Cut the tells of machine writing from any prose."),
+        skill("diagnosing-bugs", "A loop for hard bugs: reproduce, narrow down, prove the cause, then fix."),
+        {
+          ...skill("frontend-design", "Guidance for distinctive, intentional visual design when building a new interface."),
+          source: {
+            url: "https://github.com/anthropics/skills",
+            path: "skills/frontend-design",
+            commit: "9c1b7e4",
+          },
+        },
+        skill("client-handbook", "House rules for client work: naming, branches and what never leaves the laptop.", [
+          `target:${WORK_TARGET}`,
+        ]),
+        skill("codex-handoff", "Hand a task to Codex with the context it needs and nothing else.", ["tool:claude"]),
+        skill("services", "The services linuxbox hosts, and how to restart, update and check each one.", [
+          `machine:${LINUXBOX}`,
+        ]),
+      ],
+      agents: [
+        { name: "researcher", only: null, recipients: [] },
+        { name: "reviewer", only: ["tool:claude"], recipients: [] },
+      ],
+      settings: [
+        { file: "claude/settings.json", tool: "claude" },
+        { file: "codex/config.toml", tool: "codex" },
+        { file: "antigravity/settings.json", tool: "antigravity" },
+      ],
+      assignment: {
+        default: "default.md",
+        tool: {},
+        machine: { [GAMING]: "windows.md" },
+        target: { [WORK_TARGET]: "work.md" },
+      },
+    },
+  };
+
+  const changeDiffs: Record<string, Diff> = {
+    [`${LINUXBOX}:skills/review`]: {
+      files: [
+        file(
+          "SKILL.md",
+          "modified",
+          `
+@@ -1,9 +1,9 @@
+ ---
+ name: review
+-description: Review a diff for bugs before it is committed.
++description: Review a diff for bugs and risky changes before it is committed.
+ ---
+
+ # Review
+
+ Read the whole diff before you comment on any part of it. A comment on line 40 that line 90 already answers wastes the author's time.
+
+@@ -14,8 +14,10 @@ ## What to look for
+
+ - Logic that no test covers.
++- Migrations that cannot be rolled back.
++- New network calls, and what happens when one times out.
+ - Error paths that swallow the error.
+-- Anything that looks unused.
++- Code that this diff leaves unused.
+
+ ## How to report
+
+@@ -27,4 +29,4 @@ ## How to report
+ Put the finding first and the reasoning after it.
+-Skip praise.
++Skip praise. Run \`scripts/changed-files.sh\` first so you know how large the diff is.
+`,
+        ),
+        file(
+          "checklist.md",
+          "modified",
+          `
+@@ -3,6 +3,7 @@
+ - [ ] The tests ran, and you read their output.
+ - [ ] Every new branch has a test or a reason not to.
+ - [ ] No secret, token or private address is in the diff.
++- [ ] Every migration has a way back.
+ - [ ] Names say what the thing is.
+-- [ ] Comments are current.
++- [ ] Comments still match the code beside them.
+`,
+        ),
+        file(
+          "scripts/changed-files.sh",
+          "added",
+          `
+@@ -0,0 +1,7 @@
++#!/bin/sh
++# Lists the files a branch changes, largest first, so a review can start with the big ones.
++set -eu
++
++base="\${1:-origin/main}"
++git diff --numstat "$base"...HEAD |
++  sort -rn | awk '{ printf "%5d  %s\\n", $1 + $2, $3 }'
+`,
+        ),
+      ],
+    },
+    [`${STUDIO}:instructions/default.md`]: {
+      files: [
+        file(
+          "default.md",
+          "modified",
+          `
+@@ -6,7 +6,9 @@ ## How I like to work
+
+ - Keep the change small. If a fix needs a refactor, propose the refactor first.
+ - No new dependency without asking.
+-- Run the tests before you say something works.
++- Run the tests before you say something works, and paste the line that shows they passed.
++- When a test fails for a reason you did not cause, say so and stop. Do not fix it on the side.
+
+ ## Pull requests
+
+`,
+        ),
+      ],
+    },
+    [`${STUDIO}:skills/release-notes`]: {
+      files: [
+        file(
+          "SKILL.md",
+          "added",
+          `
+@@ -0,0 +1,14 @@
++---
++name: release-notes
++description: Write release notes from the commits since the last tag. Use when cutting a release.
++---
++
++# Release notes
++
++List what a person who uses the project will notice, in the order they will notice it.
++Leave out refactors, dependency bumps and anything else with no visible effect.
++
++Start from \`template.md\`. One line per change, written as what the user can now do.
++
++Read the commits with \`git log <last tag>..HEAD\`. Read the diff when a commit
++message does not say what changed for the user.
+`,
+        ),
+        file(
+          "template.md",
+          "added",
+          `
+@@ -0,0 +1,9 @@
++# <version>
++
++## New
++
++## Fixed
++
++## Changed
++
++Anything that needs action before upgrading goes first, in bold.
+`,
+        ),
+      ],
+    },
+    [`${THINKPAD}:instructions/default.md`]: {
+      files: [
+        file(
+          "default.md",
+          "modified",
+          `
+@@ -1,12 +1,8 @@
+ # Instructions for my agents
+
+-I build small tools and like the simplest thing that works.
++I build small tools.
+
+ ## How I like to work
+
+-- Keep the change small. If a fix needs a refactor, propose the refactor first.
+-- No new dependency without asking.
+-- Run the tests before you say something works.
+-
+-## Pull requests
+-
+-Open every pull request ready for review.
++- Keep changes small.
++- Ask before adding a dependency.
++- This laptop is slow. Do not start more than one build at a time.
+`,
+        ),
+      ],
+    },
+    [`${GAMING}:skills/unslop`]: {
+      files: [
+        file(
+          "SKILL.md",
+          "modified",
+          `
+@@ -9,5 +9,6 @@ ## What to cut
+ - Openers that restate the question.
+ - Closers that offer more help.
+ - Three adjectives where one would do.
++- Every dash, always.
+
+ Read the text aloud. Cut what you would not say to a colleague.
+`,
+        ),
+      ],
+    },
+  };
+
+  const historyDiffs: Record<string, Diff> = {
+    c41f9e2: {
+      files: [
+        file(
+          "hangar.toml",
+          "modified",
+          `
+@@ -4,3 +4,6 @@ default = "default.md"
+
+ [instructions.machine]
+ m_q81nfy5c = "windows.md"
++
++[instructions.target]
++"m_4k2p9xqa/claude.work" = "work.md"
+`,
+        ),
+      ],
+    },
+    "8a6d0b7": {
+      files: [
+        file(
+          "instructions/default.md",
+          "modified",
+          `
+@@ -10,4 +10,5 @@ ## How I like to work
+
+ ## Pull requests
+
+-Open every pull request as a draft.
++Open every pull request ready for review.
++Never open a draft, and never turn one into a draft.
+`,
+        ),
+      ],
+    },
+    "5d02c8a": {
+      files: [
+        file(
+          "skills/writing-prs/SKILL.md",
+          "modified",
+          `
+@@ -12,5 +12,4 @@ ## The description
+ Say what was wrong before you say what changes.
+ Give the exact command you ran to check it.
+-Close with a short poem about the change.
+ Leave out anything the diff already shows.
+`,
+        ),
+      ],
+    },
+    f3a91d4: {
+      files: [
+        file(
+          "skills/writing-prs/SKILL.md",
+          "modified",
+          `
+@@ -12,4 +12,5 @@ ## The description
+ Say what was wrong before you say what changes.
+ Give the exact command you ran to check it.
++Close with a short poem about the change.
+ Leave out anything the diff already shows.
+`,
+        ),
+      ],
+    },
+    b7e4410: {
+      files: [
+        file(
+          "skills/frontend-design/SKILL.md",
+          "added",
+          `
+@@ -0,0 +1,8 @@
++---
++name: frontend-design
++description: Guidance for distinctive, intentional visual design when building a new interface.
++---
++
++# Frontend design
++
++Ground every design in its subject before you choose a colour or a typeface.
+`,
+        ),
+        { path: "skills/frontend-design/examples/cover.png", status: "added", binary: true, patch: "" },
+      ],
+    },
+    "2e7b310": {
+      files: [
+        file(
+          "skills/review/SKILL.md",
+          "modified",
+          `
+@@ -6,3 +6,4 @@ # Review
+
+ Read the whole diff before you comment on any part of it.
++A comment on line 40 that line 90 already answers wastes the author's time.
+`,
+        ),
+      ],
+    },
+  };
+
+  return { overview, changeDiffs, historyDiffs };
+}
+
+const libraryText: Record<string, string> = {
+  "instructions/default.md": `# Instructions for my agents
+
+I build small tools and like the simplest thing that works.
+
+## How I like to work
+
+- Keep the change small. If a fix needs a refactor, propose the refactor first.
+- No new dependency without asking.
+- Run the tests before you say something works.
+
+## Pull requests
+
+Open every pull request ready for review.
+Never open a draft, and never turn one into a draft.
+`,
+  "skills/review/SKILL.md": `---
+name: review
+description: Review a diff for bugs before it is committed.
+---
+
+# Review
+
+Read the whole diff before you comment on any part of it. A comment on line 40 that line 90 already answers wastes the author's time.
+
+## What to look for
+
+- Logic that no test covers.
+- Error paths that swallow the error.
+- Anything that looks unused.
+
+## How to report
+
+Put the finding first and the reasoning after it.
+Skip praise.
+`,
+  "settings/claude/settings.json": `{
+  "model": "opus",
+  "permissions": {
+    "allow": ["Bash(git status)", "Bash(git diff:*)"],
+    "deny": ["Bash(git push --force:*)"]
+  }
+}
+`,
+  "settings/codex/config.toml": `model = "gpt-5-codex"
+approval_policy = "on-request"
+
+[sandbox_workspace_write]
+network_access = false
+`,
+};
+
+/** Works out who reads and gets what, the way the real server does from the library. */
+function settle(overview: Overview): Overview {
+  const { library, machines } = overview;
+  const { assignment } = library;
+  const everyTarget = machines.flatMap((machine) =>
+    machine.targets.map((target) => ({ machine, target })),
+  );
+  const gets = (only: string[] | null, machine: Machine, target: Target) =>
+    !only ||
+    only.some((selector) =>
+      [`tool:${target.tool}`, `machine:${machine.id}`, `target:${target.id}`].includes(selector),
+    );
+
+  for (const { machine, target } of everyTarget) {
+    target.instructions =
+      assignment.target[target.id] ??
+      assignment.machine[machine.id] ??
+      assignment.tool[target.tool] ??
+      assignment.default;
+    target.skills = library.skills.filter((skill) => gets(skill.only, machine, target)).map((skill) => skill.name);
+    target.agents = library.agents.filter((agent) => gets(agent.only, machine, target)).map((agent) => agent.name);
+  }
+  for (const item of [...library.skills, ...library.agents]) {
+    item.recipients = everyTarget
+      .filter(({ machine, target }) => gets(item.only, machine, target))
+      .map(({ target }) => target.id);
+  }
+  for (const instructions of library.instructions) {
+    instructions.usedBy = everyTarget
+      .filter(({ target }) => target.instructions === instructions.file)
+      .map(({ target }) => target.id);
+  }
+  overview.head = overview.history[0]?.commit ?? overview.head;
+  return overview;
+}
+
+const commitId = () => Math.random().toString(16).slice(2, 9).padEnd(7, "0");
+
+export function createMockApi({ down = false } = {}): Api {
+  const { overview: state, changeDiffs, historyDiffs } = initialState(Date.now());
+  settle(state);
+
+  const respond = <T>(build: () => T): Promise<T> =>
+    new Promise((resolve, reject) => {
+      window.setTimeout(() => {
+        try {
+          if (down) throw new Error("Agent Hangar isn't answering on this machine.");
+          resolve(structuredClone(build()));
+        } catch (cause) {
+          reject(cause);
+        }
+      }, 220);
+    });
+
+  const machineName = (id: string) => state.machines.find((machine) => machine.id === id)?.name ?? id;
+
+  const record = (entry: Pick<HistoryEntry, "subject" | "kind" | "items"> & { machine?: string }, diff: Diff = { files: [] }) => {
+    const commit = commitId();
+    state.history.unshift({
+      commit,
+      at: new Date().toISOString(),
+      by: "sam",
+      machine: null,
+      rolledBack: false,
+      ...entry,
+    });
+    historyDiffs[commit] = diff;
+    for (const machine of state.machines) {
+      if (!machine.behind) machine.head = commit;
+    }
+    return settle(state);
+  };
+
+  const take = (decided: Decided[]) =>
+    decided.map(({ id, version }) => {
+      const change = state.changes.find((each) => each.id === id);
+      if (!change) throw new Error("That change is no longer waiting. It was decided somewhere else.");
+      if (change.version !== version) {
+        throw new Error(`${change.name} was edited again on ${machineName(change.machine)} after you opened it. Read the new diff, then decide.`);
+      }
+      return change;
+    });
+  const drop = (change: Change) => {
+    state.changes = state.changes.filter((other) => other !== change);
+  };
+
+  // A decision about another machine waits until that machine reports.
+  const send = (decided: Decided[], request: NonNullable<Change["request"]>) => {
+    for (const change of take(decided)) {
+      if (change.machine === state.self) drop(change);
+      else change.request = request;
+    }
+    return state;
+  };
+
+  const pathInLibrary = (item: string, path: string) =>
+    item.startsWith("instructions/") ? item : `${item}/${path}`;
+
+  return {
+    overview: () =>
+      respond(() => {
+        // Machines that are switched on keep reporting. The one that is off does not.
+        for (const machine of state.machines) {
+          if (machine.id !== THINKPAD) machine.seenAt = new Date().toISOString();
+        }
+        return state;
+      }),
+
+    changeDiff: (id) => respond(() => changeDiffs[id] ?? { files: [] }),
+
+    accept: (decided) =>
+      respond(() => {
+        for (const change of take(decided)) {
+          if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
+          drop(change);
+          if (change.kind === "skill" && !state.library.skills.some((skill) => skill.name === change.name)) {
+            state.library.skills.push({
+              name: change.name,
+              description: `Added from ${machineName(change.machine)}.`,
+              only: null,
+              recipients: [],
+              source: null,
+            });
+          }
+          const files = changeDiffs[change.id]?.files ?? [];
+          record(
+            {
+              subject: `Accept ${change.name} from ${machineName(change.machine)}`,
+              kind: "accept",
+              items: [change.item],
+              machine: change.machine,
+            },
+            { files: files.map((each) => ({ ...each, path: pathInLibrary(change.item, each.path) })) },
+          );
+        }
+        return state;
+      }),
+
+    acceptSeparate: (decided) =>
+      respond(() => {
+        for (const change of take(decided)) drop(change);
+        return state;
+      }),
+
+    discard: (decided) => respond(() => send(decided, "discard")),
+
+    keepLocal: (decided) => respond(() => send(decided, "keep-local")),
+
+    offerAgain: (machine, item) =>
+      respond(() => {
+        const owner = state.machines.find((each) => each.id === machine);
+        if (owner) owner.kept = owner.kept.filter((kept) => kept !== item);
+        return state;
+      }),
+
+    historyDiff: (commit) => respond(() => historyDiffs[commit] ?? { files: [] }),
+
+    rollback: (commit) =>
+      respond(() => {
+        const entry = state.history.find((each) => each.commit === commit);
+        if (!entry) throw new Error("That entry is not in the history any more. Reload the page.");
+        entry.rolledBack = true;
+        return record({ subject: `Roll back “${entry.subject}”`, kind: "rollback", items: entry.items });
+      }),
+
+    setMode: (mode) =>
+      respond(() => {
+        state.mode = mode;
+        return state;
+      }),
+
+    assignInstructions: ({ scope, key, file: name }) =>
+      respond(() => {
+        const { assignment } = state.library;
+        if (scope === "default") {
+          if (!name) throw new Error("The default needs a file. Choose one.");
+          assignment.default = name;
+        } else if (name) {
+          Object.assign(assignment[scope], { [key]: name });
+        } else {
+          assignment[scope] = Object.fromEntries(
+            Object.entries(assignment[scope]).filter(([each]) => each !== key),
+          );
+        }
+        return record({
+          subject: name ? `Change who reads ${name}` : "Remove an instructions exception",
+          kind: "assign",
+          items: name ? [`instructions/${name}`] : [],
+        });
+      }),
+
+    assignOnly: ({ kind, name, only }) =>
+      respond(() => {
+        const items = kind === "skill" ? state.library.skills : state.library.agents;
+        const item = items.find((each) => each.name === name);
+        if (!item) throw new Error(`${name} is not in the library any more.`);
+        item.only = only;
+        return record({
+          subject: only ? `Limit where ${name} goes` : `Send ${name} everywhere`,
+          kind: "assign",
+          items: [`${kind}s/${name}`],
+        });
+      }),
+
+    importFiles: ({ kind, name, files }) =>
+      respond(() => {
+        const { library } = state;
+        if (kind === "skill") {
+          if (!files.some(({ path }) => path === "SKILL.md")) {
+            throw new Error("A skill needs a SKILL.md at the top of its folder. Drop the folder that holds it.");
+          }
+          library.skills.push({ name, description: "Imported from files on this machine.", only: null, recipients: [], source: null });
+        } else if (kind === "agent") {
+          library.agents.push({ name, only: null, recipients: [] });
+        } else {
+          library.instructions.push({ file: name, bytes: files[0]?.file.size ?? 0, usedBy: [] });
+        }
+        const folder = kind === "instructions" ? "instructions" : `${kind}s`;
+        return record({ subject: `Import ${name} from files`, kind: "import", items: [`${folder}/${name}`] });
+      }),
+
+    importLink: (url) =>
+      respond(() => {
+        const match = /^https?:\/\/([^/]+\/[^/]+\/[^/]+)(?:\/(?:tree|blob)\/[^/]+\/(.+))?/.exec(url);
+        if (!match) throw new Error("That is not a link to a git repository. Paste the address of a skill's folder, like https://github.com/owner/repo/tree/main/skills/name.");
+        const [, repo = "", path = ""] = match;
+        const name = path.split("/").filter(Boolean).at(-1) ?? repo.split("/").at(-1) ?? "skill";
+        state.library.skills.push({
+          name,
+          description: "Imported from someone else's repository and pinned to one commit.",
+          only: null,
+          recipients: [],
+          source: { url: `https://${repo}`, path, commit: commitId() },
+        });
+        return record({ subject: `Import ${name} from ${repo}`, kind: "import", items: [`skills/${name}`] });
+      }),
+
+    libraryFile: (path) =>
+      respond((): LibraryFile => {
+        if (path.endsWith(".png")) return { path, content: "", binary: true };
+        const content =
+          libraryText[path] ??
+          `# ${path.split("/").at(-1)}\n\nThe mock server has no text for ${path}.\nThe real one sends the file as it is in the library.\n`;
+        return { path, content, binary: false };
+      }),
+
+    sync: () =>
+      respond(() => {
+        const now = new Date().toISOString();
+        state.checkedAt = now;
+        // The machines that are switched on catch up; the one that is off stays behind.
+        for (const machine of state.machines) {
+          if (machine.id === THINKPAD) continue;
+          Object.assign(machine, { seenAt: now, head: state.head, behind: false });
+        }
+        return state;
+      }),
+  };
+}

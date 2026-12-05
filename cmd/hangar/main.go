@@ -1,0 +1,653 @@
+// Command hangar keeps one person's agent setup the same on every machine they own.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/gitx"
+	"github.com/lavindeep/agent-hangar/internal/hangar"
+	"github.com/lavindeep/agent-hangar/internal/hook"
+	"github.com/lavindeep/agent-hangar/internal/server"
+	"github.com/lavindeep/agent-hangar/internal/service"
+	"github.com/lavindeep/agent-hangar/internal/web"
+)
+
+var version = "0.1.0-dev"
+
+const usage = `Agent Hangar keeps your agent setup the same on every machine you own.
+
+Set up
+  hangar init [address]       Start a library in an empty private repository, or join one.
+                              With no address, creates a private GitHub repository with gh.
+                              --name <name> names this machine. --no-service skips the
+                              background program.
+  hangar target add <tool> <folder> [name]
+                              Add a second install of claude, codex or antigravity.
+  hangar service install      Run Agent Hangar in the background and at login. init does this.
+
+Every day
+  hangar open                 Open the dashboard.
+  hangar status               Every machine, and what waits for you.
+  hangar changes              List the changes that wait.
+  hangar diff <change>        Show what accepting a change would do.
+  hangar accept <change>...   Put changes into the library. Needs a person at a terminal.
+  hangar discard <change>...  Undo changes. The content is saved to a backup first.
+  hangar keep <change>...     Leave a machine's own file on that machine only.
+  hangar history              List accepted changes.
+  hangar rollback <commit>    Undo one accepted change. Needs a person at a terminal.
+  hangar import <link>        Copy a skill from a git repository. It waits for your review.
+  hangar mode [review|auto]   Show or switch the mode. Switching needs a person at a terminal.
+
+Other
+  hangar sync                 Sync this machine now.
+  hangar serve                Run the background program in this terminal.
+  hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
+  hangar service uninstall    Stop running in the background.
+  hangar version
+`
+
+type config struct {
+	Port  int      `json:"port"`
+	Hosts []string `json:"hosts,omitempty"`
+}
+
+func configPath(env hangar.Env) string { return filepath.Join(env.Dir, "config.json") }
+
+func loadConfig(env hangar.Env) config {
+	c := config{}
+	if data, err := os.ReadFile(configPath(env)); err == nil {
+		_ = json.Unmarshal(data, &c)
+	}
+	if c.Port == 0 {
+		c.Port = 4747
+	}
+	return c
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "hangar: "+err.Error())
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		fmt.Print(usage)
+		return nil
+	}
+	env, err := hangar.DefaultEnv(version)
+	if err != nil {
+		return err
+	}
+	command, rest := args[0], args[1:]
+	switch command {
+	case "version", "--version":
+		fmt.Println("hangar " + version)
+		return nil
+	case "init", "join":
+		return initMachine(env, rest)
+	case "hook":
+		return runHook(env, rest)
+	}
+	d, err := hangar.Open(env)
+	if err != nil {
+		return err
+	}
+	switch command {
+	case "sync":
+		report, err := d.Sync()
+		if err != nil {
+			return err
+		}
+		printReport(report)
+		return nil
+	case "status":
+		return status(d)
+	case "changes":
+		return changes(d)
+	case "diff":
+		if len(rest) != 1 {
+			return errors.New("give one change. Run hangar changes to list them")
+		}
+		id, err := resolve(d, rest[0])
+		if err != nil {
+			return err
+		}
+		diff, err := d.ChangeDiff(id)
+		if err != nil {
+			return err
+		}
+		printDiff(diff)
+		return nil
+	case "accept":
+		ids, err := resolveAll(d, rest)
+		if err != nil {
+			return err
+		}
+		if err := ownerOnly("accept"); err != nil {
+			return err
+		}
+		overview, err := d.Overview()
+		if err != nil {
+			return err
+		}
+		versions := map[string]string{}
+		for _, change := range overview.Changes {
+			versions[change.ID] = change.Version
+		}
+		for _, id := range ids {
+			diff, err := d.ChangeDiff(id)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("\n%s\n", id)
+			printDiff(diff)
+		}
+		if !confirm(fmt.Sprintf("Accept %s into the library and send to every machine?", plural(len(ids), "this change", "these %d changes"))) {
+			return errors.New("nothing was accepted")
+		}
+		if err := d.Accept(ids, versions); err != nil {
+			return err
+		}
+		fmt.Println("Accepted.")
+		return nil
+	case "discard", "keep":
+		ids, err := resolveAll(d, rest)
+		if err != nil {
+			return err
+		}
+		if command == "discard" {
+			err = d.Discard(ids, nil)
+		} else {
+			err = d.KeepLocal(ids, nil)
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Println(map[string]string{
+			"discard": "Discarded. A change on another machine is undone at that machine's next sync.",
+			"keep":    "Kept on that machine only. To offer it again, use the Machines tab of the dashboard.",
+		}[command])
+		return nil
+	case "history":
+		overview, err := d.Overview()
+		if err != nil {
+			return err
+		}
+		for _, entry := range overview.History {
+			mark := " "
+			if entry.RolledBack {
+				mark = "x"
+			}
+			fmt.Printf("%s %s  %s  %s\n", mark, entry.Commit[:7], entry.At.Local().Format("2006-01-02 15:04"), entry.Subject)
+		}
+		return nil
+	case "rollback":
+		if len(rest) != 1 {
+			return errors.New("give one commit. Run hangar history to list them")
+		}
+		if err := ownerOnly("rollback"); err != nil {
+			return err
+		}
+		diff, err := d.HistoryDiff(rest[0])
+		if err != nil {
+			return err
+		}
+		printDiff(diff)
+		if !confirm("Roll back this change on every machine?") {
+			return errors.New("nothing was rolled back")
+		}
+		if err := d.Rollback(rest[0]); err != nil {
+			return err
+		}
+		fmt.Println("Rolled back.")
+		return nil
+	case "mode":
+		if len(rest) == 0 {
+			overview, err := d.Overview()
+			if err != nil {
+				return err
+			}
+			fmt.Println(overview.Mode)
+			return nil
+		}
+		if err := ownerOnly("mode"); err != nil {
+			return err
+		}
+		if rest[0] == "auto" && !confirm("In auto mode, an edit that passes the checks is accepted with no person looking at it. Switch to auto?") {
+			return errors.New("the mode was not changed")
+		}
+		if err := d.SetMode(rest[0]); err != nil {
+			return err
+		}
+		fmt.Printf("Switched to %s mode.\n", rest[0])
+		return nil
+	case "import":
+		if len(rest) != 1 {
+			return errors.New("give one link to a skill in a git repository")
+		}
+		name, err := d.ImportLink(rest[0])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Copied the skill %s. It is on this machine only until you accept it: hangar changes\n", name)
+		return nil
+	case "target":
+		return targetCommand(d, rest)
+	case "serve":
+		return serve(env, d, rest)
+	case "open":
+		return open(env)
+	case "allow":
+		if len(rest) != 1 {
+			return errors.New("give one name, like laptop.example.ts.net")
+		}
+		c := loadConfig(env)
+		c.Hosts = append(c.Hosts, strings.ToLower(rest[0]))
+		data, _ := json.MarshalIndent(c, "", "  ")
+		if err := os.WriteFile(configPath(env), append(data, '\n'), 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d\n", rest[0], c.Port)
+		return nil
+	case "service":
+		if len(rest) == 1 && rest[0] == "install" {
+			message, err := service.Install(env.Home, env.Exe)
+			if err != nil {
+				return err
+			}
+			fmt.Println(message)
+			return nil
+		}
+		if len(rest) == 1 && rest[0] == "uninstall" {
+			if err := service.Uninstall(env.Home); err != nil {
+				return err
+			}
+			fmt.Println("Agent Hangar no longer runs in the background. Your files and links are as they were.")
+			return nil
+		}
+		return errors.New("use: hangar service install, or hangar service uninstall")
+	}
+	return fmt.Errorf("%q isn't a hangar command. Run hangar help", command)
+}
+
+func initMachine(env hangar.Env, args []string) error {
+	flags := flag.NewFlagSet("init", flag.ContinueOnError)
+	noService := flags.Bool("no-service", false, "don't start the background program")
+	name := flags.String("name", "", "what to call this machine, instead of its hostname")
+	// Flags are accepted before or after the address.
+	var positional []string
+	for len(args) > 0 {
+		if err := flags.Parse(args); err != nil {
+			return err
+		}
+		if flags.NArg() == 0 {
+			break
+		}
+		positional = append(positional, flags.Arg(0))
+		args = flags.Args()[1:]
+	}
+	if len(positional) > 1 {
+		return errors.New("give one repository address")
+	}
+	if *name != "" {
+		env.Host = *name
+	}
+	address := ""
+	if len(positional) == 1 {
+		address = positional[0]
+	}
+	if address == "" {
+		if _, err := exec.LookPath("gh"); err != nil {
+			return errors.New("give the address of an empty private git repository: hangar init <address>. With the GitHub CLI installed, hangar init creates one for you")
+		}
+		out, err := exec.Command("gh", "repo", "create", "agent-hangar-library", "--private", "--description", "My agent setup, kept in step by Agent Hangar").CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("couldn't create a private GitHub repository named agent-hangar-library: %s. Create an empty private repository yourself and run: hangar init <address>", strings.TrimSpace(string(out)))
+		}
+		fields := strings.Fields(string(out))
+		address = fields[len(fields)-1]
+		fmt.Println("Created the private repository " + address)
+	}
+	d, err := hangar.Init(env, address)
+	if err != nil {
+		return err
+	}
+	report, err := d.Sync()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("This machine is %s (%s).\n", d.Name(), d.MachineID())
+	printReport(report)
+	if report.Waiting > 0 {
+		fmt.Println("Files this machine already had were left exactly as they are. They wait for you to add them to the library or keep them here.")
+	}
+	if *noService {
+		return nil
+	}
+	message, err := service.Install(env.Home, env.Exe)
+	if err != nil {
+		fmt.Println("Agent Hangar is set up, but isn't running in the background: " + err.Error())
+		return nil
+	}
+	fmt.Println(message)
+	fmt.Println("Open the dashboard with: hangar open")
+	return nil
+}
+
+func printReport(report hangar.Report) {
+	for _, problem := range report.Problems {
+		fmt.Println("Needs you: " + problem)
+	}
+	switch {
+	case report.Waiting > 0:
+		fmt.Printf("%s on this machine. See them with: hangar changes\n", plural(report.Waiting, "1 change waits", "%d changes wait"))
+	case len(report.Problems) == 0:
+		fmt.Println("This machine matches the library.")
+	}
+}
+
+func plural(count int, one, many string) string {
+	if count == 1 {
+		return one
+	}
+	return fmt.Sprintf(many, count)
+}
+
+func ago(at time.Time) string {
+	since := time.Since(at)
+	switch {
+	case at.IsZero():
+		return "never"
+	case since < 2*time.Minute:
+		return "just now"
+	case since < 2*time.Hour:
+		return fmt.Sprintf("%d minutes ago", int(since.Minutes()))
+	case since < 48*time.Hour:
+		return fmt.Sprintf("%d hours ago", int(since.Hours()))
+	}
+	return fmt.Sprintf("%d days ago", int(since.Hours()/24))
+}
+
+func status(d *hangar.Hangar) error {
+	overview, err := d.Overview()
+	if err != nil {
+		return err
+	}
+	waiting := map[string]int{}
+	for _, change := range overview.Changes {
+		waiting[change.Machine]++
+	}
+	fmt.Printf("Library %s, %s mode, %s\n\n", overview.Head, overview.Mode, overview.Repo)
+	for _, machine := range overview.Machines {
+		state := "in step"
+		switch {
+		case waiting[machine.ID] > 0:
+			state = plural(waiting[machine.ID], "1 change waits", "%d changes wait")
+		case machine.Behind:
+			state = "behind"
+		}
+		name := machine.Name
+		if machine.Self {
+			name += " (this machine)"
+		}
+		fmt.Printf("%-28s %-8s %-18s seen %s\n", name, machine.OS, state, ago(machine.SeenAt))
+		for _, target := range machine.Targets {
+			instructions := "no instructions"
+			if target.Instructions != nil {
+				instructions = *target.Instructions
+			}
+			fmt.Printf("    %-22s %-14s %s, %s\n", target.Name, target.Dir, instructions, plural(len(target.Skills), "1 skill", "%d skills"))
+		}
+		for _, problem := range machine.Problems {
+			fmt.Printf("    Needs you: %s\n", problem)
+		}
+	}
+	fmt.Printf("\nThis machine's copy of the library: %s\n", d.Folder())
+	return nil
+}
+
+func changes(d *hangar.Hangar) error {
+	overview, err := d.Overview()
+	if err != nil {
+		return err
+	}
+	if len(overview.Changes) == 0 {
+		fmt.Println("Nothing waits. Every machine that has reported matches the library.")
+		return nil
+	}
+	names := map[string]string{}
+	for _, machine := range overview.Machines {
+		names[machine.ID] = machine.Name
+	}
+	for index, change := range overview.Changes {
+		what := "edited on " + names[change.Machine]
+		if change.Origin == "found" {
+			what = "found on " + names[change.Machine] + ", not from the library"
+			if change.InLibrary {
+				what = names[change.Machine] + " has its own version"
+			}
+		}
+		fmt.Printf("%2d  %-34s %s\n", index+1, change.Item, what)
+		for _, check := range change.Checks {
+			if !check.OK {
+				fmt.Printf("      %s\n", check.Detail)
+			}
+		}
+		if change.Request != nil {
+			fmt.Printf("      Your decision (%s) is on its way to %s.\n", *change.Request, names[change.Machine])
+		}
+	}
+	fmt.Println("\nUse the number or the item with diff, accept, discard and keep. For example: hangar diff 1")
+	return nil
+}
+
+// resolve turns what the owner typed into a change id: a number from `hangar changes`, a
+// full id, or an item path when only one machine has a change to it.
+func resolve(d *hangar.Hangar, given string) (string, error) {
+	overview, err := d.Overview()
+	if err != nil {
+		return "", err
+	}
+	var number int
+	if _, err := fmt.Sscanf(given, "%d", &number); err == nil && fmt.Sprint(number) == given {
+		if number < 1 || number > len(overview.Changes) {
+			return "", fmt.Errorf("there is no change %d. Run hangar changes", number)
+		}
+		return overview.Changes[number-1].ID, nil
+	}
+	var matches []api.Change
+	for _, change := range overview.Changes {
+		if change.ID == given {
+			return change.ID, nil
+		}
+		if change.Item == given {
+			matches = append(matches, change)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0].ID, nil
+	case 0:
+		return "", fmt.Errorf("no change matches %q. Run hangar changes", given)
+	}
+	return "", fmt.Errorf("more than one machine has a change to %s. Use its number from hangar changes", given)
+}
+
+func resolveAll(d *hangar.Hangar, given []string) ([]string, error) {
+	if len(given) == 0 {
+		return nil, errors.New("give at least one change. Run hangar changes to list them")
+	}
+	ids := make([]string, 0, len(given))
+	for _, one := range given {
+		id, err := resolve(d, one)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func printDiff(diff api.Diff) {
+	if len(diff.Files) == 0 {
+		fmt.Println("  (no content to show)")
+	}
+	for _, file := range diff.Files {
+		fmt.Printf("  %s (%s)\n", file.Path, file.Status)
+		if file.Binary {
+			fmt.Println("    binary file")
+			continue
+		}
+		for _, line := range strings.Split(strings.TrimRight(file.Patch, "\n"), "\n") {
+			fmt.Println("    " + line)
+		}
+	}
+}
+
+func interactive() bool {
+	info, err := os.Stdin.Stat()
+	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	// The null device is a character device too, and no one types into it.
+	null, err := os.Stat(os.DevNull)
+	return err != nil || !os.SameFile(info, null)
+}
+
+// ownerOnly refuses a decision that belongs to the owner unless a person is at a terminal.
+// An agent's shell has no terminal on stdin, so this stops an agent that didn't mean harm.
+func ownerOnly(action string) error {
+	if os.Getenv("CLAUDECODE") != "" || !interactive() {
+		return fmt.Errorf("%s is the owner's decision, so it needs a person at a terminal or in the dashboard. "+
+			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action)
+	}
+	return nil
+}
+
+func confirm(question string) bool {
+	fmt.Print(question + " Type yes: ")
+	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	return strings.EqualFold(strings.TrimSpace(answer), "yes")
+}
+
+func targetCommand(d *hangar.Hangar, args []string) error {
+	if len(args) >= 3 && args[0] == "add" {
+		id, err := d.AddTarget(args[1], args[2], strings.Join(args[3:], " "))
+		if err != nil {
+			return err
+		}
+		if _, err := d.Sync(); err != nil {
+			return err
+		}
+		fmt.Printf("Added %s. Give it its own instructions or skills in the dashboard.\n", id)
+		return nil
+	}
+	return errors.New("use: hangar target add <claude|codex|antigravity> <folder> [name]")
+}
+
+func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
+	if err := gitx.CheckVersion(); err != nil {
+		return err
+	}
+	c := loadConfig(env)
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	port := flags.Int("port", c.Port, "port for the dashboard on 127.0.0.1")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+	if err != nil {
+		return fmt.Errorf("couldn't open 127.0.0.1:%d. Is Agent Hangar already running? %w", *port, err)
+	}
+	s := server.New(d, web.Assets(), func() []string { return loadConfig(env).Hosts })
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	go s.Loop(ctx)
+	httpServer := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdown)
+	}()
+	fmt.Printf("Agent Hangar is running. Dashboard: http://127.0.0.1:%d\n", *port)
+	if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func open(env hangar.Env) error {
+	address := fmt.Sprintf("http://127.0.0.1:%d", loadConfig(env).Port)
+	client := http.Client{Timeout: 2 * time.Second}
+	response, err := client.Get(address + "/api/overview")
+	if err != nil {
+		return errors.New("Agent Hangar isn't running in the background on this machine. Start it with: hangar service install")
+	}
+	response.Body.Close()
+	var command *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		command = exec.Command("open", address)
+	case "windows":
+		command = exec.Command("rundll32", "url.dll,FileProtocolHandler", address)
+	default:
+		command = exec.Command("xdg-open", address)
+	}
+	if err := command.Start(); err != nil {
+		fmt.Println("Open this address in a browser: " + address)
+		return nil
+	}
+	fmt.Println("Opened " + address)
+	return nil
+}
+
+func runHook(env hangar.Env, args []string) error {
+	if len(args) == 0 {
+		return errors.New("use: hangar hook session-start|guard --tool <tool>")
+	}
+	flags := flag.NewFlagSet("hook", flag.ContinueOnError)
+	tool := flags.String("tool", "claude", "the agent tool running the hook")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	switch args[0] {
+	case "session-start":
+		d, err := hangar.Open(env)
+		if err != nil {
+			return nil // not set up here: say nothing in the agent's session
+		}
+		hook.WriteSessionStart(os.Stdout, *tool, hook.SessionStart(d))
+		return nil
+	case "guard":
+		input, _ := io.ReadAll(io.LimitReader(os.Stdin, 4<<20))
+		text, toStderr, code := hook.Guard(input, *tool)
+		if text != "" {
+			if toStderr {
+				fmt.Fprintln(os.Stderr, text)
+			} else {
+				fmt.Println(text)
+			}
+		}
+		os.Exit(code)
+	}
+	return fmt.Errorf("%q isn't a hook", args[0])
+}

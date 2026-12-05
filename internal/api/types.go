@@ -1,0 +1,154 @@
+// Package api holds the JSON the hangar binary serves under /api.
+// web/src/api/types.ts is the TypeScript side of this contract. Change both together.
+package api
+
+import "time"
+
+type Overview struct {
+	Self      string         `json:"self"`
+	Repo      string         `json:"repo"`
+	Mode      string         `json:"mode"`
+	Head      string         `json:"head"`
+	CheckedAt *time.Time     `json:"checkedAt"`
+	Machines  []Machine      `json:"machines"`
+	Changes   []Change       `json:"changes"`
+	Library   Library        `json:"library"`
+	History   []HistoryEntry `json:"history"`
+}
+
+type Machine struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	OS       string    `json:"os"`
+	Self     bool      `json:"self"`
+	SeenAt   time.Time `json:"seenAt"`
+	Head     string    `json:"head"`
+	Behind   bool      `json:"behind"`
+	Version  string    `json:"version"`
+	Tag      int       `json:"tag"`
+	Targets  []Target  `json:"targets"`
+	Problems []string  `json:"problems"`
+	// Kept lists library paths of files this machine keeps to itself.
+	Kept []string `json:"kept"`
+}
+
+type Target struct {
+	ID           string   `json:"id"`
+	Tool         string   `json:"tool"`
+	Name         string   `json:"name"`
+	Dir          string   `json:"dir"`
+	Standard     bool     `json:"standard"`
+	Instructions *string  `json:"instructions"`
+	Skills       []string `json:"skills"`
+	Agents       []string `json:"agents"`
+}
+
+type FileChange struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
+}
+
+type Change struct {
+	ID        string       `json:"id"`
+	Machine   string       `json:"machine"`
+	Item      string       `json:"item"`
+	Kind      string       `json:"kind"`
+	Name      string       `json:"name"`
+	Origin    string       `json:"origin"`
+	InLibrary bool         `json:"inLibrary"`
+	Files     []FileChange `json:"files"`
+	Since     time.Time    `json:"since"`
+	Stale     bool         `json:"stale"`
+	Held      bool         `json:"held"`
+	Checks    []Check      `json:"checks"`
+	LiveOn    []string     `json:"liveOn"`
+	Reaches   []string     `json:"reaches"`
+	Request   *string      `json:"request"`
+	// Version identifies the content this change holds right now. Sending it back with a
+	// decision makes sure the decision lands on what the owner looked at.
+	Version string `json:"version"`
+}
+
+type Check struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+}
+
+type Library struct {
+	Instructions []InstructionFile `json:"instructions"`
+	Skills       []Skill           `json:"skills"`
+	Agents       []AgentFile       `json:"agents"`
+	Settings     []SettingsFile    `json:"settings"`
+	Assignment   Assignment        `json:"assignment"`
+}
+
+type Assignment struct {
+	Default string            `json:"default"`
+	Tool    map[string]string `json:"tool"`
+	Machine map[string]string `json:"machine"`
+	Target  map[string]string `json:"target"`
+}
+
+type InstructionFile struct {
+	File   string   `json:"file"`
+	Bytes  int      `json:"bytes"`
+	UsedBy []string `json:"usedBy"`
+}
+
+type Source struct {
+	URL    string `json:"url"`
+	Path   string `json:"path"`
+	Commit string `json:"commit"`
+}
+
+type Skill struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Only        []string `json:"only"`
+	Recipients  []string `json:"recipients"`
+	Source      *Source  `json:"source"`
+}
+
+type AgentFile struct {
+	Name       string   `json:"name"`
+	Only       []string `json:"only"`
+	Recipients []string `json:"recipients"`
+}
+
+type SettingsFile struct {
+	File string `json:"file"`
+	Tool string `json:"tool"`
+}
+
+type HistoryEntry struct {
+	Commit     string    `json:"commit"`
+	Subject    string    `json:"subject"`
+	At         time.Time `json:"at"`
+	By         string    `json:"by"`
+	Machine    *string   `json:"machine"`
+	Items      []string  `json:"items"`
+	Kind       string    `json:"kind"`
+	RolledBack bool      `json:"rolledBack"`
+}
+
+type Diff struct {
+	Files []DiffFile `json:"files"`
+}
+
+type DiffFile struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
+	Binary bool   `json:"binary"`
+	Patch  string `json:"patch"`
+}
+
+type FileContent struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	Binary  bool   `json:"binary"`
+}
+
+type Error struct {
+	Error string `json:"error"`
+}

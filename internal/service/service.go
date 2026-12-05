@@ -1,0 +1,146 @@
+// Package service starts `hangar serve` when the user logs in and keeps it running:
+// a systemd user unit on Linux, a launch agent on macOS, a Run entry on Windows.
+package service
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+const label = "dev.hangar.serve"
+
+func run(name string, args ...string) (string, error) {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		if text == "" {
+			text = err.Error()
+		}
+		return text, errors.New(text)
+	}
+	return text, nil
+}
+
+// searchPath is the PATH the service runs with: where git lives here, then the usual places.
+func searchPath() string {
+	dirs := []string{}
+	if git, err := exec.LookPath("git"); err == nil {
+		dirs = append(dirs, filepath.Dir(git))
+	}
+	for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"} {
+		seen := false
+		for _, existing := range dirs {
+			seen = seen || existing == dir
+		}
+		if !seen {
+			dirs = append(dirs, dir)
+		}
+	}
+	return strings.Join(dirs, ":")
+}
+
+func unitPath(home string) string {
+	return filepath.Join(home, ".config", "systemd", "user", "hangar.service")
+}
+
+func plistPath(home string) string {
+	return filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+}
+
+// Install sets the background program up to run exe and starts it. It returns a sentence
+// saying what it did.
+func Install(home, exe string) (string, error) {
+	switch runtime.GOOS {
+	case "linux":
+		if _, err := exec.LookPath("systemctl"); err != nil {
+			return "", errors.New("this machine has no systemd, so Agent Hangar can't start itself. Run `hangar serve` from whatever starts your programs at login")
+		}
+		unit := "[Unit]\nDescription=Agent Hangar keeps agent setups in step across machines\n\n" +
+			"[Service]\nExecStart=\"" + exe + "\" serve\nRestart=on-failure\nRestartSec=10\n" +
+			"Environment=PATH=" + searchPath() + "\n\n[Install]\nWantedBy=default.target\n"
+		if err := writeFile(unitPath(home), unit); err != nil {
+			return "", err
+		}
+		if _, err := run("systemctl", "--user", "daemon-reload"); err != nil {
+			return "", fmt.Errorf("couldn't reload systemd: %w", err)
+		}
+		if _, err := run("systemctl", "--user", "enable", "hangar.service"); err != nil {
+			return "", fmt.Errorf("couldn't enable the Agent Hangar service: %w", err)
+		}
+		if _, err := run("systemctl", "--user", "restart", "hangar.service"); err != nil {
+			return "", fmt.Errorf("couldn't start the Agent Hangar service: %w", err)
+		}
+		return "Agent Hangar now runs in the background and starts when you log in. On a server you never log in to, also run: loginctl enable-linger", nil
+	case "darwin":
+		plist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>` + label + `</string>
+<key>ProgramArguments</key><array><string>` + xmlEscape(exe) + `</string><string>serve</string></array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>` + searchPath() + `</string></dict>
+<key>StandardErrorPath</key><string>` + xmlEscape(filepath.Join(home, "Library", "Logs", "hangar.log")) + `</string>
+</dict></plist>
+`
+		if err := writeFile(plistPath(home), plist); err != nil {
+			return "", err
+		}
+		domain := fmt.Sprintf("gui/%d", os.Getuid())
+		_, _ = run("launchctl", "bootout", domain+"/"+label)
+		if _, err := run("launchctl", "bootstrap", domain, plistPath(home)); err != nil {
+			return "", fmt.Errorf("couldn't load the Agent Hangar launch agent: %w", err)
+		}
+		return "Agent Hangar now runs in the background and starts when you log in.", nil
+	case "windows":
+		// conhost --headless runs a console program with no window. A Run entry needs no
+		// administrator rights, unlike a logon task.
+		command := `conhost.exe --headless "` + exe + `" serve`
+		if _, err := run("reg", "add", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar", "/t", "REG_SZ", "/d", command, "/f"); err != nil {
+			return "", fmt.Errorf("couldn't add Agent Hangar to the programs that start at login: %w", err)
+		}
+		if err := exec.Command("conhost.exe", "--headless", exe, "serve").Start(); err != nil {
+			return "", fmt.Errorf("Agent Hangar will start at your next login, but couldn't be started now: %w", err)
+		}
+		return "Agent Hangar now runs in the background and starts when you log in.", nil
+	}
+	return "", fmt.Errorf("Agent Hangar can't start itself on %s. Run `hangar serve` yourself", runtime.GOOS)
+}
+
+// Uninstall stops the background program and removes what Install wrote.
+func Uninstall(home string) error {
+	switch runtime.GOOS {
+	case "linux":
+		_, _ = run("systemctl", "--user", "disable", "--now", "hangar.service")
+		if err := os.Remove(unitPath(home)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		_, _ = run("systemctl", "--user", "daemon-reload")
+	case "darwin":
+		_, _ = run("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), label))
+		if err := os.Remove(plistPath(home)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	case "windows":
+		_, _ = run("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar", "/f")
+		// Every hangar.exe but this one, which is the command doing the uninstall.
+		_, _ = run("taskkill", "/F", "/IM", "hangar.exe", "/FI", fmt.Sprintf("PID ne %d", os.Getpid()))
+	}
+	return nil
+}
+
+func writeFile(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(content), 0o644)
+}
+
+func xmlEscape(text string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(text)
+}

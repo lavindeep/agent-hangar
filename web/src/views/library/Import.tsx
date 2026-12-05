@@ -1,0 +1,254 @@
+import { useState, type DragEvent } from "react";
+import type { Upload } from "../../api/client";
+import type { Overview } from "../../api/types";
+import { Button, cx, fieldLook } from "../../components/ui";
+import { useHangar } from "../../lib/hangar";
+import { list, plural } from "../../lib/words";
+import { Section } from "./parts";
+
+type UploadFile = Upload["files"][number];
+
+interface Staged extends Upload {
+  /** A plain sentence when the dropped files can't be imported as they are. */
+  problem: string | null;
+}
+
+// An import lands on this machine as a change. It is in the library only once accepted.
+const afterImport = (name: string, { mode }: Overview) =>
+  mode === "auto"
+    ? `${name} is on this machine. Auto mode accepts it within a minute if it passes every check.`
+    : `${name} waits in Changes. Read it there, then accept it.`;
+
+const kinds: { kind: Upload["kind"]; label: string; nameHint: string }[] = [
+  { kind: "skill", label: "A skill", nameHint: "The name of the skill's folder in the library." },
+  { kind: "instructions", label: "An instructions file", nameHint: "The file's name in the library, like work.md." },
+  { kind: "agent", label: "A subagent", nameHint: "The subagent's name, without .md." },
+];
+
+const junk = new Set([".git", ".DS_Store", "Thumbs.db", "node_modules"]);
+const isJunk = (path: string) => path.split("/").some((part) => junk.has(part));
+
+const isFolder = (entry: FileSystemEntry): entry is FileSystemDirectoryEntry => entry.isDirectory;
+const isFile = (entry: FileSystemEntry): entry is FileSystemFileEntry => entry.isFile;
+
+// A folder hands back its entries in batches, and an empty batch means it is done.
+async function children(folder: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
+  const reader = folder.createReader();
+  const all: FileSystemEntry[] = [];
+  for (;;) {
+    const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+    if (batch.length === 0) return all;
+    all.push(...batch);
+  }
+}
+
+async function walk(entry: FileSystemEntry, prefix: string): Promise<UploadFile[]> {
+  if (junk.has(entry.name)) return [];
+  if (isFile(entry)) {
+    const file = await new Promise<File>((resolve, reject) => entry.file(resolve, reject));
+    return [{ path: prefix + entry.name, file }];
+  }
+  if (!isFolder(entry)) return [];
+  const nested = await Promise.all((await children(entry)).map((child) => walk(child, `${prefix}${entry.name}/`)));
+  return nested.flat();
+}
+
+/** Guesses what was dropped: a folder with a SKILL.md is a skill, one Markdown file is instructions. */
+function stage(name: string, files: UploadFile[]): Staged {
+  const kept = files.filter(({ path }) => !isJunk(path));
+  const only = kept.length === 1 ? kept[0] : undefined;
+  const base = { files: kept, problem: null };
+  if (kept.length === 0) {
+    return { ...base, kind: "skill", name, problem: "That drop had no files in it. Drop a folder or one or more files." };
+  }
+  if (kept.some(({ path }) => path === "SKILL.md")) return { ...base, kind: "skill", name };
+  if (only?.path.endsWith(".md")) return { ...base, kind: "instructions", name: only.path };
+  return { ...base, kind: "skill", name };
+}
+
+/** Strips the shared top folder from paths, and uses it as the name. */
+function fromPicker(picked: FileList): Staged {
+  const files = [...picked];
+  const top = files[0]?.webkitRelativePath.split("/")[0];
+  if (!top) return stage(files[0]?.name.replace(/\.[^.]+$/, "") ?? "", files.map((file) => ({ path: file.name, file })));
+  return stage(top, files.map((file) => ({ path: file.webkitRelativePath.slice(top.length + 1), file })));
+}
+
+async function fromDrop(entries: FileSystemEntry[]): Promise<Staged> {
+  const [first] = entries;
+  if (entries.length === 1 && first && isFolder(first)) {
+    const nested = await Promise.all((await children(first)).map((child) => walk(child, "")));
+    return stage(first.name, nested.flat());
+  }
+  const files = (await Promise.all(entries.map((entry) => walk(entry, "")))).flat();
+  return stage(files[0]?.path.replace(/\.[^.]+$/, "") ?? "", files);
+}
+
+export function Import() {
+  return (
+    <Section
+      title="Import"
+      intro="Add a skill, an instructions file or a subagent to the library. It waits in Changes for you to read first. Once you accept it, it reaches every machine within a minute."
+    >
+      <div className="grid gap-x-10 gap-y-8 lg:grid-cols-2">
+        <FromFiles />
+        <FromLink />
+      </div>
+    </Section>
+  );
+}
+
+function FromFiles() {
+  const { act, busy } = useHangar();
+  const [staged, setStaged] = useState<Staged | null>(null);
+  const [over, setOver] = useState(false);
+
+  const onDrop = (event: DragEvent) => {
+    event.preventDefault();
+    setOver(false);
+    // Entries must be taken before the first await, while the drop event is still live.
+    const entries = [...event.dataTransfer.items].flatMap((item) => item.webkitGetAsEntry() ?? []);
+    void fromDrop(entries).then(setStaged, () =>
+      setStaged({ kind: "skill", name: "", files: [], problem: "The browser could not read that drop. Use the buttons to choose the folder or files." }),
+    );
+  };
+
+  const add = (upload: Staged) =>
+    act(
+      (api) => api.importFiles({ kind: upload.kind, name: upload.name.trim(), files: upload.files }),
+      (overview) => afterImport(upload.name.trim(), overview),
+    ).then((added) => added && setStaged(null));
+
+  if (staged && !staged.problem) {
+    const shown = staged.files.slice(0, 5).map(({ path }) => path);
+    const rest = staged.files.length - shown.length;
+    const hint = kinds.find(({ kind }) => kind === staged.kind)?.nameHint;
+    return (
+      <form
+        className="space-y-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void add(staged);
+        }}
+      >
+        <p className="[overflow-wrap:anywhere]">
+          {plural(staged.files.length, "file")} ready: {list(rest > 0 ? [...shown, `${rest} more`] : shown)}.
+        </p>
+        <fieldset>
+          <legend className="text-sm text-soft">What this is</legend>
+          <div className="mt-1 flex flex-wrap gap-x-6">
+            {kinds.map(({ kind, label }) => (
+              <label key={kind} className="flex min-h-8 items-center gap-2">
+                <input
+                  type="radio"
+                  name="kind"
+                  checked={staged.kind === kind}
+                  onChange={() => setStaged({ ...staged, kind })}
+                  className="size-4 accent-ink"
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <label className="flex flex-col gap-1">
+          <span className="text-sm text-soft">Name in the library</span>
+          <input
+            required
+            value={staged.name}
+            onChange={(event) => setStaged({ ...staged, name: event.target.value })}
+            className={cx(fieldLook, "max-w-[24rem]")}
+          />
+          <span className="text-sm text-soft">{hint}</span>
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" look="solid" disabled={busy || !staged.name.trim()}>
+            Add to library
+          </Button>
+          <Button onClick={() => setStaged(null)}>Choose something else</Button>
+        </div>
+      </form>
+    );
+  }
+
+  return (
+    <div
+      onDragOver={(event) => {
+        event.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={onDrop}
+      className={cx(
+        "rounded-md border-[1.5px] border-dashed border-edge px-5 py-6",
+        over && "border-solid border-ink bg-attention-wash",
+      )}
+    >
+      <p className="font-semibold">Drop a skill's folder here</p>
+      <p className="mt-1 text-soft">An instructions file or a subagent's Markdown file works too.</p>
+      {staged?.problem && <p className="mt-3 font-medium">{staged.problem}</p>}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <PickButton label="Choose a folder" folder onPick={(files) => setStaged(fromPicker(files))} />
+        <PickButton label="Choose files" onPick={(files) => setStaged(fromPicker(files))} />
+      </div>
+    </div>
+  );
+}
+
+/** A file input dressed as a button. The input stays in the page so the keyboard reaches it. */
+function PickButton({ label, folder = false, onPick }: { label: string; folder?: boolean; onPick: (files: FileList) => void }) {
+  return (
+    <label className="inline-flex min-h-10 items-center rounded-md border border-edge px-3.5 font-medium hover:bg-ink/7 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ink sm:min-h-9">
+      {label}
+      <input
+        type="file"
+        multiple
+        className="sr-only"
+        // React has no prop for picking a folder, so the attribute is set on the element.
+        ref={(input) => {
+          if (folder) input?.setAttribute("webkitdirectory", "");
+        }}
+        onChange={(event) => {
+          if (event.target.files?.length) onPick(event.target.files);
+          event.target.value = "";
+        }}
+      />
+    </label>
+  );
+}
+
+function FromLink() {
+  const { act, busy } = useHangar();
+  const [url, setUrl] = useState("");
+  return (
+    <form
+      className="flex flex-col gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void act(
+          (api) => api.importLink(url.trim()),
+          () => "Imported and pinned to the commit it is at now. The skill waits in Changes. Read it there, then accept it.",
+        ).then((imported) => imported && setUrl(""));
+      }}
+    >
+      <label className="flex flex-col gap-1">
+        <span className="font-semibold">Or paste a link to a skill in a git repository</span>
+        <span className="text-soft">
+          Agent Hangar copies the skill into your library and pins it to the commit it is at now, so it
+          only changes when you import it again.
+        </span>
+        <input
+          type="url"
+          required
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          placeholder="https://github.com/owner/repo/tree/main/skills/name"
+          className={cx(fieldLook, "mt-2")}
+        />
+      </label>
+      <Button type="submit" disabled={busy || !url.trim()} className="self-start">
+        Import skill
+      </Button>
+    </form>
+  );
+}

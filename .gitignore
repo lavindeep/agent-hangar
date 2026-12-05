@@ -1,0 +1,8 @@
+/hangar
+/hangar.exe
+/dist/
+/ROADMAP.md
+node_modules/
+/web/dist/
+/internal/web/dist/*
+!/internal/web/dist/placeholder.txt

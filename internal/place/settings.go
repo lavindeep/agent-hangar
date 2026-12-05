@@ -1,0 +1,515 @@
+package place
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+// Settings edits the files agent tools rewrite while they run. It sets its own keys and
+// leaves the rest, and it reports what it could not do as sentences for the owner.
+type Settings struct {
+	Placer   Placer
+	Changed  []string
+	Problems []string
+}
+
+func (s *Settings) problem(format string, args ...any) {
+	s.Problems = append(s.Problems, fmt.Sprintf(format, args...))
+}
+
+func (s *Settings) write(path string, content []byte, existed bool) {
+	if existed {
+		if err := s.Placer.Save(path); err != nil {
+			s.problem("couldn't back up %s, so Agent Hangar left it alone: %v", s.Placer.Show(path), err)
+			return
+		}
+	}
+	mode := os.FileMode(0o600)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		s.problem("couldn't create %s: %v", s.Placer.Show(filepath.Dir(path)), err)
+		return
+	}
+	temporary := path + ".hangar-tmp"
+	if err := os.WriteFile(temporary, content, mode); err != nil {
+		s.problem("couldn't write %s: %v", s.Placer.Show(path), err)
+		return
+	}
+	if err := os.Rename(temporary, path); err != nil {
+		os.Remove(temporary)
+		s.problem("couldn't write %s: %v", s.Placer.Show(path), err)
+		return
+	}
+	s.Changed = append(s.Changed, s.Placer.Show(path))
+}
+
+// JSON applies edit to the object in a JSON file and writes it back when the edit changed it.
+func (s *Settings) JSON(path string, edit func(root *Object)) {
+	if IsLink(path) {
+		s.problem("%s is a link, so Agent Hangar won't write through it.", s.Placer.Show(path))
+		return
+	}
+	original, err := os.ReadFile(path)
+	existed := err == nil
+	root := NewObject()
+	if existed && len(bytes.TrimSpace(original)) > 0 {
+		decoded, err := Decode(original)
+		if err != nil {
+			s.problem("%s isn't valid JSON, so Agent Hangar left it alone. Fix it by hand.", s.Placer.Show(path))
+			return
+		}
+		object, isObject := decoded.(*Object)
+		if !isObject {
+			s.problem("%s isn't a JSON object, so Agent Hangar left it alone.", s.Placer.Show(path))
+			return
+		}
+		root = object
+	}
+	before, _ := marshal(root)
+	edit(root)
+	after, err := marshal(root)
+	if err != nil || bytes.Equal(before, after) {
+		return
+	}
+	content, err := Encode(root)
+	if err != nil {
+		return
+	}
+	s.write(path, content, existed)
+}
+
+// TOMLEntry is one `key = value` under a table. An empty Table means the top of the file.
+type TOMLEntry struct {
+	Table []string
+	Key   string
+	Value any
+}
+
+func (e TOMLEntry) name() string {
+	return strings.Join(append(append([]string(nil), e.Table...), e.Key), ".")
+}
+
+// FlattenTOML turns parsed TOML into entries, one per plain value.
+func FlattenTOML(data map[string]any) []TOMLEntry {
+	var entries []TOMLEntry
+	var walk func(table []string, values map[string]any)
+	walk = func(table []string, values map[string]any) {
+		keys := make([]string, 0, len(values))
+		for key := range values {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if nested, isTable := values[key].(map[string]any); isTable {
+				walk(append(append([]string(nil), table...), key), nested)
+				continue
+			}
+			entries = append(entries, TOMLEntry{Table: table, Key: key, Value: values[key]})
+		}
+	}
+	walk(nil, data)
+	return entries
+}
+
+var bareKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+func tomlPart(part string) string {
+	if bareKey.MatchString(part) {
+		return part
+	}
+	quoted, _ := marshal(part)
+	return string(quoted)
+}
+
+func tomlValue(value any) (string, bool) {
+	switch typed := value.(type) {
+	case bool, int, int64, float64, string:
+		out, _ := marshal(typed)
+		return string(out), true
+	case []any:
+		parts := make([]string, 0, len(typed))
+		for _, item := range typed {
+			part, plain := tomlValue(item)
+			if !plain {
+				return "", false
+			}
+			parts = append(parts, part)
+		}
+		return "[" + strings.Join(parts, ", ") + "]", true
+	}
+	return "", false
+}
+
+// setTOML sets `key = value` under [table], adding the table or key when missing. It edits
+// text so the owner's comments and layout survive.
+func setTOML(text string, entry TOMLEntry, value string) string {
+	line := tomlPart(entry.Key) + " = " + value
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if strings.TrimSpace(text) == "" {
+		lines = nil
+	}
+	isHeader := func(line string) bool { return strings.HasPrefix(strings.TrimLeft(line, " \t"), "[") }
+	keyRe := regexp.MustCompile(`^\s*` + regexp.QuoteMeta(tomlPart(entry.Key)) + `\s*=`)
+	start, end := -1, len(lines)
+	if len(entry.Table) > 0 {
+		// Codex on Windows writes a part that needs quotes, like a path, in single quotes.
+		parts := make([]string, len(entry.Table))
+		for index, part := range entry.Table {
+			double := regexp.QuoteMeta(tomlPart(part))
+			if tomlPart(part) != part {
+				double = "(?:" + double + "|" + regexp.QuoteMeta("'"+part+"'") + ")"
+			}
+			parts[index] = double
+		}
+		headerRe := regexp.MustCompile(`^\[` + strings.Join(parts, `\.`) + `\]\s*(#.*)?$`)
+		found := false
+		for index, current := range lines {
+			if headerRe.MatchString(strings.TrimSpace(current)) {
+				start, found = index, true
+				break
+			}
+		}
+		if !found {
+			names := make([]string, len(entry.Table))
+			for index, part := range entry.Table {
+				names[index] = tomlPart(part)
+			}
+			body := strings.Join(lines, "\n")
+			if body != "" {
+				body += "\n\n"
+			}
+			return body + "[" + strings.Join(names, ".") + "]\n" + line + "\n"
+		}
+	}
+	for index := start + 1; index < len(lines); index++ {
+		if isHeader(lines[index]) {
+			end = index
+			break
+		}
+	}
+	for index := start + 1; index < end; index++ {
+		if keyRe.MatchString(lines[index]) {
+			lines[index] = line
+			return strings.Join(lines, "\n") + "\n"
+		}
+	}
+	insert := end
+	for insert > start+1 && strings.TrimSpace(lines[insert-1]) == "" {
+		insert--
+	}
+	lines = append(lines[:insert], append([]string{line}, lines[insert:]...)...)
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func tomlLookup(data map[string]any, entry TOMLEntry) (any, bool) {
+	current := data
+	for _, part := range entry.Table {
+		next, isTable := current[part].(map[string]any)
+		if !isTable {
+			return nil, false
+		}
+		current = next
+	}
+	value, found := current[entry.Key]
+	return value, found
+}
+
+func tomlEqual(a, b any) bool {
+	normalize := func(value any) any {
+		if number, isInt := value.(int); isInt {
+			return int64(number)
+		}
+		return value
+	}
+	return reflect.DeepEqual(normalize(a), normalize(b))
+}
+
+// TOML sets each wanted entry in a TOML file, one at a time, so a table this editor can't
+// handle blocks only its own keys. Every edit is checked by parsing the result.
+func (s *Settings) TOML(path string, wanted []TOMLEntry) {
+	if IsLink(path) {
+		s.problem("%s is a link, so Agent Hangar won't write through it.", s.Placer.Show(path))
+		return
+	}
+	original, err := os.ReadFile(path)
+	existed := err == nil
+	current := map[string]any{}
+	if err := toml.Unmarshal(original, &current); err != nil {
+		s.problem("%s isn't valid TOML, so Agent Hangar left it alone. Fix it by hand.", s.Placer.Show(path))
+		return
+	}
+	text := string(original)
+	var done []TOMLEntry
+	var failed []string
+	holds := func(data map[string]any, entries []TOMLEntry) bool {
+		for _, entry := range entries {
+			if value, found := tomlLookup(data, entry); !found || !tomlEqual(value, entry.Value) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, entry := range wanted {
+		if holds(current, []TOMLEntry{entry}) {
+			done = append(done, entry)
+			continue
+		}
+		value, plain := tomlValue(entry.Value)
+		if !plain {
+			failed = append(failed, entry.name())
+			continue
+		}
+		attempt := setTOML(text, entry, value)
+		result := map[string]any{}
+		if toml.Unmarshal([]byte(attempt), &result) == nil && holds(result, append(done, entry)) {
+			text, current, done = attempt, result, append(done, entry)
+		} else {
+			failed = append(failed, entry.name())
+		}
+	}
+	if len(failed) > 0 {
+		s.problem("couldn't set %s in %s without breaking it. Check its layout, then run hangar sync.", strings.Join(failed, ", "), s.Placer.Show(path))
+	}
+	if text != string(original) {
+		s.write(path, []byte(text), existed)
+	}
+}
+
+// ---------------------------------------------------------------- Agent Hangar's own hooks
+
+// Hook is one command an agent tool runs at an event.
+type Hook struct {
+	Event   string
+	Matcher string
+	Command string
+	Timeout int
+}
+
+var hangarHook = regexp.MustCompile(`hangar(?:\.exe)?"? hook (?:session-start|guard)\b`)
+
+func isHangarHandler(handler any) bool {
+	object, isObject := handler.(*Object)
+	if !isObject {
+		return false
+	}
+	command, _ := object.Get("command")
+	text, _ := command.(string)
+	return hangarHook.MatchString(text)
+}
+
+func handlerObject(hook Hook) *Object {
+	handler := NewObject()
+	handler.Set("type", "command")
+	handler.Set("command", hook.Command)
+	handler.Set("timeout", hook.Timeout)
+	return handler
+}
+
+func groupObject(hook Hook) *Object {
+	group := NewObject()
+	if hook.Matcher != "" {
+		group.Set("matcher", hook.Matcher)
+	}
+	group.Set("hooks", []any{handlerObject(hook)})
+	return group
+}
+
+// withHooks returns the hooks object with Agent Hangar's groups in it and the position of each.
+// An Agent Hangar group that is already right stays where it is, so the trust keys Codex derives
+// from positions don't move. An outdated copy is dropped and the new one goes last.
+func withHooks(current any, hooks []Hook) (*Object, map[string]int) {
+	out, isObject := current.(*Object)
+	if !isObject {
+		out = NewObject()
+	}
+	positions := map[string]int{}
+	wanted := map[string]Hook{}
+	for _, hook := range hooks {
+		wanted[hook.Event] = hook
+	}
+	events := out.Keys()
+	for _, hook := range hooks {
+		if _, found := out.Get(hook.Event); !found {
+			events = append(events, hook.Event)
+		}
+	}
+	for _, event := range events {
+		value, _ := out.Get(event)
+		existing, _ := value.([]any)
+		hook, ours := wanted[event]
+		var want []byte
+		if ours {
+			want, _ = marshal(groupObject(hook))
+		}
+		var groups []any
+		placed := false
+		for _, item := range existing {
+			group, isGroup := item.(*Object)
+			handlers, _ := func() ([]any, bool) {
+				if !isGroup {
+					return nil, false
+				}
+				raw, _ := group.Get("hooks")
+				list, isList := raw.([]any)
+				return list, isList
+			}()
+			hasOurs := false
+			for _, handler := range handlers {
+				hasOurs = hasOurs || isHangarHandler(handler)
+			}
+			if !hasOurs {
+				groups = append(groups, item)
+				continue
+			}
+			if have, _ := marshal(group); ours && !placed && bytes.Equal(have, want) {
+				positions[event] = len(groups)
+				groups = append(groups, item)
+				placed = true
+				continue
+			}
+			// Claude Code's /hooks can add the owner's hook to the group that holds Agent Hangar's.
+			var rest []any
+			for _, handler := range handlers {
+				if !isHangarHandler(handler) {
+					rest = append(rest, handler)
+				}
+			}
+			if len(rest) > 0 {
+				group.Set("hooks", rest)
+				groups = append(groups, group)
+			}
+		}
+		if ours && !placed {
+			positions[event] = len(groups)
+			groups = append(groups, groupObject(hook))
+		}
+		if len(groups) > 0 {
+			out.Set(event, groups)
+		} else {
+			out.Delete(event)
+		}
+	}
+	return out, positions
+}
+
+// ClaudeHooks puts Agent Hangar's hooks in a Claude Code settings.json.
+func (s *Settings) ClaudeHooks(path string, hooks []Hook) {
+	s.JSON(path, func(root *Object) {
+		current, _ := root.Get("hooks")
+		merged, _ := withHooks(current, hooks)
+		root.Set("hooks", merged)
+	})
+}
+
+var upperRe = regexp.MustCompile(`([A-Z])`)
+
+// eventLabel turns SessionStart into session_start, the form Codex uses in trust keys.
+func eventLabel(event string) string {
+	return strings.ToLower(strings.TrimPrefix(upperRe.ReplaceAllString(event, "_$1"), "_"))
+}
+
+// CodexHooks puts Agent Hangar's hooks in Codex's hooks.json and records them as trusted and
+// switched on in config.toml, because Codex runs only hooks it trusts.
+//
+// The trust key and hash mirror hook_key and hook_hash in openai/codex codex-rs/hooks:
+// sha256 of canonical JSON for the event, matcher and normalized handler.
+func (s *Settings) CodexHooks(hooksPath, configPath string, hooks []Hook) {
+	if runtime.GOOS == "windows" {
+		// Codex on Windows runs hooks through PowerShell, which needs & to start a program
+		// from a quoted path and turns every failing exit code into 1.
+		wrapped := make([]Hook, len(hooks))
+		for index, hook := range hooks {
+			hook.Command = "& " + hook.Command + "; exit $LASTEXITCODE"
+			wrapped[index] = hook
+		}
+		hooks = wrapped
+	}
+	var positions map[string]int
+	s.JSON(hooksPath, func(root *Object) {
+		current, _ := root.Get("hooks")
+		var merged *Object
+		merged, positions = withHooks(current, hooks)
+		root.Set("hooks", merged)
+	})
+	if positions == nil {
+		return // hooks.json couldn't be read or written, and the problem is already recorded
+	}
+	var trust []TOMLEntry
+	for _, hook := range hooks {
+		label := eventLabel(hook.Event)
+		identity := map[string]any{
+			"event_name": label,
+			"hooks": []any{map[string]any{
+				"type": "command", "command": hook.Command, "timeout": max(1, hook.Timeout), "async": false,
+			}},
+		}
+		if hook.Matcher != "" {
+			identity["matcher"] = hook.Matcher
+		}
+		blob, _ := marshal(identity) // map keys come out sorted, with no spaces
+		digest := sha256.Sum256(blob)
+		table := []string{"hooks", "state", fmt.Sprintf("%s:%s:%d:0", hooksPath, label, positions[hook.Event])}
+		trust = append(trust,
+			TOMLEntry{Table: table, Key: "trusted_hash", Value: "sha256:" + hex.EncodeToString(digest[:])},
+			TOMLEntry{Table: table, Key: "enabled", Value: true},
+		)
+	}
+	s.TOML(configPath, trust)
+}
+
+// AntigravityHooks sets Agent Hangar's entry in Antigravity's hooks.json. Antigravity blocks the
+// tool call when a hook exits non-zero, so each command ends with || exit 0. On Windows it
+// runs hooks through cmd /c, which strips the first and last quote from a command that
+// starts with one, so the command starts with call there.
+func (s *Settings) AntigravityHooks(path string, hooks []Hook) {
+	start := ""
+	if runtime.GOOS == "windows" {
+		start = "call "
+	}
+	entry := NewObject()
+	entry.Set("enabled", true)
+	for _, hook := range hooks {
+		hook.Command = start + hook.Command + " || exit 0"
+		if hook.Event == "PreToolUse" {
+			hook.Matcher = "run_command"
+			entry.Set(hook.Event, []any{groupObject(hook)})
+			continue
+		}
+		entry.Set(hook.Event, []any{handlerObject(hook)})
+	}
+	s.JSON(path, func(root *Object) { root.Set("hangar", entry) })
+}
+
+// MergeJSONFile sets every key of the library's settings file in a tool's settings file.
+func (s *Settings) MergeJSONFile(path string, library []byte, name string) {
+	decoded, err := Decode(library)
+	wanted, isObject := decoded.(*Object)
+	if err != nil || !isObject {
+		s.problem("%s in the library isn't a JSON object, so Agent Hangar didn't apply it.", name)
+		return
+	}
+	s.JSON(path, func(root *Object) { Merge(root, wanted) })
+}
+
+// MergeTOMLFile sets every plain value of the library's settings file in a tool's TOML file.
+func (s *Settings) MergeTOMLFile(path string, library []byte, name string) {
+	wanted := map[string]any{}
+	if err := toml.Unmarshal(library, &wanted); err != nil {
+		s.problem("%s in the library isn't valid TOML, so Agent Hangar didn't apply it.", name)
+		return
+	}
+	s.TOML(path, FlattenTOML(wanted))
+}

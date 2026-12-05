@@ -1,0 +1,228 @@
+// Package hangar is the whole of what one machine does: it keeps a clone of the library,
+// links it into the agent tools, notices edits, and carries the owner's decisions out.
+// The command line and the dashboard are two callers of the same few methods.
+package hangar
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/lavindeep/agent-hangar/internal/gitx"
+	"github.com/lavindeep/agent-hangar/internal/place"
+)
+
+// Env is everything Agent Hangar takes from the machine it runs on. Tests build one per fake machine.
+type Env struct {
+	// Home is the user's home folder, where the agent tools keep their config.
+	Home string
+	// Dir is Agent Hangar's own folder: this machine's identity, the library clone and backups.
+	Dir     string
+	Host    string
+	OS      string
+	Version string
+	// Exe is the hangar binary the tools' hooks should run. Empty installs no hooks.
+	Exe string
+	Now func() time.Time
+	// Quiet is how long an edit must sit untouched before auto mode accepts it.
+	Quiet time.Duration
+}
+
+// DefaultEnv describes the real machine. HANGAR_DIR moves Agent Hangar's own folder.
+func DefaultEnv(version string) (Env, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Env{}, fmt.Errorf("couldn't find your home folder: %w", err)
+	}
+	dir := os.Getenv("HANGAR_DIR")
+	if dir == "" {
+		config, err := os.UserConfigDir()
+		if err != nil {
+			return Env{}, fmt.Errorf("couldn't find your config folder: %w", err)
+		}
+		dir = filepath.Join(config, "agent-hangar")
+	}
+	host, _ := os.Hostname()
+	exe, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	return Env{
+		Home: home, Dir: dir, Host: host, OS: runtime.GOOS, Version: version,
+		Exe: exe, Now: time.Now, Quiet: 30 * time.Second,
+	}, nil
+}
+
+// identity is machine.json: who this machine is. The id never changes, so renaming the
+// machine or reusing its hostname elsewhere doesn't move anything assigned to it.
+type identity struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Repo      string    `json:"repo"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// extraTarget is a second install of a tool, added by its config folder.
+type extraTarget struct {
+	Tool string `json:"tool"`
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+	Dir  string `json:"dir"`
+}
+
+type noticed struct {
+	At   time.Time `json:"at"`
+	Base string    `json:"base"`
+}
+
+// local is local.json: what this machine remembers between runs. None of it is shared.
+type local struct {
+	Targets []extraTarget `json:"targets,omitempty"`
+	// KeepLocal lists library paths this machine keeps its own version of.
+	KeepLocal []string `json:"keepLocal,omitempty"`
+	// Seen is when each waiting change was first noticed, and what the accepted version of
+	// its item was then.
+	Seen      map[string]noticed `json:"seen,omitempty"`
+	CheckedAt *time.Time         `json:"checkedAt,omitempty"`
+	// RemoteDigest is what the remote's refs looked like at the last fetch.
+	RemoteDigest string `json:"remoteDigest,omitempty"`
+	// ReportedAt is the seenAt of the last state this machine pushed, and ReportDigest
+	// identifies what that state said.
+	ReportedAt   time.Time `json:"reportedAt,omitempty"`
+	ReportDigest string    `json:"reportDigest,omitempty"`
+}
+
+type Hangar struct {
+	env    Env
+	id     identity
+	repo   gitx.Repo
+	placer place.Placer
+}
+
+var ErrNotSetUp = errors.New("Agent Hangar isn't set up on this machine. Run: hangar init <repository address>")
+
+func (e Env) libraryDir() string   { return filepath.Join(e.Dir, "library") }
+func (e Env) identityPath() string { return filepath.Join(e.Dir, "machine.json") }
+
+// Open loads this machine's identity and library clone.
+func Open(env Env) (*Hangar, error) {
+	var id identity
+	if err := readJSON(env.identityPath(), &id); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, ErrNotSetUp
+		}
+		return nil, fmt.Errorf("couldn't read %s: %w", env.identityPath(), err)
+	}
+	return newHangar(env, id), nil
+}
+
+func newHangar(env Env, id identity) *Hangar {
+	library := env.libraryDir()
+	if resolved, err := filepath.EvalSymlinks(library); err == nil {
+		library = resolved
+	}
+	return &Hangar{
+		env:    env,
+		id:     id,
+		repo:   gitx.Repo{Dir: library},
+		placer: place.Placer{Home: env.Home, Library: library, Backup: filepath.Join(env.Dir, "backup.zip")},
+	}
+}
+
+func (d *Hangar) MachineID() string { return d.id.ID }
+func (d *Hangar) Name() string      { return d.id.Name }
+func (d *Hangar) Repo() string      { return d.id.Repo }
+
+// Folder is this machine's copy of the library, the folder the tools' links point into.
+func (d *Hangar) Folder() string { return d.repo.Dir }
+
+func readJSON(path string, into any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, into)
+}
+
+func writeJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	temporary := path + ".tmp"
+	if err := os.WriteFile(temporary, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(temporary, path)
+}
+
+func (d *Hangar) loadLocal() local {
+	var l local
+	_ = readJSON(filepath.Join(d.env.Dir, "local.json"), &l)
+	if l.Seen == nil {
+		l.Seen = map[string]noticed{}
+	}
+	return l
+}
+
+func (d *Hangar) saveLocal(l local) error {
+	return writeJSON(filepath.Join(d.env.Dir, "local.json"), l)
+}
+
+const idAlphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+
+func newMachineID() string {
+	raw := make([]byte, 8)
+	if _, err := rand.Read(raw); err != nil {
+		panic(err)
+	}
+	out := make([]byte, len(raw))
+	for index, value := range raw {
+		out[index] = idAlphabet[int(value)%len(idAlphabet)]
+	}
+	return "m_" + string(out)
+}
+
+// shortHost is the hostname before its first dot, in lower case.
+func shortHost(host string) string {
+	name, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(host)), ".")
+	if name == "" {
+		return "machine"
+	}
+	return name
+}
+
+// lock keeps the background program and a command from changing the clone at the same
+// time. A lock older than 10 minutes belonged to a run that died.
+func (d *Hangar) lock() (func(), error) {
+	path := filepath.Join(d.env.Dir, "hangar.lock")
+	deadline := time.Now().Add(45 * time.Second)
+	for {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			file.Close()
+			return func() { os.Remove(path) }, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+		if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > 10*time.Minute {
+			os.Remove(path)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("another Agent Hangar run on this machine is still working. Try again in a minute")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

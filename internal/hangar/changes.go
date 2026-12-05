@@ -1,0 +1,519 @@
+package hangar
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/manifest"
+)
+
+// ChangeID names a waiting change: the machine it is on and the library item it touches.
+func ChangeID(machine, item string) string { return machine + ":" + item }
+
+func splitChangeID(id string) (machine, item string, err error) {
+	machine, item, found := strings.Cut(id, ":")
+	if !found || machine == "" || item == "" {
+		return "", "", fmt.Errorf("%q isn't a change id. Run hangar changes to list them", id)
+	}
+	return machine, item, nil
+}
+
+// request is a decision made on one machine for another machine to carry out.
+type request struct {
+	Action  string    `json:"action"` // discard, keep-local or offer
+	Item    string    `json:"item"`
+	Version string    `json:"version"`
+	At      time.Time `json:"at"`
+}
+
+func (d *Hangar) readRequests(machine string) []request {
+	data, found := d.show(requestsRef(machine), "requests.json")
+	if !found {
+		return nil
+	}
+	var list []request
+	_ = json.Unmarshal(data, &list)
+	return list
+}
+
+// sendRequest adds a decision to another machine's list. The push succeeds only when the
+// list is still the one that was read, so two dashboards can't drop each other's entries.
+func (d *Hangar) sendRequest(machine string, add request) error {
+	ref := requestsRef(machine)
+	for attempt := 0; attempt < 4; attempt++ {
+		if err := d.fetch(); err != nil {
+			return fmt.Errorf("couldn't reach the repository, so the decision wasn't sent: %w", err)
+		}
+		old := d.rev(ref)
+		var list []request
+		for _, existing := range d.readRequests(machine) {
+			if existing.Item != add.Item {
+				list = append(list, existing)
+			}
+		}
+		list = append(list, add)
+		content, _ := json.MarshalIndent(list, "", "  ")
+		commit, err := d.fileCommit("requests.json", content)
+		if err != nil {
+			return err
+		}
+		if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err == nil {
+			_, err = d.repo.Run("update-ref", ref, commit)
+			return err
+		}
+	}
+	return errors.New("couldn't send the decision because the repository kept changing. Try again")
+}
+
+// runRequests carries out decisions other machines sent to this one. A decision applies
+// only to the exact content it was made on. It reports whether anything changed here, and
+// a sentence for each decision it couldn't carry out. Those stay queued for the next sync.
+func (d *Hangar) runRequests(l *local, s survey) (ran bool, failed []string) {
+	ref := requestsRef(d.id.ID)
+	old := d.rev(ref)
+	if old == "" {
+		return false, nil
+	}
+	for _, req := range d.readRequests(d.id.ID) {
+		if req.Action == "offer" {
+			ran = d.offerHere(req.Item, l) || ran
+			continue
+		}
+		for _, p := range s.State.Pending {
+			if p.Item != req.Item || p.Version != req.Version {
+				continue
+			}
+			var err error
+			switch req.Action {
+			case "discard":
+				err = d.discardHere(p, l)
+			case "keep-local":
+				err = d.keepHere(p, l)
+			}
+			if err != nil {
+				failed = append(failed, fmt.Sprintf("couldn't carry out the decision on %s that was made on another machine: %v.", p.Item, err))
+			}
+			ran = ran || err == nil
+		}
+	}
+	if len(failed) > 0 {
+		return ran, failed
+	}
+	// Whatever didn't match was made on content that has since changed, so it is dropped
+	// too. If another machine added a decision meanwhile, the lease fails and the list
+	// stays for the next sync.
+	if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", ":"+ref); err == nil {
+		_, _ = d.repo.Run("update-ref", "-d", ref)
+	}
+	return ran, nil
+}
+
+// destinations lists where item sits in this machine's targets.
+func (d *Hangar) destinations(item string, l local) map[string]string {
+	kind, _ := kindOf(item)
+	_, rest, _ := strings.Cut(item, "/")
+	out := map[string]string{}
+	for _, t := range d.targets(l) {
+		switch kind {
+		case "instructions":
+			out[t.ID] = t.Layout.InstructionsPath(t.Dir)
+		case "skill":
+			out[t.ID] = filepath.Join(t.Layout.SkillsPath(t.Dir), rest)
+		case "agent":
+			if dir := t.Layout.AgentsPath(t.Dir); dir != "" {
+				out[t.ID] = filepath.Join(dir, rest)
+			}
+		}
+	}
+	return out
+}
+
+// discardHere undoes a waiting change on this machine. An edit goes back to the accepted
+// version. A file the machine had of its own gives way to the library's. Either way the
+// content that is removed is saved to the backup first.
+func (d *Hangar) discardHere(p pendingItem, l *local) error {
+	if p.Origin == "found" {
+		if !p.InLibrary {
+			return fmt.Errorf("%s isn't in the library, so there is nothing to replace it with. Keep it on this machine only, or add it to the library", p.Item)
+		}
+		dests := d.destinations(p.Item, *l)
+		for _, id := range p.LiveOn {
+			if dest, known := dests[id]; known {
+				if err := d.placer.Replace(dest, d.libraryPath(p.Item)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	path := d.libraryPath(p.Item)
+	if _, err := os.Stat(path); err == nil {
+		if err := d.placer.SaveAs(path, "discarded-edits/"+p.Item); err != nil {
+			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
+		}
+	}
+	if d.rev(d.head()+":"+p.Item) != "" {
+		if _, err := d.repo.Run("checkout", "--quiet", "HEAD", "--", p.Item); err != nil {
+			return err
+		}
+	}
+	_, err := d.repo.Run("clean", "-fdq", "--", p.Item)
+	return err
+}
+
+// keepHere stops offering a file this machine has of its own. It stays where it is.
+func (d *Hangar) keepHere(p pendingItem, l *local) error {
+	if p.Origin != "found" {
+		return fmt.Errorf("%s is the library's own file, edited in place, so it can't stay on one machine only. Discard the edit, or give this target its own copy first", p.Item)
+	}
+	if !contains(l.KeepLocal, p.Item) {
+		l.KeepLocal = append(l.KeepLocal, p.Item)
+	}
+	return nil
+}
+
+// offerHere undoes a keep, so the file waits for a decision again.
+func (d *Hangar) offerHere(item string, l *local) bool {
+	before := len(l.KeepLocal)
+	l.KeepLocal = slices.DeleteFunc(l.KeepLocal, func(kept string) bool { return kept == item })
+	return len(l.KeepLocal) != before
+}
+
+// OfferAgain undoes KeepLocal for one file on one machine. Another machine carries it out
+// at its next sync.
+func (d *Hangar) OfferAgain(machine, item string) error {
+	release, err := d.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if machine != d.id.ID {
+		return d.sendRequest(machine, request{Action: "offer", Item: item, At: d.env.Now().UTC()})
+	}
+	l := d.loadLocal()
+	if !d.offerHere(item, &l) {
+		return fmt.Errorf("%s isn't kept on this machine only", item)
+	}
+	if err := d.saveLocal(l); err != nil {
+		return err
+	}
+	_, err = d.sync()
+	return err
+}
+
+// decide runs one decision per change id. A change on this machine is handled now. A
+// change on another machine is sent to it, and that machine carries it out at its next sync.
+func (d *Hangar) decide(ids []string, action string, versions map[string]string) error {
+	release, err := d.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := d.fetch(); err != nil {
+		return fmt.Errorf("couldn't reach the repository, so nothing was changed: %w", err)
+	}
+	l := d.loadLocal()
+	for _, id := range ids {
+		machine, item, err := splitChangeID(id)
+		if err != nil {
+			return err
+		}
+		if machine != d.id.ID {
+			state, known := d.readState(machine)
+			p, waiting := findPending(state.Pending, item)
+			if !known || !waiting {
+				return fmt.Errorf("%s is no longer waiting on that machine", item)
+			}
+			if seen := versions[id]; seen != "" && seen != p.Version {
+				return fmt.Errorf("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
+			}
+			if err := d.sendRequest(machine, request{Action: action, Item: item, Version: p.Version, At: d.env.Now().UTC()}); err != nil {
+				return err
+			}
+			continue
+		}
+		s, err := d.survey(&l)
+		if err != nil {
+			return err
+		}
+		p, waiting := findPending(s.State.Pending, item)
+		if !waiting {
+			return fmt.Errorf("%s is no longer waiting on this machine", item)
+		}
+		if seen := versions[id]; seen != "" && seen != p.Version {
+			return fmt.Errorf("%s changed after you opened it. Look at it again, then decide", item)
+		}
+		if action == "discard" {
+			err = d.discardHere(p, &l)
+		} else {
+			err = d.keepHere(p, &l)
+		}
+		if err != nil {
+			return err
+		}
+		if err := d.saveLocal(l); err != nil {
+			return err
+		}
+	}
+	_, err = d.sync()
+	return err
+}
+
+// Discard undoes waiting changes. See discardHere for what that means for each kind.
+func (d *Hangar) Discard(ids []string, versions map[string]string) error {
+	return d.decide(ids, "discard", versions)
+}
+
+// KeepLocal leaves files a machine has of its own on that machine only.
+func (d *Hangar) KeepLocal(ids []string, versions map[string]string) error {
+	return d.decide(ids, "keep-local", versions)
+}
+
+func findPending(list []pendingItem, item string) (pendingItem, bool) {
+	for _, p := range list {
+		if p.Item == item {
+			return p, true
+		}
+	}
+	return pendingItem{}, false
+}
+
+// Actor is who accepts a change.
+type Actor string
+
+const (
+	Owner Actor = "owner"
+	Auto  Actor = "auto"
+)
+
+// Accept puts waiting changes into the library, one commit each so each can be rolled
+// back alone. versions, when given, maps a change id to the version the owner looked at,
+// and a change whose content moved on since then is refused.
+func (d *Hangar) Accept(ids []string, versions map[string]string) error {
+	return d.acceptAll(ids, versions, false)
+}
+
+// AcceptSeparate takes an instructions file a machine has of its own, where the library
+// assigns that tool a different one, and adds it to the library under its own name for
+// the tools it was found on. The library's file and every other machine stay as they are.
+func (d *Hangar) AcceptSeparate(ids []string, versions map[string]string) error {
+	return d.acceptAll(ids, versions, true)
+}
+
+func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bool) error {
+	release, err := d.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	for _, id := range ids {
+		machine, item, err := splitChangeID(id)
+		if err != nil {
+			return err
+		}
+		if err := d.accept(machine, item, versions[id], Owner, separate); err != nil {
+			return err
+		}
+	}
+	_, err = d.sync()
+	return err
+}
+
+func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) error {
+	l := d.loadLocal()
+	_, err := d.publish(func(base string) (string, error) {
+		var p pendingItem
+		var source, from string
+		var targets []api.Target
+		waiting := false
+		if machine == d.id.ID {
+			s, err := d.survey(&l)
+			if err != nil {
+				return "", err
+			}
+			p, waiting = findPending(s.State.Pending, item)
+			source, from, targets = s.Snapshot, d.id.Name, s.State.Targets
+		} else {
+			state, _ := d.readState(machine)
+			p, waiting = findPending(state.Pending, item)
+			source, from, targets = d.rev(pendingRef(machine)), state.Name, state.Targets
+		}
+		switch {
+		case !waiting:
+			return "", fmt.Errorf("%s is no longer waiting. It may have been accepted or discarded already", item)
+		case p.Held:
+			return "", fmt.Errorf("%s can't be accepted: %s", item, firstFailure(p))
+		case source == "":
+			return "", fmt.Errorf("%s hasn't been uploaded by %s yet. Try again after its next sync", item, from)
+		case version != "" && version != p.Version:
+			return "", fmt.Errorf("%s changed on %s after you opened it. Look at it again, then accept", item, from)
+		}
+		// The report and the upload are two refs. Copy only the content the report describes.
+		if uploaded := d.rev(source + ":" + item); uploaded != p.Version && (uploaded != "" || p.Version != "deleted") {
+			return "", fmt.Errorf("%s's report and its upload of %s are out of step. Try again after its next sync", from, item)
+		}
+		if by == Auto {
+			// The library can have moved since this machine looked: fetched again, or on a retry.
+			m := manifest.New()
+			if data, found := d.show(base, manifest.File); found {
+				if parsed, err := manifest.Parse(data); err == nil {
+					m = parsed
+				}
+			}
+			if m.Mode != manifest.ModeAuto || d.rev(base+":"+item) != p.Base {
+				return "", fmt.Errorf("%s now needs a person: the mode or the accepted version changed", item)
+			}
+		}
+		// The report can be older than the library, so ask the library itself.
+		p.InLibrary = d.rev(base+":"+item) != ""
+		if separate {
+			return d.acceptSeparate(base, source, machine, from, p, targets)
+		}
+		verb := "Accept"
+		if p.Origin == "found" && !p.InLibrary {
+			verb = "Add"
+		}
+		who := d.owner()
+		if by == Auto {
+			who.Name = "Agent Hangar (auto)"
+		}
+		text := message(fmt.Sprintf("%s %s from %s", verb, item, from), map[string]string{
+			"Kind": "accept", "Machine": machine, "Item": item, "By": string(by),
+		})
+		return d.commitOn(base, text, who, func(ix *index) error {
+			if err := ix.copyItem(source, item); err != nil {
+				return err
+			}
+			kind, name := kindOf(item)
+			if kind != "instructions" || p.Origin != "found" || p.InLibrary {
+				return nil
+			}
+			// A new instructions file is read by nothing until it is assigned. The first
+			// one becomes the default. A later one stays with the targets it was found on.
+			m := manifest.New()
+			if data, found := d.show(base, manifest.File); found {
+				parsed, err := manifest.Parse(data)
+				if err != nil {
+					return err
+				}
+				m = parsed
+			}
+			if m.Instructions.Default == "" {
+				m.Instructions.Default = name
+			} else {
+				for _, id := range p.LiveOn {
+					_ = m.SetInstructions("target", id, name)
+				}
+			}
+			return ix.put(manifest.File, m.Encode(), false)
+		})
+	})
+	if err != nil {
+		return err
+	}
+	return d.saveLocal(l)
+}
+
+func firstFailure(p pendingItem) string {
+	for _, check := range p.Checks {
+		if !check.OK {
+			return check.Detail
+		}
+	}
+	return "it didn't pass its checks"
+}
+
+// autoAccept accepts this machine's own edits in auto mode. It takes only edits to library
+// files that pass every check and have sat untouched for the quiet period, so a file an
+// agent is still writing isn't taken half done. Files the machine had of its own, and the
+// manifest, always wait for a person. It reports whether anything was accepted.
+// acceptSeparate commits a machine's own instructions file under a new name and points the
+// tools it was found on at it.
+func (d *Hangar) acceptSeparate(base, source, machine, from string, p pendingItem, targets []api.Target) (string, error) {
+	kind, _ := kindOf(p.Item)
+	content, uploaded := d.show(source, p.Item)
+	if kind != "instructions" || p.Origin != "found" || !p.InLibrary || !uploaded || len(p.LiveOn) == 0 {
+		return "", fmt.Errorf("%s can't be added as a separate file. That is for an instructions file a machine has of its own while the library assigns it a different one", p.Item)
+	}
+	stem := slug(from)
+	for _, t := range targets {
+		if t.ID == p.LiveOn[0] {
+			stem += "-" + slug(t.Tool)
+			if !t.Standard {
+				stem = slug(from) + "-" + slug(t.Name)
+			}
+		}
+	}
+	name := stem + ".md"
+	for n := 2; d.rev(base+":instructions/"+name) != ""; n++ {
+		name = fmt.Sprintf("%s-%d.md", stem, n)
+	}
+	m := manifest.New()
+	if data, found := d.show(base, manifest.File); found {
+		parsed, err := manifest.Parse(data)
+		if err != nil {
+			return "", err
+		}
+		m = parsed
+	}
+	for _, id := range p.LiveOn {
+		if err := m.SetInstructions("target", id, name); err != nil {
+			return "", err
+		}
+	}
+	text := message(fmt.Sprintf("Add instructions/%s from %s", name, from), map[string]string{
+		"Kind": "accept", "Machine": machine, "Item": "instructions/" + name, "By": string(Owner),
+	})
+	return d.commitOn(base, text, d.owner(), func(ix *index) error {
+		if err := ix.put("instructions/"+name, content, false); err != nil {
+			return err
+		}
+		return ix.put(manifest.File, m.Encode(), false)
+	})
+}
+
+func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time) {
+	for _, p := range s.State.Pending {
+		if p.Origin != "edit" || p.Held || p.Item == manifest.File {
+			continue
+		}
+		passed := true
+		for _, check := range p.Checks {
+			passed = passed && check.OK
+		}
+		stale := d.rev(s.State.Head+":"+p.Item) != p.Base
+		if !passed || stale {
+			continue
+		}
+		if due := p.latest.Add(d.env.Quiet); d.env.Now().Before(due) {
+			if recheck.IsZero() || due.Before(recheck) {
+				recheck = due
+			}
+			continue
+		}
+		if err := d.accept(d.id.ID, p.Item, p.Version, Auto, false); err == nil {
+			accepted = true
+		}
+	}
+	return accepted, recheck
+}
+
+// readState returns another machine's last report.
+func (d *Hangar) readState(machine string) (machineState, bool) {
+	var state machineState
+	if machine == d.id.ID {
+		return state, readJSON(d.statePath(), &state) == nil
+	}
+	data, found := d.show(stateRef(machine), "state.json")
+	if !found || json.Unmarshal(data, &state) != nil {
+		return state, false
+	}
+	return state, true
+}

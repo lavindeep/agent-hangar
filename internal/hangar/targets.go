@@ -1,0 +1,361 @@
+package hangar
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/lavindeep/agent-hangar/internal/manifest"
+	"github.com/lavindeep/agent-hangar/internal/place"
+	"github.com/lavindeep/agent-hangar/internal/tools"
+)
+
+// target is one agent tool's config folder on this machine.
+type target struct {
+	ID       string
+	Name     string
+	Dir      string
+	Standard bool
+	Layout   tools.Layout
+}
+
+func (t target) ref(machine string) manifest.Target {
+	return manifest.Target{ID: t.ID, Machine: machine, Tool: t.Layout.Tool}
+}
+
+// targets lists the standard installs that exist here, then the extra ones the owner added.
+func (d *Hangar) targets(l local) []target {
+	var out []target
+	for _, layout := range tools.All() {
+		dir := filepath.Join(d.env.Home, layout.HomeDir)
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			out = append(out, target{
+				ID: d.id.ID + "/" + string(layout.Tool), Name: layout.Label, Dir: dir, Standard: true, Layout: layout,
+			})
+		}
+	}
+	for _, extra := range l.Targets {
+		layout, known := tools.For(tools.Tool(extra.Tool))
+		if !known {
+			continue
+		}
+		out = append(out, target{
+			ID: d.id.ID + "/" + extra.Tool + "." + extra.Slug, Name: extra.Name, Dir: extra.Dir, Layout: layout,
+		})
+	}
+	return out
+}
+
+var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
+
+func slug(text string) string {
+	return strings.Trim(slugRe.ReplaceAllString(strings.ToLower(text), "-"), "-")
+}
+
+// AddTarget registers a second install of a tool by its config folder.
+func (d *Hangar) AddTarget(tool, dir, name string) (string, error) {
+	layout, known := tools.For(tools.Tool(tool))
+	if !known {
+		return "", fmt.Errorf("%q isn't a tool Agent Hangar knows. Use claude, codex or antigravity", tool)
+	}
+	if strings.HasPrefix(dir, "~") {
+		dir = filepath.Join(d.env.Home, strings.TrimPrefix(dir, "~"))
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("%s isn't a folder. Start the tool with that config folder once, then add it", dir)
+	}
+	if name == "" {
+		name = layout.Label + " " + filepath.Base(dir)
+	}
+	release, err := d.lock()
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	l := d.loadLocal()
+	entry := extraTarget{Tool: tool, Slug: slug(name), Name: name, Dir: dir}
+	if entry.Slug == "" {
+		return "", fmt.Errorf("the name %q has no letters or digits to make an id from", name)
+	}
+	for _, existing := range d.targets(l) {
+		if samePath(existing.Dir, dir) {
+			return "", fmt.Errorf("%s is already the target %q", d.placer.Show(dir), existing.Name)
+		}
+		if existing.ID == d.id.ID+"/"+tool+"."+entry.Slug {
+			return "", fmt.Errorf("a target named %q already exists. Pick another name", name)
+		}
+	}
+	l.Targets = append(l.Targets, entry)
+	return d.id.ID + "/" + tool + "." + entry.Slug, d.saveLocal(l)
+}
+
+func samePath(a, b string) bool {
+	resolvedA, errA := filepath.EvalSymlinks(a)
+	resolvedB, errB := filepath.EvalSymlinks(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return resolvedA == resolvedB
+}
+
+// accepted is what the newest accepted commit holds, which is all that gets linked into
+// the tools. An unaccepted new skill sits in the clone and is linked nowhere.
+type accepted struct {
+	Manifest     manifest.Manifest
+	Instructions map[string]bool
+	Skills       map[string]bool
+	Agents       map[string]bool // file names, with .md
+	Settings     map[string]bool
+}
+
+func (d *Hangar) accepted(commit string) (accepted, error) {
+	out := accepted{
+		Manifest:     manifest.New(),
+		Instructions: map[string]bool{}, Skills: map[string]bool{}, Agents: map[string]bool{}, Settings: map[string]bool{},
+	}
+	if data, found := d.show(commit, manifest.File); found {
+		parsed, err := manifest.Parse(data)
+		if err != nil {
+			return out, err
+		}
+		out.Manifest = parsed
+	}
+	for _, path := range d.treeFiles(commit, "") {
+		parts := strings.Split(path, "/")
+		switch {
+		case parts[0] == "instructions" && len(parts) >= 2:
+			out.Instructions[strings.Join(parts[1:], "/")] = true
+		case parts[0] == "skills" && len(parts) == 3 && parts[2] == "SKILL.md":
+			out.Skills[parts[1]] = true
+		case parts[0] == "agents" && len(parts) == 2 && strings.HasSuffix(parts[1], ".md"):
+			out.Agents[parts[1]] = true
+		case parts[0] == "settings" && len(parts) == 2:
+			out.Settings[parts[1]] = true
+		}
+	}
+	return out, nil
+}
+
+// placement is what one target ends up reading.
+type placement struct {
+	Target       target
+	Instructions string
+	Skills       []string
+	Agents       []string
+}
+
+// found is a real file or folder in a tool's config folder that did not come from the library.
+type found struct {
+	Item      string
+	Source    string // the real path on this machine
+	InLibrary bool
+	Targets   []string
+}
+
+type applyResult struct {
+	Placements []placement
+	Found      []found
+	Problems   []string
+}
+
+func (d *Hangar) libraryPath(item string) string {
+	return filepath.Join(d.repo.Dir, filepath.FromSlash(item))
+}
+
+// apply links the accepted library into every target on this machine and reports what it
+// found there that isn't the library's. It never replaces a real file with its own content:
+// that file becomes a change the owner decides on.
+func (d *Hangar) apply(lib accepted, l local) applyResult {
+	var result applyResult
+	problem := func(format string, args ...any) {
+		message := fmt.Sprintf(format, args...)
+		for _, existing := range result.Problems {
+			if existing == message {
+				return
+			}
+		}
+		result.Problems = append(result.Problems, message)
+	}
+	keepLocal := map[string]bool{}
+	for _, item := range l.KeepLocal {
+		keepLocal[item] = true
+	}
+	foundAt := map[string]int{}
+	addFound := func(item, source string, inLibrary bool, t target) {
+		if keepLocal[item] {
+			return
+		}
+		if at, seen := foundAt[item]; seen {
+			if place.SameContent(result.Found[at].Source, source) {
+				result.Found[at].Targets = append(result.Found[at].Targets, t.ID)
+			} else {
+				problem("%s and %s hold different versions of %s. Agent Hangar shows the first. Decide on it, and the other shows up next.",
+					d.placer.Show(result.Found[at].Source), d.placer.Show(source), item)
+			}
+			return
+		}
+		foundAt[item] = len(result.Found)
+		result.Found = append(result.Found, found{Item: item, Source: source, InLibrary: inLibrary, Targets: []string{t.ID}})
+	}
+	// Two targets can read the same physical folder. Then they can't be given different things.
+	claimed := map[string]string{}
+	link := func(t target, dest, item string) bool {
+		source := d.libraryPath(item)
+		key := dest
+		if resolved, err := filepath.EvalSymlinks(filepath.Dir(dest)); err == nil {
+			key = filepath.Join(resolved, filepath.Base(dest))
+		}
+		if other, taken := claimed[key]; taken && other != item {
+			problem("%s is read by two targets that are set to get %s and %s. Give them the same one, or point one tool at its own folder.",
+				d.placer.Show(dest), other, item)
+			return false
+		}
+		claimed[key] = item
+		switch d.placer.Inspect(dest, source) {
+		case place.Linked, place.Inside:
+			return true
+		case place.Foreign:
+			problem("%s links to %s, not Agent Hangar, so Agent Hangar left it alone. Remove that link to let Agent Hangar manage it.",
+				d.placer.Show(dest), place.LinkTarget(dest))
+			return false
+		case place.Differs:
+			if !keepLocal[item] {
+				addFound(item, dest, true, t)
+			}
+			return false
+		}
+		if err := d.placer.Link(dest, source); err != nil {
+			problem("couldn't link %s: %v", d.placer.Show(dest), err)
+			return false
+		}
+		return true
+	}
+
+	for _, t := range d.targets(l) {
+		ref := t.ref(d.id.ID)
+		p := placement{Target: t}
+		// Instructions.
+		dest := t.Layout.InstructionsPath(t.Dir)
+		file, err := lib.Manifest.InstructionsFor(ref)
+		switch {
+		case err != nil:
+			problem("%s has no instructions: %v.", t.Name, err)
+		case file != "" && !lib.Instructions[file]:
+			problem("%s is set to read instructions/%s, which isn't in the library.", t.Name, file)
+			file = ""
+		}
+		if file != "" {
+			if link(t, dest, "instructions/"+file) {
+				p.Instructions = file
+			}
+		} else if d.placer.Owns(dest) {
+			os.Remove(dest)
+		} else if realFile(dest) && !blank(dest) && err == nil {
+			addFound(d.proposeInstructions(lib, t, dest, result.Found), dest, false, t)
+		}
+
+		// Skills and subagents.
+		for _, group := range []struct {
+			dir      string
+			names    map[string]bool
+			limits   map[string]manifest.Limit
+			root     string
+			isFolder bool
+			placed   *[]string
+		}{
+			{t.Layout.SkillsPath(t.Dir), lib.Skills, lib.Manifest.Skills, "skills", true, &p.Skills},
+			{t.Layout.AgentsPath(t.Dir), lib.Agents, lib.Manifest.Agents, "agents", false, &p.Agents},
+		} {
+			if group.dir == "" {
+				continue
+			}
+			if blocked := d.placer.ForeignParent(t.Dir, filepath.Join(group.dir, "x")); blocked != "" {
+				problem("%s links to %s, so Agent Hangar won't write into it.", d.placer.Show(blocked), place.LinkTarget(blocked))
+				continue
+			}
+			wanted := map[string]bool{}
+			for _, name := range sortedKeys(group.names) {
+				limitName := strings.TrimSuffix(name, ".md")
+				if !manifest.Matches(group.limits[limitName].Only, ref) {
+					continue
+				}
+				wanted[name] = true
+				if link(t, filepath.Join(group.dir, name), group.root+"/"+name) {
+					*group.placed = append(*group.placed, limitName)
+				}
+			}
+			d.placer.Prune(group.dir, wanted)
+			entries, _ := os.ReadDir(group.dir)
+			for _, entry := range entries {
+				name, path := entry.Name(), filepath.Join(group.dir, entry.Name())
+				if wanted[name] || place.Ignored(name) || place.IsLink(path) {
+					continue
+				}
+				if group.isFolder {
+					if !realFile(filepath.Join(path, "SKILL.md")) {
+						continue
+					}
+				} else if !strings.HasSuffix(name, ".md") || !realFile(path) {
+					continue
+				}
+				item := group.root + "/" + name
+				inLibrary := group.names[name]
+				if inLibrary && place.SameContent(path, d.libraryPath(item)) {
+					continue // a copy of something the library sends elsewhere
+				}
+				addFound(item, path, inLibrary, t)
+			}
+		}
+		result.Placements = append(result.Placements, p)
+	}
+	sort.Slice(result.Found, func(a, b int) bool { return result.Found[a].Item < result.Found[b].Item })
+	return result
+}
+
+func sortedKeys(set map[string]bool) []string {
+	keys := make([]string, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func realFile(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func blank(path string) bool {
+	data, err := os.ReadFile(path)
+	return err != nil || len(bytes.TrimSpace(data)) == 0
+}
+
+// proposeInstructions names the library file an instructions file found on this machine
+// would become. The first one found for an empty library becomes the default.
+func (d *Hangar) proposeInstructions(lib accepted, t target, source string, already []found) string {
+	if lib.Manifest.Instructions.Default == "" {
+		taken := false
+		for _, other := range already {
+			if other.Item == "instructions/default.md" && !place.SameContent(other.Source, source) {
+				taken = true
+			}
+		}
+		if !taken && !lib.Instructions["default.md"] {
+			return "instructions/default.md"
+		}
+	}
+	name := slug(d.id.Name) + "-" + string(t.Layout.Tool)
+	if !t.Standard {
+		name = slug(d.id.Name) + "-" + slug(t.Name)
+	}
+	return "instructions/" + name + ".md"
+}

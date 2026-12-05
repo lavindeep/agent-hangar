@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { rowName } from "../lib/hangar";
 import { cx } from "./ui";
 
 /**
@@ -17,27 +18,28 @@ export function TwoPane({
   picked: boolean;
 }) {
   return (
-    <div className="flex-1 lg:grid lg:grid-cols-[minmax(20rem,25rem)_minmax(0,1fr)]">
-      {/* The inset shadow draws the divider under the rows, so the selected row can cover it. */}
-      <section
-        aria-label={label}
-        className={cx("lg:shadow-[inset_-1px_0_0_var(--color-line)]", picked && "max-lg:hidden")}
-      >
-        <div className="lg:sticky lg:top-0 lg:max-h-dvh lg:overflow-y-auto">{list}</div>
+    <div className="flex flex-1 flex-col lg:grid lg:grid-cols-[minmax(18rem,22rem)_minmax(0,1fr)]">
+      <section aria-label={label} className={cx("lg:border-r lg:border-line", picked && "max-lg:hidden")}>
+        <div data-list className="lg:sticky lg:top-0 lg:max-h-[100cqh] lg:overflow-y-auto">{list}</div>
       </section>
-      <div className={cx("flex min-w-0 flex-col bg-surface", !picked && "max-lg:hidden")}>{detail}</div>
+      <div className={cx("flex min-w-0 flex-1 flex-col", !picked && "max-lg:hidden")}>{detail}</div>
     </div>
   );
 }
 
-/** One selectable row in the list pane. */
-export function PaneRow({ to, current, children }: { to: string; current: boolean; children: ReactNode }) {
+/** The heading row at the top of a list pane. */
+export function PaneHeader({ children }: { children: ReactNode }) {
+  return <div className="flex min-h-14 items-center gap-2 border-b border-line px-4">{children}</div>;
+}
+
+/** One selectable row in the list pane. It slides into place when rows above it go. Below lg the list shows alone, so no row is marked. */
+export function PaneRow({ id, to, current, children }: { id: string; to: string; current: boolean; children: ReactNode }) {
   return (
-    <li>
+    <li data-row style={{ viewTransitionName: rowName(id) }} className="px-2 py-0.5">
       <a
         href={to}
         aria-current={current ? "true" : undefined}
-        className="flex items-start gap-3 border-b border-line py-3 pr-4 pl-4 -outline-offset-2 hover:bg-ink/4 sm:pl-6 lg:aria-[current]:bg-surface"
+        className="flex items-start gap-3 rounded-lg px-2.5 py-2.5 transition-colors duration-150 hover:bg-hover lg:aria-[current]:bg-selected"
       >
         {children}
       </a>

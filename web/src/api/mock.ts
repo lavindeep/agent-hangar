@@ -811,6 +811,30 @@ export function createMockApi({ down = false } = {}): Api {
     return state;
   };
 
+  const acceptChange = (change: Change) => {
+    if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
+    drop(change);
+    if (change.kind === "skill" && !state.library.skills.some((skill) => skill.name === change.name)) {
+      state.library.skills.push({
+        name: change.name,
+        description: `Added from ${machineName(change.machine)}.`,
+        only: null,
+        recipients: [],
+        source: null,
+      });
+    }
+    const files = changeDiffs[change.id]?.files ?? [];
+    record(
+      {
+        subject: `Accept ${change.name} from ${machineName(change.machine)}`,
+        kind: "accept",
+        items: [change.item],
+        machine: change.machine,
+      },
+      { files: files.map((each) => ({ ...each, path: pathInLibrary(change.item, each.path) })) },
+    );
+  };
+
   const pathInLibrary = (item: string, path: string) =>
     item.startsWith("instructions/") ? item : `${item}/${path}`;
 
@@ -828,29 +852,7 @@ export function createMockApi({ down = false } = {}): Api {
 
     accept: (decided) =>
       respond(() => {
-        for (const change of take(decided)) {
-          if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
-          drop(change);
-          if (change.kind === "skill" && !state.library.skills.some((skill) => skill.name === change.name)) {
-            state.library.skills.push({
-              name: change.name,
-              description: `Added from ${machineName(change.machine)}.`,
-              only: null,
-              recipients: [],
-              source: null,
-            });
-          }
-          const files = changeDiffs[change.id]?.files ?? [];
-          record(
-            {
-              subject: `Accept ${change.name} from ${machineName(change.machine)}`,
-              kind: "accept",
-              items: [change.item],
-              machine: change.machine,
-            },
-            { files: files.map((each) => ({ ...each, path: pathInLibrary(change.item, each.path) })) },
-          );
-        }
+        for (const change of take(decided)) acceptChange(change);
         return state;
       }),
 
@@ -884,6 +886,20 @@ export function createMockApi({ down = false } = {}): Api {
     setMode: (mode) =>
       respond(() => {
         state.mode = mode;
+        // Stands in for each switched-on machine accepting its own ready edits at its next check-in.
+        if (mode === "auto") {
+          const ready = state.changes.filter(
+            (change) =>
+              change.origin === "edit" &&
+              change.machine !== THINKPAD &&
+              !change.request &&
+              !change.held &&
+              !change.stale &&
+              change.kind !== "manifest" &&
+              change.checks.every((check) => check.ok),
+          );
+          for (const change of ready) acceptChange(change);
+        }
         return state;
       }),
 

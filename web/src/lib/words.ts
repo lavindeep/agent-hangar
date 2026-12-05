@@ -33,18 +33,26 @@ export const kindNames: Record<ItemKind, string> = {
 
 const listFormat = new Intl.ListFormat("en-GB", { type: "conjunction" });
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "always" });
+const narrow = new Intl.RelativeTimeFormat("en", { numeric: "always", style: "narrow" });
 
 export const list = (items: string[]) => listFormat.format(items);
 
 export const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
 
-export function ago(iso: string, now: number): string {
+/** "4 minutes ago", or "4m ago" where room is short. */
+export function ago(iso: string, now: number, short = false): string {
   const seconds = Math.max(0, (now - Date.parse(iso)) / 1000);
   if (seconds < 60) return "just now";
-  if (seconds < 3600) return relative.format(-Math.floor(seconds / 60), "minute");
-  if (seconds < 86400) return relative.format(-Math.floor(seconds / 3600), "hour");
-  return relative.format(-Math.floor(seconds / 86400), "day");
+  const format = short ? narrow : relative;
+  const words =
+    seconds < 3600
+      ? format.format(-Math.floor(seconds / 60), "minute")
+      : seconds < 86400
+        ? format.format(-Math.floor(seconds / 3600), "hour")
+        : format.format(-Math.floor(seconds / 86400), "day");
+  // A non-breaking space keeps "4 days" together when a narrow line wraps.
+  return words.replace(/^(\d+) /, "$1\u00a0");
 }
 
 export function bytes(size: number): string {
@@ -61,20 +69,33 @@ export function targetLabel(id: string, { targets }: Index): string {
 /** A machine that stopped reporting this long ago is off or asleep. */
 const awayAfterMs = 15 * 60 * 1000;
 
-export const isAway = (machine: Machine, now: number) =>
-  now - Date.parse(machine.seenAt) > awayAfterMs;
+/**
+ * Reports are only read at a check, so a machine is judged as of the last one: when this machine
+ * can't reach the library, the others aren't away, only unheard. This machine is serving the page.
+ */
+export const isAway = (machine: Machine, now: number, checkedAt: string | null) =>
+  !machine.self && Math.min(now, checkedAt ? Date.parse(checkedAt) : now) - Date.parse(machine.seenAt) > awayAfterMs;
 
-/** The words under a machine's tag: "in step", "behind, 2 waiting", "last seen 4 days ago". */
-export function machineState(machine: Machine, changes: Change[], now: number) {
-  const away = isAway(machine, now);
-  const waiting = changes.filter((change) => change.machine === machine.id).length;
-  const phrases = [
-    away && `last seen ${ago(machine.seenAt, now)}`,
-    !away && machine.behind && "behind",
-    waiting > 0 && `${waiting} waiting`,
-    machine.problems.length > 0 && plural(machine.problems.length, "problem"),
-  ].filter((phrase) => phrase !== false);
-  return { away, waiting, text: phrases.length > 0 ? phrases.join(", ") : "in step" };
+/** One part of a machine's status. A "bad" tone marks a problem. */
+export interface StatePhrase {
+  text: string;
+  tone?: "bad";
+}
+
+/**
+ * What is unusual about a machine, worst first: "1 problem", "reported 4 days ago", "catching up". A
+ * machine in step has no phrases; its waiting count is shown on its own. A machine with a problem
+ * isn't said to be catching up, since the problem is what holds it back.
+ */
+export function machineState(machine: Machine, changes: Change[], now: number, checkedAt: string | null) {
+  const away = isAway(machine, now, checkedAt);
+  // A decision sent to the machine no longer waits for the owner.
+  const waiting = changes.filter((change) => change.machine === machine.id && !change.request).length;
+  const phrases: StatePhrase[] = [];
+  if (machine.problems.length > 0) phrases.push({ text: plural(machine.problems.length, "problem"), tone: "bad" });
+  if (away) phrases.push({ text: `reported ${ago(machine.seenAt, now)}` });
+  else if (machine.behind && machine.problems.length === 0) phrases.push({ text: "catching up" });
+  return { away, waiting, phrases };
 }
 
 /**
@@ -121,9 +142,9 @@ export function selectorLabel(selector: Selector, index: Index): string {
 export const goesTo = (only: Selector[] | null, index: Index) =>
   only ? `Only to ${list(only.map((selector) => selectorLabel(selector, index)))}` : "Everywhere";
 
-/** Whether machines and tools added later get an item, given where it is limited to. */
+/** Whether machines and tools added later get a limited item. Unlimited ones go everywhere. */
 export function futureInstalls(only: Selector[] | null, index: Index): string {
-  if (!only) return "New machines and new tools get it too.";
+  if (!only) return "";
   const labels = (scope: Scope) =>
     only
       .filter((selector) => parseSelector(selector)?.scope === scope)
@@ -138,7 +159,7 @@ export function futureInstalls(only: Selector[] | null, index: Index): string {
 }
 
 /** Where a change is live now and where a decision would send it. */
-export function whereSentence(change: Change, index: Index, now: number): string {
+export function whereSentence(change: Change, index: Index, now: number, checkedAt: string | null): string {
   const origin = machineName(change.machine, index);
   const live = places(change.liveOn, index).join("; ");
   const others = change.reaches.filter((id) => id !== change.machine);
@@ -148,7 +169,7 @@ export function whereSentence(change: Change, index: Index, now: number): string
       : list(others.map((id) => machineName(id, index)));
   const sleeping = others.flatMap((id) => {
     const machine = index.machines.get(id);
-    return machine && isAway(machine, now) ? [machine.name] : [];
+    return machine && isAway(machine, now, checkedAt) ? [machine.name] : [];
   });
   const later =
     sleeping.length > 0

@@ -1,3 +1,4 @@
+import { RotateCw } from "lucide-react";
 import { Button, Dialog } from "../../components/ui";
 import { href, useHangar, useLoaded } from "../../lib/hangar";
 
@@ -10,27 +11,35 @@ export function FileViewer({ path }: { path: string }) {
   };
   return (
     <Dialog title={path} onClose={close} wide>
-      <div className="mt-3 min-h-24 flex-1 overflow-auto border-y border-line bg-paper px-5 py-4">
-        {file.status === "loading" && <p className="text-soft">Loading the file.</p>}
+      <div className="mt-4 min-h-24 flex-1 overflow-auto border-y border-line bg-bg px-5 py-4">
+        {file.status === "loading" && (
+          <div aria-busy="true" className="space-y-2.5">
+            <span className="sr-only">Loading the file.</span>
+            {[64, 82, 48, 70].map((width) => (
+              <div key={width} aria-hidden="true" className="skeleton h-3 rounded" style={{ width: `${width}%` }} />
+            ))}
+          </div>
+        )}
         {file.status === "error" && (
-          <div className="space-y-3">
-            <p>The file did not load. {file.message}</p>
-            <Button onClick={file.retry}>Load the file again</Button>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="min-w-0 flex-1">The file did not load. {file.message}</p>
+            <Button size="sm" icon={RotateCw} onClick={file.retry}>
+              Load again
+            </Button>
           </div>
         )}
         {file.status === "ready" &&
           (file.value.binary ? (
-            <p className="text-soft">This is a binary file, so there is no text to show.</p>
+            <p className="text-muted">This is a binary file, so there is no text to show.</p>
           ) : (
-            <pre className="font-mono text-sm leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]">
+            <pre className="font-mono text-[0.8125rem] leading-[1.6] whitespace-pre-wrap [overflow-wrap:anywhere]">
               {file.value.content}
             </pre>
           ))}
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-        <p className="max-w-[58ch] text-sm text-soft">
-          You can't edit here. Edit the file in your editor or through an agent on any machine, and
-          the edit waits in Changes.
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+        <p className="max-w-[58ch] text-sm text-muted">
+          You can't edit here. Edit the file on any machine, and the edit waits in Changes.
         </p>
         <Button onClick={close}>Close</Button>
       </div>

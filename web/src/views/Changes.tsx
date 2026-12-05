@@ -1,22 +1,40 @@
-import { useState } from "react";
+import {
+  ArrowLeft,
+  Check,
+  CircleCheck,
+  CircleX,
+  Clock,
+  FilePlus2,
+  HardDrive,
+  ListPlus,
+  PartyPopper,
+  Send,
+  ShieldAlert,
+  Trash2,
+  Undo2,
+  type LucideIcon,
+} from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { Api } from "../api/client";
 import type { Change, Overview } from "../api/types";
 import { DiffView } from "../components/DiffView";
+import { isMainKey, kindIcons, mainKey } from "../components/icons";
 import { Tag } from "../components/Tag";
-import { PaneRow, TwoPane } from "../components/TwoPane";
-import { Ago, Button, Confirm, Direction, Flag, Waiting } from "../components/ui";
-import { href, useHangar, useLoaded } from "../lib/hangar";
+import { PaneHeader, PaneRow, TwoPane } from "../components/TwoPane";
+import { Ago, Button, Callout, Chip, Confirm, Direction } from "../components/ui";
+import { href, useFocusWhenLost, useHangar, useLoaded } from "../lib/hangar";
 import { ago, isAway, kindNames, machineName, plural, whereSentence, type Index } from "../lib/words";
 
 export function Changes({ selected }: { selected: string | null }) {
   const { overview } = useHangar();
   const { changes, mode } = overview;
+  const waiting = changes.filter((change) => !change.request).length;
   const picked = changes.find((change) => change.id === selected);
   const shown = picked ?? changes[0];
 
   if (!shown) {
     return (
-      <Direction title="Every machine matches the library">
+      <Direction icon={PartyPopper} title="Every machine matches the library">
         <p>
           When you or an agent edit a skill, an instructions file or a subagent on any machine, the
           change waits here until you accept or discard it.
@@ -34,20 +52,24 @@ export function Changes({ selected }: { selected: string | null }) {
       picked={picked !== undefined}
       list={
         <>
-          <h1 className="px-4 pt-4 pb-2 text-sm text-soft sm:px-6">
-            {mode === "auto"
-              ? `Auto mode left ${plural(changes.length, "change")} for you`
-              : plural(changes.length, "change waits for you", "changes wait for you")}
-          </h1>
+          <PaneHeader>
+            <h1 tabIndex={-1} className="font-semibold outline-none">
+              {mode === "auto"
+                ? `Auto mode left ${plural(waiting, "change")} for you`
+                : waiting > 0
+                  ? plural(waiting, "change waits for you", "changes wait for you")
+                  : "Nothing waits for you"}
+            </h1>
+          </PaneHeader>
           <AddAll />
-          <ul>
+          <ul className="py-1.5">
             {changes.map((change) => (
               <ChangeRow key={change.id} change={change} current={change === shown} />
             ))}
           </ul>
         </>
       }
-      detail={<ChangeDetail key={shown.id} change={shown} />}
+      detail={<ChangeDetail key={shown.id} change={shown} picked={picked !== undefined} />}
     />
   );
 }
@@ -67,9 +89,9 @@ function AddAll() {
   return (
     <>
       {groups.map(([machine, found]) => (
-        <p key={machine} className="px-4 pb-2 text-sm sm:px-6">
-          <Button look="quiet" disabled={busy} onClick={() => setAsking(machine)}>
-            Add all {found.length} from {machines.get(machine)?.name ?? machine} to the library
+        <p key={machine} className="border-b border-line px-4 py-2.5">
+          <Button size="sm" icon={ListPlus} disabled={busy} onClick={() => setAsking(machine)} className="w-full">
+            Add all {found.length} from {machines.get(machine)?.name ?? machine}
           </Button>
         </p>
       ))}
@@ -109,7 +131,7 @@ function AddAllConfirm({
       onConfirm={onConfirm}
     >
       <p>These go into the library and on to your other machines:</p>
-      <p className="text-ink">{found.map((change) => change.name).join(", ")}</p>
+      <p className="font-medium text-fg">{found.map((change) => change.name).join(", ")}</p>
       <p>Open one first if you want to read it. Each can be rolled back from History.</p>
     </Confirm>
   );
@@ -118,22 +140,62 @@ function AddAllConfirm({
 const originWords = (change: Change, index: Index) =>
   `${kindNames[change.kind]} ${change.origin === "edit" ? "edited" : "found"} on ${machineName(change.machine, index)}`;
 
+/** The kind's icon on a tile, with the machine's avatar tucked into its corner. */
+function KindTile({ change, size = "md" }: { change: Change; size?: "md" | "lg" }) {
+  const { machines, now, overview } = useHangar();
+  const machine = machines.get(change.machine);
+  const Icon = kindIcons[change.kind];
+  return (
+    <span aria-hidden="true" className="relative shrink-0">
+      <span
+        className={
+          size === "lg"
+            ? "grid size-11 place-items-center rounded-xl border border-line bg-raised text-muted shadow-(--shadow-card)"
+            : "grid size-8 place-items-center rounded-lg border border-line bg-raised text-muted"
+        }
+      >
+        <Icon className={size === "lg" ? "size-5" : "size-4"} strokeWidth={1.75} />
+      </span>
+      {machine && (
+        <Tag
+          machine={machine}
+          size={size === "lg" ? "sm" : "xs"}
+          away={isAway(machine, now, overview.checkedAt)}
+          className="absolute -right-1 -bottom-1 ring-2 ring-panel"
+        />
+      )}
+    </span>
+  );
+}
+
 function ChangeRow({ change, current }: { change: Change; current: boolean }) {
   const hangar = useHangar();
-  const machine = hangar.machines.get(change.machine);
   return (
-    <PaneRow to={href("changes", change.id)} current={current}>
-      {machine && <Tag machine={machine} size="sm" away={isAway(machine, hangar.now)} />}
+    <PaneRow id={change.id} to={href("changes", change.id)} current={current}>
+      <KindTile change={change} />
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline justify-between gap-3">
-          <span className="truncate font-semibold">{change.name}</span>
-          <Ago at={change.since} className="shrink-0 text-sm text-soft" />
+          <span className="truncate font-medium">{change.name}</span>
+          <Ago at={change.since} className="shrink-0 text-xs text-faint" />
         </span>
-        <span className="block text-sm text-soft">{originWords(change, hangar)}</span>
-        {change.request === "discard" && <Flag>Discard sent, not carried out yet</Flag>}
-        {change.request === "keep-local" && <Flag>Staying on that machine, not confirmed yet</Flag>}
-        {change.held && <Flag>Held back: it looks like it holds a secret</Flag>}
-        {change.stale && <Flag>Would replace a newer accepted version</Flag>}
+        <span className="block truncate text-sm text-muted">{originWords(change, hangar)}</span>
+        {(change.request || change.held || change.stale) && (
+          <span className="mt-1.5 flex flex-wrap gap-1">
+            {/* Sent decisions wait on the machine, not the owner, so they aren't marked amber. */}
+            {change.request === "discard" && <Chip icon={Send}>Discard sent</Chip>}
+            {change.request === "keep-local" && <Chip icon={Send}>Keep sent</Chip>}
+            {change.held && (
+              <Chip tone="warn" icon={ShieldAlert}>
+                Holds a secret
+              </Chip>
+            )}
+            {change.stale && (
+              <Chip tone="warn" icon={Clock}>
+                Newer version in library
+              </Chip>
+            )}
+          </span>
+        )}
       </span>
     </PaneRow>
   );
@@ -141,76 +203,91 @@ function ChangeRow({ change, current }: { change: Change; current: boolean }) {
 
 interface Action {
   label: string;
+  icon: LucideIcon;
   solid?: boolean;
   run: (api: Api) => Promise<Overview>;
-  done: (overview: Overview) => string;
+  done: (overview: Overview) => ReactNode;
   /** Set when the action should ask first. */
-  confirm?: { title: string; body: string };
+  confirm?: { title: string; body: ReactNode };
 }
 
 /** The decisions open for a change, worded for what each one does to it. */
 function actionsFor(change: Change, origin: string): Action[] {
   const decided = [change];
+  const name = <strong>{change.name}</strong>;
   const stillWaiting = (overview: Overview) => overview.changes.some((other) => other.id === change.id);
 
-  const accept = (label: string, done: string): Action => ({
+  const accept = (label: string, done: ReactNode): Action => ({
     label,
+    icon: Check,
     solid: true,
     run: (api) => api.accept(decided),
     done: () => done,
     confirm: change.stale
       ? {
           title: `${label} and replace the newer version?`,
-          body: `The accepted version of ${change.name} changed after this edit was made on ${origin}. Accepting replaces that newer version with this one. You can roll it back from History.`,
+          body: (
+            <>
+              The library's version of {name} changed after this edit was made on {origin}. Accepting replaces that
+              newer version with this one. You can roll it back from History.
+            </>
+          ),
         }
       : undefined,
   });
 
-  const discard = (label: string, confirm: Action["confirm"]): Action => ({
+  const discard = (label: string, icon: LucideIcon, confirm: Action["confirm"]): Action => ({
     label,
+    icon,
     run: (api) => api.discard(decided),
     done: (overview) =>
       stillWaiting(overview)
-        ? `Discard sent. ${origin} goes back to the library's version the next time it reports.`
-        : `Discarded. ${origin} is back on the library's version of ${change.name}.`,
+        ? `Sent to ${origin}.`
+        : <>Discarded. {origin} is back on the library's version of {name}.</>,
     confirm,
   });
 
   const keepLocal: Action = {
     label: `Keep on ${origin} only`,
+    icon: HardDrive,
     run: (api) => api.keepLocal(decided),
     done: (overview) =>
       stillWaiting(overview)
-        ? `Sent. ${origin} keeps ${change.name} to itself once it next reports.`
-        : `Kept. ${change.name} stays on ${origin} only.`,
+        ? <>Sent. {origin} keeps {name} to itself once it next reports.</>
+        : <>Kept. {name} stays on {origin} only.</>,
   };
 
   if (change.request) return [];
   if (change.origin === "edit") {
-    const discardEdit = discard("Discard edit", {
-      title: `Discard the edit to ${change.name}?`,
-      body: `${origin} goes back to the accepted version of ${change.name}. The edit is removed from ${origin}.`,
+    const discardEdit = discard("Discard edit", Trash2, {
+      title: "Discard this edit?",
+      body: (
+        <>
+          {origin} goes back to the library's version of {name}. The edit is removed from {origin}.
+        </>
+      ),
     });
-    return change.held ? [discardEdit] : [accept("Accept change", `Accepted. ${change.name} is in the library.`), discardEdit];
+    return change.held ? [discardEdit] : [accept("Accept change", <>Accepted. {name} is in the library.</>), discardEdit];
   }
   if (change.held) return [keepLocal];
   if (!change.inLibrary) {
-    return [accept("Add to library", `Added. ${change.name} is in the library.`), keepLocal];
+    return [accept("Add to library", <>Added. {name} is in the library.</>), keepLocal];
   }
   const separate: Action = {
     label: "Add as a separate file",
+    icon: FilePlus2,
     run: (api) => api.acceptSeparate(decided),
     done: () => `Added. The library holds ${origin}'s file under its own name, for that tool alone.`,
   };
   return [
-    accept(`Use ${origin}'s version`, `Accepted. The library now has ${origin}'s version of ${change.name}.`),
-    discard("Use the library's version", undefined),
+    accept(`Use ${origin}'s version`, <>Accepted. The library now has {origin}'s version of {name}.</>),
+    discard("Use the library's version", Undo2, undefined),
     ...(change.kind === "instructions" ? [separate] : []),
     keepLocal,
   ];
 }
 
-function ChangeDetail({ change }: { change: Change }) {
+function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   const hangar = useHangar();
   const { api, act, busy, machines, now } = hangar;
   const machine = machines.get(change.machine);
@@ -222,76 +299,162 @@ function ChangeDetail({ change }: { change: Change }) {
   const [asking, setAsking] = useState<Action | null>(null);
   const actions = actionsFor(change, origin);
   const run = (action: Action) => act(action.run, action.done).then(() => setAsking(null));
+  // On a wide screen the next change opens under the same buttons, so a double tap would decide it unseen.
+  const [opening, setOpening] = useState(true);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setOpening(false), 400);
+    return () => window.clearTimeout(timer);
+  }, []);
   const lastSeen = machine ? ago(machine.seenAt, now) : "a while ago";
+  // Sending a request empties the action bar, so its pressed button goes too.
+  // Picking the change that already shows doesn't open it again, so being picked is checked too.
+  const heading = useFocusWhenLost(`${change.request} ${picked}`);
+  const failed = change.checks.filter((check) => !check.ok);
+  const passed = change.checks.filter((check) => check.ok);
+  const sided = change.origin === "found" && change.inLibrary && !change.held;
+
+  // ⌘↵ or Ctrl+↵ takes the main action, the same as pressing its button.
+  const main = actions.find((action) => action.solid);
+  useEffect(() => {
+    if (!main) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!isMainKey(event) || event.repeat || busy || opening) return;
+      // A focused link opens in a new tab on these keys, so it keeps them.
+      if (event.target instanceof Element && event.target.closest("a[href]")) return;
+      // Only a change the owner can see is decided: a tablet showing the list keeps the pane hidden.
+      const button = document.querySelector<HTMLButtonElement>("[data-main-action]");
+      if (!button?.checkVisibility()) return;
+      event.preventDefault();
+      button.click();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [main, busy, opening]);
 
   return (
     <article className="flex flex-1 flex-col">
-      <div className="max-w-[64rem] flex-1 px-4 pt-5 pb-8 sm:px-8">
-        <a href={href("changes")} className="mb-4 inline-block font-medium underline decoration-edge underline-offset-4 lg:hidden">
-          Back to all changes
+      <div className="mx-auto w-full max-w-[60rem] flex-1 px-4 pt-4 pb-[calc(2.5rem+var(--toast-over,0px))] sm:px-8 sm:pt-7">
+        <a
+          href={href("changes")}
+          className="-ml-1 mb-4 inline-flex h-8 items-center gap-1.5 rounded-md px-1.5 text-sm text-muted hover:bg-hover hover:text-fg lg:hidden"
+        >
+          <ArrowLeft aria-hidden="true" className="size-4" />
+          All changes
         </a>
-        <h2 className="text-2xl font-extrabold font-stretch-[90%] [overflow-wrap:anywhere]">{change.name}</h2>
-        <p className="mt-1.5 flex items-center gap-2 text-soft">
-          {machine && <Tag machine={machine} size="sm" away={isAway(machine, now)} />}
-          <span>
-            {originWords(change, hangar)}, first seen <Ago at={change.since} />
-          </span>
-        </p>
-
-        {change.request === "discard" && (
-          <Waiting className="mt-5">
-            Discard sent to {origin}. It goes back to the library's version the next time it reports.
-            It last reported {lastSeen}.
-          </Waiting>
-        )}
-        {change.request === "keep-local" && (
-          <Waiting className="mt-5">
-            {origin} has been told to keep this to itself. The change leaves this list the next time
-            it reports. It last reported {lastSeen}.
-          </Waiting>
-        )}
-        {change.held && (
-          <Waiting className="mt-5">
-            Agent Hangar did not upload this, because it looks like it holds a secret. Remove the secret
-            from the file on {origin}. The change then comes back here with its diff.
-          </Waiting>
-        )}
-        {change.stale && (
-          <Waiting className="mt-5">
-            The accepted version of {change.name} changed after this edit was made. Accepting
-            replaces that newer version with this edit.
-          </Waiting>
-        )}
-
-        {!change.request && <p className="mt-5 max-w-[62ch] text-lg">{whereSentence(change, hangar, now)}</p>}
-
-        <ul className="mt-5 space-y-1.5">
-          {change.checks.map((check) => (
-            <li key={check.name} className="flex items-start gap-2.5">
-              <CheckMark ok={check.ok} />
-              <span className={check.ok ? "text-soft" : "font-medium"}>
-                <span className="sr-only">{check.ok ? "Passed: " : "Failed: "}</span>
-                {check.detail}
+        <header className="flex items-start gap-4">
+          <KindTile change={change} size="lg" />
+          <div className="min-w-0 pt-0.5">
+            <h2
+              ref={heading}
+              tabIndex={-1}
+              className="text-xl font-semibold tracking-[-0.01em] outline-none [overflow-wrap:anywhere]"
+            >
+              {change.name}
+            </h2>
+            <p className="text-muted">
+              {originWords(change, hangar)}
+              <span className="text-faint">
+                {" · "}
+                <Ago at={change.since} />
               </span>
-            </li>
-          ))}
-        </ul>
+            </p>
+          </div>
+        </header>
+
+        <div className="mt-6 space-y-4">
+          {change.request === "discard" && (
+            <Callout icon={Send}>
+              <p>
+                Discard sent to {origin}. It goes back to the library's version the next time it reports. It last
+                reported {lastSeen}.
+              </p>
+            </Callout>
+          )}
+          {change.request === "keep-local" && (
+            <Callout icon={Send}>
+              <p>
+                {origin} has been told to keep this to itself. The change leaves this list the next time it reports. It
+                last reported {lastSeen}.
+              </p>
+            </Callout>
+          )}
+          {change.held && (
+            <Callout tone="warn" icon={ShieldAlert}>
+              <p>
+                Agent Hangar did not upload this, because it looks like it holds a secret. Remove the secret from the
+                file on {origin}. The change then comes back here with its diff.
+              </p>
+            </Callout>
+          )}
+          {!change.request && !change.held && <p className="max-w-[65ch] text-pretty">{whereSentence(change, hangar, now, hangar.overview.checkedAt)}</p>}
+
+          {/* A failed check is what the owner decides on, so it gets a row. Passed ones fold away. */}
+          {(failed.length > 0 || passed.length > 0) && (
+            <div className="space-y-1.5">
+              {failed.map((check) => (
+                <p key={check.name} className="flex items-start gap-2">
+                  <CircleX aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-bad" />
+                  <span>
+                    <span className="sr-only">Failed: </span>
+                    {check.detail}
+                  </span>
+                </p>
+              ))}
+              {passed.length > 0 && (
+                <details className="group text-muted">
+                  <summary className="inline-flex items-center gap-2 rounded-md py-0.5 pr-1.5 hover:text-fg">
+                    <CircleCheck aria-hidden="true" className="size-4 shrink-0 text-ok" />
+                    {plural(passed.length, "check passed", "checks passed")}
+                  </summary>
+                  <ul className="mt-1 space-y-1 pl-6 text-sm">
+                    {passed.map((check) => (
+                      <li key={check.name}>{check.detail}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
+          )}
+        </div>
 
         {!change.held && (
-          <div className="mt-7">
+          <div className="mt-8">
+            {sided && (
+              <p className="mb-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
+                <span className="flex items-center gap-1.5">
+                  <span aria-hidden="true" className="size-2.5 rounded-[3px] bg-del" />
+                  Red lines are the library's version.
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span aria-hidden="true" className="size-2.5 rounded-[3px] bg-add" />
+                  Green lines are {origin}'s.
+                </span>
+              </p>
+            )}
             <DiffView diff={diff} empty="This change has no file differences to show." />
           </div>
         )}
       </div>
 
       {actions.length > 0 && (
-        <div className="sticky bottom-0 flex flex-wrap gap-2 border-t border-line bg-surface px-4 py-3 sm:px-8">
+        <div
+          data-action-bar
+          className="sticky bottom-0 z-10 flex flex-wrap justify-end gap-2 border-t border-line bg-panel/85 px-4 py-3 backdrop-blur-md sm:px-8 lg:rounded-b-xl"
+        >
           {actions.map((action) => (
             <Button
               key={action.label}
-              look={action.solid ? "solid" : "outline"}
+              look={action.solid ? "primary" : "secondary"}
+              icon={action.icon}
+              hint={action.solid ? mainKey : undefined}
+              data-main-action={action.solid || undefined}
               disabled={busy}
-              onClick={() => (action.confirm ? setAsking(action) : void run(action))}
+              onClick={() => {
+                if (opening) return;
+                if (action.confirm) setAsking(action);
+                else void run(action);
+              }}
+              className={action.solid ? "sm:order-last" : undefined}
             >
               {action.label}
             </Button>
@@ -310,21 +473,5 @@ function ChangeDetail({ change }: { change: Change }) {
         </Confirm>
       )}
     </article>
-  );
-}
-
-/** A tick for a check that passed and a yellow tag-coloured stop for one that did not. */
-function CheckMark({ ok }: { ok: boolean }) {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true" className="mt-[3px] size-4 shrink-0">
-      {ok ? (
-        <path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="text-soft" />
-      ) : (
-        <>
-          <rect width="16" height="16" rx="3" fill="var(--color-attention)" />
-          <path d="M8 3.8v5M8 11.6v.6" stroke="var(--color-tag-ink)" strokeWidth="1.9" strokeLinecap="round" />
-        </>
-      )}
-    </svg>
   );
 }

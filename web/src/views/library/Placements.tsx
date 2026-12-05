@@ -1,7 +1,8 @@
+import { Globe, Link2, SlidersHorizontal } from "lucide-react";
 import { Fragment, useState } from "react";
 import { tools } from "../../api/client";
 import type { Selector, Skill } from "../../api/types";
-import { Button } from "../../components/ui";
+import { Button, Chip } from "../../components/ui";
 import { href, useHangar } from "../../lib/hangar";
 import { futureInstalls, goesTo, places, toolNames } from "../../lib/words";
 import { Lines, fileLink } from "./parts";
@@ -23,7 +24,7 @@ const filePath = (kind: Kind, name: string) =>
 export function Placements({ kind, items, empty }: { kind: Kind; items: Placed[]; empty: string }) {
   const hangar = useHangar();
   const [editing, setEditing] = useState<string | null>(null);
-  if (items.length === 0) return <p className="max-w-[70ch] text-soft">{empty}</p>;
+  if (items.length === 0) return <p className="max-w-[70ch] px-4 py-4 text-muted sm:px-5">{empty}</p>;
   return (
     <table className="rows">
       <thead>
@@ -31,7 +32,7 @@ export function Placements({ kind, items, empty }: { kind: Kind; items: Placed[]
           <th scope="col" className="w-[36%]">Name</th>
           <th scope="col" className="w-[24%]">Goes to</th>
           <th scope="col" className="w-[22%]">Has it now</th>
-          <th scope="col" className="w-[18%]">
+          <th scope="col" className="w-[13rem]">
             <span className="sr-only">Change</span>
           </th>
         </tr>
@@ -44,27 +45,43 @@ export function Placements({ kind, items, empty }: { kind: Kind; items: Placed[]
                 <a href={href("library", filePath(kind, item.name))} className={fileLink}>
                   {item.name}
                 </a>
-                {item.description && <span className="mt-0.5 block text-sm text-soft">{item.description}</span>}
+                {item.description && <span className="mt-0.5 block text-sm text-muted">{item.description}</span>}
                 {item.source && (
-                  <span className="mt-0.5 block text-sm text-soft [overflow-wrap:anywhere]">
-                    Imported from {item.source.url.replace(/^https?:\/\//, "")}, pinned at {item.source.commit}
+                  <span className="mt-1 flex items-start gap-1.5 text-xs text-faint [overflow-wrap:anywhere]">
+                    <Link2 aria-hidden="true" className="mt-px size-3.5 shrink-0" />
+                    <span>
+                      {item.source.url.replace(/^https?:\/\//, "")} at{" "}
+                      <span className="font-mono">{item.source.commit}</span>
+                    </span>
                   </span>
                 )}
               </td>
               <td data-label="Goes to">
                 <span>
-                  {goesTo(item.only, hangar)}
-                  <span className="block text-sm text-soft">{futureInstalls(item.only, hangar)}</span>
+                  {item.only ? (
+                    goesTo(item.only, hangar)
+                  ) : (
+                    <Chip icon={Globe}>Everywhere</Chip>
+                  )}
+                  {item.only && <span className="block text-xs text-pretty text-faint">{futureInstalls(item.only, hangar)}</span>}
                 </span>
               </td>
               <td data-label="Has it now">
-                <Lines of={places(item.recipients, hangar)} />
+                {/* "Everywhere" that every tool already has needs no second list of places. */}
+                {!item.only && item.recipients.length === hangar.targets.size ? (
+                  <span className="text-muted">All of them</span>
+                ) : (
+                  <Lines of={places(item.recipients, hangar)} />
+                )}
               </td>
               <td className="md:text-right">
                 <Button
+                  look="ghost"
+                  size="sm"
+                  icon={SlidersHorizontal}
                   aria-expanded={editing === item.name}
                   onClick={() => setEditing(editing === item.name ? null : item.name)}
-                  className="whitespace-nowrap max-md:mt-1.5"
+                  className="aria-expanded:bg-selected aria-expanded:text-fg max-md:mt-1.5 max-md:-ml-2.5 md:-my-1.5"
                 >
                   Change where it goes
                 </Button>
@@ -72,7 +89,7 @@ export function Placements({ kind, items, empty }: { kind: Kind; items: Placed[]
             </tr>
             {editing === item.name && (
               <tr>
-                <td colSpan={4} className="bg-surface px-4!">
+                <td colSpan={4} className="bg-bg/60 px-4! sm:px-5!">
                   <LimitEditor kind={kind} item={item} onClose={() => setEditing(null)} />
                 </td>
               </tr>
@@ -121,8 +138,8 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
       (api) => api.assignOnly({ kind, name: item.name, only: next }),
       () =>
         next
-          ? `Limited. ${item.name} now goes ${goesTo(next, hangar).replace("Only", "only")}.`
-          : `Sent everywhere. Every tool on every machine gets ${item.name}.`,
+          ? <>Limited. <strong>{item.name}</strong> now goes {goesTo(next, hangar).replace("Only", "only")}.</>
+          : <>Sent everywhere. Every tool on every machine gets <strong>{item.name}</strong>.</>,
     ).then((saved) => saved && onClose());
 
   return (
@@ -133,14 +150,14 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
       <div className="mt-3 grid gap-x-8 gap-y-4 md:grid-cols-3">
         {groups.map((group) => (
           <fieldset key={group.legend}>
-            <legend className="text-sm text-soft">{group.legend}</legend>
+            <legend className="mb-1 text-xs font-medium text-muted">{group.legend}</legend>
             {group.options.map(({ selector, label }) => (
-              <label key={selector} className="flex min-h-8 items-center gap-2.5">
+              <label key={selector} className="-mx-1.5 flex min-h-10 items-center gap-2.5 rounded-md px-1.5 transition-colors hover:bg-hover sm:min-h-8">
                 <input
                   type="checkbox"
                   checked={picked.has(selector)}
                   onChange={() => toggle(selector)}
-                  className="size-4 accent-ink"
+                  className="size-4 rounded accent-accent"
                 />
                 {label}
               </label>
@@ -148,15 +165,15 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
           </fieldset>
         ))}
       </div>
-      {only.length > 0 && <p className="mt-3 max-w-[70ch] text-soft">{futureInstalls(only, hangar)}</p>}
+      {only.length > 0 && <p className="mt-3 max-w-[70ch] text-sm text-muted">{futureInstalls(only, hangar)}</p>}
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button look="solid" disabled={busy || only.length === 0} onClick={() => void save(only)}>
+        <Button look="primary" disabled={busy || only.length === 0} onClick={() => void save(only)}>
           Limit to these
         </Button>
         <Button disabled={busy || item.only === null} onClick={() => void save(null)}>
           Send everywhere
         </Button>
-        <Button look="quiet" onClick={onClose}>
+        <Button look="ghost" onClick={onClose}>
           Cancel
         </Button>
       </div>

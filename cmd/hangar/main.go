@@ -183,7 +183,7 @@ func run(args []string) error {
 		}
 		fmt.Println(map[string]string{
 			"discard": "Discarded. A change on another machine is undone at that machine's next sync.",
-			"keep":    "Kept on that machine only. To offer it again, use the Machines tab of the dashboard.",
+			"keep":    "Kept on that machine only. To offer it again, use the Machines page of the dashboard.",
 		}[command])
 		return nil
 	case "history":

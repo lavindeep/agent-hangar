@@ -1,0 +1,20 @@
+name: Feature request
+description: Something Agent Hangar should do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do and where Agent Hangar gets in the way. A concrete example helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like
+      description: How you picture it working. Leave it blank if you only have the problem.
+  - type: textarea
+    id: now
+    attributes:
+      label: What you do today instead

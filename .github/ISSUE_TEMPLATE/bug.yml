@@ -1,0 +1,49 @@
+name: Bug report
+description: Something Agent Hangar did wrong, or didn't do.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what Agent Hangar did instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest sequence that shows the problem. `scripts/demo.sh` gives you three pretend machines to reproduce it on safely.
+      placeholder: |
+        1. On machine A, edit ~/.claude/CLAUDE.md
+        2. Open the dashboard on machine B
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Agent Hangar version
+      description: The output of `hangar version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      multiple: true
+      options: [Linux, macOS, Windows]
+    validations:
+      required: true
+  - type: dropdown
+    id: tools
+    attributes:
+      label: Agent tools involved
+      multiple: true
+      options: [Claude Code, Codex, Antigravity, None]
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of `hangar status`
+      description: Remove anything private first. Never paste keys or tokens.
+      render: text

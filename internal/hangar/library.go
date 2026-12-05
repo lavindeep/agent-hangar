@@ -225,7 +225,7 @@ func trailer(key string) string {
 // that machine that still lists such an offer was written before the acceptance.
 func (d *Hangar) taken(machine, from, to string) (commits []string, offers map[string]bool) {
 	offers = map[string]bool{}
-	if from == "" || to == "" {
+	if from == "" || to == "" || from == to {
 		return nil, offers
 	}
 	out, err := d.repo.Run("log", "--format=%H%x1f"+trailer("Machine")+"%x1f"+trailer("Took")+"%x1e", from+".."+to)

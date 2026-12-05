@@ -69,6 +69,9 @@ func (d *Hangar) Overview() api.Overview {
 	}
 	origin := d.rev(originRef)
 	for _, state := range states {
+		if len(state.Pending) == 0 {
+			continue
+		}
 		requests := map[string]string{}
 		for _, req := range d.readRequests(state.ID) {
 			requests[req.Item+"@"+req.Version] = req.Action
@@ -289,7 +292,7 @@ func (d *Hangar) ChangeDiff(id string) (api.Diff, error) {
 	if err != nil {
 		return api.Diff{}, err
 	}
-	source := d.rev(pendingRef(machine))
+	var source string
 	if machine == d.id.ID {
 		// This machine's own snapshot is rebuilt at every sync, and the ref holds the last one pushed.
 		release, err := d.lock()
@@ -303,13 +306,15 @@ func (d *Hangar) ChangeDiff(id string) (api.Diff, error) {
 			return api.Diff{}, err
 		}
 		source = s.Snapshot
+	} else {
+		source = d.rev(pendingRef(machine))
+	}
+	if source == "" {
+		return api.Diff{Files: []api.DiffFile{}}, nil
 	}
 	base := d.rev(originRef)
 	if base == "" {
 		base = d.head()
-	}
-	if source == "" {
-		return api.Diff{Files: []api.DiffFile{}}, nil
 	}
 	return d.diff(base, source, item)
 }

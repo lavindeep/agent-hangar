@@ -151,7 +151,7 @@ func (d *Hangar) sync() (Report, error) {
 // notice records when each edited item was first seen and what its accepted version was.
 func (d *Hangar) notice(l *local) {
 	edits, err := d.localEdits()
-	if err != nil {
+	if err != nil || len(edits) == 0 {
 		return
 	}
 	head := d.head()
@@ -221,7 +221,16 @@ func orEmpty(list []string) []string {
 // applySettings sets the library's settings keys and Agent Hangar's own hooks in each tool.
 func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 	settings := place.Settings{Placer: d.placer}
-	head := d.head()
+	var head string
+	if len(lib.Settings) > 0 {
+		head = d.head()
+	}
+	readSettings := func(file string) ([]byte, bool) {
+		if !lib.Settings[file] {
+			return nil, false
+		}
+		return d.show(head, "settings/"+file)
+	}
 	hookFor := func(tool tools.Tool) []place.Hook {
 		if d.env.Exe == "" {
 			return nil
@@ -237,7 +246,7 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 		switch t.Layout.Tool {
 		case tools.Claude:
 			path := filepath.Join(t.Dir, "settings.json")
-			if data, found := d.show(head, "settings/claude.json"); found && lib.Settings["claude.json"] {
+			if data, found := readSettings("claude.json"); found {
 				settings.MergeJSONFile(path, data, "settings/claude.json")
 			}
 			if hooks != nil {
@@ -245,7 +254,7 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 			}
 		case tools.Codex:
 			config := filepath.Join(t.Dir, "config.toml")
-			if data, found := d.show(head, "settings/codex.toml"); found && lib.Settings["codex.toml"] {
+			if data, found := readSettings("codex.toml"); found {
 				settings.MergeTOMLFile(config, data, "settings/codex.toml")
 			}
 			if hooks != nil {

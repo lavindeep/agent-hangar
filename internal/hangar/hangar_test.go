@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/manifest"
 )
 
 // Git subprocesses must use the test repositories even when a Git hook runs the tests,
@@ -150,20 +151,25 @@ func (m *machine) must(err error) {
 
 const skill = "---\nname: review\ndescription: Review a change.\n---\n\nRead the diff first.\n"
 
-// library starts a library holding one instructions file and one skill, from a machine
-// that already had both, and returns that machine.
+// library starts alpha with one accepted instructions file and one accepted skill.
+// TestExistingFilesAreOfferedNotTaken covers creating the same library through Accept.
 func (w *world) library() *machine {
 	w.t.Helper()
-	a := w.machine("alpha", map[string]string{
+	seed := w.t.TempDir()
+	m := manifest.New()
+	m.Instructions.Default = "default.md"
+	write(w.t, filepath.Join(seed, manifest.File), string(m.Encode()))
+	write(w.t, filepath.Join(seed, "instructions", "default.md"), "Be brief.\n")
+	write(w.t, filepath.Join(seed, "skills", "review", "SKILL.md"), skill)
+	run(w.t, seed, "git", "init", "--quiet", "--initial-branch=main")
+	run(w.t, seed, "git", "add", "--", manifest.File, "instructions", "skills")
+	run(w.t, seed, "git", "-c", "user.name=Alpha", "-c", "user.email=alpha@example.net", "commit", "--quiet", "-m", "Start the test library")
+	run(w.t, seed, "git", "push", "--quiet", w.remote, "main")
+	return w.machine("alpha", map[string]string{
 		".claude/CLAUDE.md":              "Be brief.\n",
 		".claude/skills/review/SKILL.md": skill,
 		".codex/placeholder":             "",
 	})
-	a.must(a.Accept([]string{
-		ChangeID(a.MachineID(), "instructions/default.md"),
-		ChangeID(a.MachineID(), "skills/review"),
-	}, nil))
-	return a
 }
 
 func TestExistingFilesAreOfferedNotTaken(t *testing.T) {

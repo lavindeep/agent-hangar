@@ -305,8 +305,16 @@ func TestAMachinesOwnInstructionsCanJoinTheLibraryAsASeparateFile(t *testing.T) 
 	w := newWorld(t)
 	a := w.library()
 	b := w.machine("beta", map[string]string{".gemini/GEMINI.md": "Use the Neon model.\n"})
-	b.must(b.AcceptSeparate([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil))
+	offer := []string{ChangeID(b.MachineID(), "instructions/default.md")}
+	a.sync()
+	a.must(a.AcceptSeparate(offer, nil))
 
+	// Beta's report is from before the acceptance, and its offer must not be usable twice.
+	if len(a.changes()) != 0 || a.AcceptSeparate(offer, nil) == nil || a.Accept(offer, nil) == nil {
+		t.Fatalf("beta's offer still waits after it was accepted: %+v", a.changes())
+	}
+
+	b.sync()
 	if !b.isLink(".gemini/GEMINI.md") || b.read(".gemini/GEMINI.md") != "Use the Neon model.\n" {
 		t.Fatal("beta should read its own text, now from the library")
 	}
@@ -439,6 +447,9 @@ func TestARolledBackEditDoesNotComeBackFromTheMachineThatMadeIt(t *testing.T) {
 	a.must(a.Accept([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil))
 	overview, _ := a.Overview()
 	a.must(a.Rollback(overview.History[0].Commit))
+	if len(a.changes()) != 0 || a.Accept([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil) == nil {
+		t.Fatalf("the rolled back edit is offered again from beta's old report: %+v", a.changes())
+	}
 
 	b.sync()
 	if got := b.read(".claude/CLAUDE.md"); got != "Be brief.\n" {

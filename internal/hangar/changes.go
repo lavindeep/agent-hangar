@@ -344,6 +344,10 @@ func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) 
 			state, _ := d.readState(machine)
 			p, waiting = findPending(state.Pending, item)
 			source, from, targets = d.rev(pendingRef(machine)), state.Name, state.Targets
+			// The library took this offer after the machine last reported.
+			if _, took := d.taken(machine, state.Head, base); took[item+"@"+p.Version] {
+				waiting = false
+			}
 		}
 		switch {
 		case !waiting:
@@ -385,7 +389,7 @@ func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) 
 			who.Name = "Agent Hangar (auto)"
 		}
 		text := message(fmt.Sprintf("%s %s from %s", verb, item, from), map[string]string{
-			"Kind": "accept", "Machine": machine, "Item": item, "By": string(by),
+			"Kind": "accept", "Machine": machine, "Item": item, "By": string(by), "Took": item + "@" + p.Version,
 		})
 		return d.commitOn(base, text, who, func(ix *index) error {
 			if err := ix.copyItem(source, item); err != nil {
@@ -469,7 +473,7 @@ func (d *Hangar) acceptSeparate(base, source, machine, from string, p pendingIte
 		}
 	}
 	text := message(fmt.Sprintf("Add instructions/%s from %s", name, from), map[string]string{
-		"Kind": "accept", "Machine": machine, "Item": "instructions/" + name, "By": string(Owner),
+		"Kind": "accept", "Machine": machine, "Item": "instructions/" + name, "By": string(Owner), "Took": p.Item + "@" + p.Version,
 	})
 	return d.commitOn(base, text, d.owner(), func(ix *index) error {
 		if err := ix.put("instructions/"+name, content, false); err != nil {

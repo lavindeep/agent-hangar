@@ -99,11 +99,13 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	if r.Dir != "" {
 		full = append([]string{"-C", r.Dir}, args...)
 	}
-	// A background program must never stop to ask for a password, and the owner's
-	// line-ending settings must not change what Agent Hangar reads.
+	// A background program must never stop to ask for a password, in the terminal or in a
+	// window, and the owner's line-ending settings must not change what Agent Hangar reads.
+	// An empty GIT_ASKPASS also stops git from falling back to core.askPass and SSH_ASKPASS.
 	full = append([]string{"-c", "core.autocrlf=false", "-c", "core.quotePath=false"}, full...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "LC_ALL=C")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never",
+		"GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "LC_ALL=C")
 	cmd.Env = append(cmd.Env, c.Env...)
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)

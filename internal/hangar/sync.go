@@ -536,7 +536,7 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 	if len(changed) == 0 {
 		return ""
 	}
-	sizes := map[string]int{}
+	sizes, modes := map[string]int{}, map[string]string{}
 	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-l", "-z", commit, "--", item)
 	if err != nil {
 		return item + unreadable
@@ -545,6 +545,7 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		meta, path, found := strings.Cut(string(record), "\t")
 		if fields := strings.Fields(meta); found && len(fields) == 4 {
 			sizes[path], _ = strconv.Atoi(fields[3])
+			modes[path] = fields[0]
 		}
 	}
 	for _, file := range changed {
@@ -554,6 +555,9 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		size, listed := sizes[file.Path]
 		if !listed {
 			return file.Path + unreadable
+		}
+		if modes[file.Path] == "120000" {
+			return file.Path + " is a link, so what it shows on each machine can't be checked"
 		}
 		if size > scanLimit {
 			return file.Path + " is too large to check for secrets"

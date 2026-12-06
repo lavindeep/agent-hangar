@@ -106,7 +106,7 @@ hangar import https://github.com/anthropics/skills/tree/main/skills/pdf
 
 Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
 
-In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer.
+In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer. In auto mode, Agent Hangar accepts these like your own edits, once they pass every check and have not changed for 30 seconds.
 
 ## Share settings
 

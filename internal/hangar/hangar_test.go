@@ -472,7 +472,11 @@ func TestRollingBackARollbackShowsTheChangeAsActive(t *testing.T) {
 	rollback := a.Overview().History[0].Commit
 	a.must(a.Rollback(rollback))
 
-	for _, entry := range a.Overview().History {
+	history := a.Overview().History
+	if len(history) < 3 || history[1].Commit != rollback || history[2].Commit != accepted {
+		t.Fatalf("history should list the acceptance and both rollbacks, got %+v", history)
+	}
+	for _, entry := range history {
 		if want := entry.Commit == rollback; entry.RolledBack != want {
 			t.Fatalf("%s should show rolled back: %v, got %v", entry.Subject, want, entry.RolledBack)
 		}

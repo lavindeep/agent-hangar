@@ -109,7 +109,6 @@ func ownerDecision(words []string) bool {
 			return true
 		}
 	}
-	words = unredirected(words)
 	for len(words) > 0 && (wrappers[program(words[0])] || keywords[words[0]] || strings.HasPrefix(words[0], "-") || strings.Contains(words[0], "=")) {
 		words = words[1:]
 	}
@@ -154,29 +153,22 @@ func ownerDecision(words []string) bool {
 	return false
 }
 
-// unredirected drops redirections, like < ids or 2>/dev/null, which the shell removes
-// before it runs a command, wherever they stand. A word with a space or an operator in it
-// came from quotes, like the script in sh -c '>log; make', so it stays.
-func unredirected(words []string) []string {
-	var kept []string
-	for i := 0; i < len(words); i++ {
-		word := strings.TrimLeft(words[i], "0123456789")
-		if !strings.HasPrefix(word, "<") && !strings.HasPrefix(word, ">") || strings.ContainsAny(word, " \t\r\n;&|()") {
-			kept = append(kept, words[i])
-		} else if strings.Trim(word, "<>&") == "" {
-			i++
-		}
-	}
-	return kept
-}
-
 // xargsValue reports whether an xargs option, GNU or BSD, takes the next word as its value.
-// A run of short options takes one when its last letter does, like -rn 1.
+// In a run of short options, the first that takes a value takes the rest of the word, so
+// -rn takes the next word and -Iid doesn't.
 func xargsValue(option string) bool {
 	if strings.HasPrefix(option, "--") {
 		return xargsLong[option]
 	}
-	return strings.ContainsRune("adEIJLnPRSs", rune(option[len(option)-1]))
+	for i, letter := range option[1:] {
+		switch {
+		case strings.ContainsRune("eil", letter):
+			return false
+		case strings.ContainsRune("adEIJLnPRSs", letter):
+			return i == len(option)-2
+		}
+	}
+	return false
 }
 
 // program is the name a command runs, without its folder or .exe.
@@ -191,15 +183,17 @@ const hereBody rune = -1
 
 // commands splits a shell command line into its simple commands, each a list of words with
 // the quotes removed. Command substitutions, $(...) and backticks, count as commands of their
-// own, even inside double quotes. A here-document's body is data, apart from the substitutions
-// in a body whose delimiter isn't quoted, which the shell runs. A backslash escapes only a
-// quote, a backslash, a dollar sign, a backtick or a space, so a Windows path keeps its
-// backslashes.
+// own, even inside double quotes. A redirection and its file are left out, as the shell
+// leaves them out of the command it runs. A here-document's body is data, apart from the
+// substitutions in a body whose delimiter isn't quoted, which the shell runs. A backslash
+// escapes only a quote, a backslash, a dollar sign, a backtick or a space, so a Windows path
+// keeps its backslashes.
 func commands(line string, quote rune) [][]string {
 	type frame struct {
 		quote, close rune
 		words        []string
 		word         string
+		target       bool
 	}
 	type heredoc struct {
 		name           string
@@ -212,16 +206,19 @@ func commands(line string, quote rune) [][]string {
 		in        bool // a word has started, even an empty quoted one
 		outer     []frame
 		delimiter []heredoc // here-documents whose bodies start at the next line
+		target    bool      // the next word is a redirection's file
 	)
 	endWord := func() {
-		if in {
+		if in && !target {
 			words = append(words, word.String())
 		}
+		target = target && !in
 		word.Reset()
 		in = false
 	}
 	endCommand := func() {
 		endWord()
+		target = false
 		if len(words) > 0 {
 			all = append(all, words)
 		}
@@ -254,14 +251,14 @@ func commands(line string, quote rune) [][]string {
 			} else {
 				i++
 			}
-			outer = append(outer, frame{quote, close, words, word.String()})
-			words, quote, in = nil, 0, false
+			outer = append(outer, frame{quote, close, words, word.String(), target})
+			words, quote, in, target = nil, 0, false, false
 			word.Reset()
 		case quote == 0 && len(outer) > 0 && c == outer[len(outer)-1].close:
 			endCommand()
 			f := outer[len(outer)-1]
 			outer = outer[:len(outer)-1]
-			quote, words, in = f.quote, f.words, true
+			quote, words, in, target = f.quote, f.words, true, f.target
 			word.WriteString(f.word)
 		case quote == '"' || quote == hereBody:
 			if c == quote {
@@ -299,6 +296,16 @@ func commands(line string, quote rune) [][]string {
 			doc.name = name.String()
 			delimiter = append(delimiter, doc)
 			i--
+		case c == '<' || c == '>':
+			if strings.Trim(word.String(), "0123456789") == "" {
+				word.Reset()
+				in = false
+			}
+			endWord()
+			for strings.ContainsRune("<>&", at(i+1)) {
+				i++
+			}
+			target = true
 		case c == '\n' && len(delimiter) > 0:
 			endCommand()
 			for _, doc := range delimiter {

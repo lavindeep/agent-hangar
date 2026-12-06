@@ -27,8 +27,11 @@ func TestEachDiscardedEditKeepsItsOwnBackup(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, _ := io.ReadAll(reader)
+		data, err := io.ReadAll(reader)
 		reader.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
 		saved[file.Name] = string(data)
 	}
 	if saved["discarded-edits/instructions/default.md"] != "Be brief.\n- first edit\n" || saved["discarded-edits/instructions/default (2).md"] != "Be brief.\n- second edit\n" {

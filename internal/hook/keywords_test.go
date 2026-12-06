@@ -39,13 +39,20 @@ func TestGuardReadsPastShellKeywordsEvalAndXargs(t *testing.T) {
 	}
 }
 
-func TestGuardReadsNestedXargsQuickly(t *testing.T) {
-	command := strings.Repeat("xargs -n 1 ", 200) + "echo"
-	start := time.Now()
-	if Blocked(command) != "" {
-		t.Errorf("nested xargs running echo should be allowed")
+func TestGuardReadsChainsOfEvalAndXargsQuickly(t *testing.T) {
+	for _, command := range []string{
+		strings.Repeat("xargs -n 1 ", 200) + "echo",
+		strings.Repeat("eval ", 20000) + "true",
+	} {
+		start := time.Now()
+		if Blocked(command) != "" {
+			t.Errorf("%.20q... should be allowed", command)
+		}
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("reading %.20q... took %v", command, took)
+		}
 	}
-	if took := time.Since(start); took > time.Second {
-		t.Errorf("reading nested xargs took %v", took)
+	if Blocked(strings.Repeat("eval ", 3)+"hangar accept 1") == "" {
+		t.Errorf("a chain of eval running hangar accept should be blocked")
 	}
 }

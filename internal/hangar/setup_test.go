@@ -88,3 +88,26 @@ func TestInitKeepsAGivenNameAsTyped(t *testing.T) {
 		t.Fatalf("the machine is called %q", d.Name())
 	}
 }
+
+func TestInitStoresTheAddressGitResolved(t *testing.T) {
+	w := newWorld(t)
+	env := w.env("relative")
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(here, w.remote)
+	if err != nil {
+		t.Skip("the checkout and the temporary folder are on different drives")
+	}
+	d, err := Init(env, relative, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := d.Overview().Repo
+	stored, errStored := os.Stat(got)
+	remote, errRemote := os.Stat(w.remote)
+	if !filepath.IsAbs(got) || errStored != nil || errRemote != nil || !os.SameFile(stored, remote) {
+		t.Fatalf("hangar status would show %q, which another machine can't use. Want a path to %q", got, w.remote)
+	}
+}

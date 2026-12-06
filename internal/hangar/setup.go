@@ -48,7 +48,12 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 	if name == "" {
 		name = shortHost(env.Host)
 	}
-	id := identity{ID: newMachineID(), Name: name, Repo: repoURL, CreatedAt: env.Now().UTC()}
+	// git stores a local path as an absolute one, which another machine can use too.
+	stored, err := gitx.Repo{Dir: library}.Run("config", "--get", "remote.origin.url")
+	if err != nil {
+		return fail(err)
+	}
+	id := identity{ID: newMachineID(), Name: name, Repo: stored, CreatedAt: env.Now().UTC()}
 	d := newHangar(env, id)
 
 	// The clone may carry branches under other names. Agent Hangar only ever uses main.

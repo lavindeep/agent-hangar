@@ -1,11 +1,24 @@
 package hangar
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestADecisionAnotherMachineCantCarryOutIsRefusedWhereItIsMade(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: Deploy.\n---\n"})
+	// The library has a notes folder with no SKILL.md, which beta doesn't count as a skill.
+	clone := t.TempDir()
+	run(t, clone, "git", "clone", "--quiet", w.remote, ".")
+	write(t, filepath.Join(clone, "skills", "notes", "README.md"), "Notes.\n")
+	run(t, clone, "git", "add", "--", "skills")
+	run(t, clone, "git", "-c", "user.name=Alpha", "-c", "user.email=alpha@example.net", "commit", "--quiet", "-m", "Add notes")
+	run(t, clone, "git", "push", "--quiet", "origin", "main")
+	b := w.machine("beta", map[string]string{
+		".claude/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: Deploy.\n---\n",
+		".claude/skills/notes/SKILL.md":  "---\nname: notes\ndescription: Notes.\n---\n",
+	})
 	write(t, b.path(".claude/skills/review/SKILL.md"), skill+"From beta.\n")
 	b.sync()
 	a.sync()
@@ -14,6 +27,9 @@ func TestADecisionAnotherMachineCantCarryOutIsRefusedWhereItIsMade(t *testing.T)
 	}
 	if err := a.Discard([]string{ChangeID(b.MachineID(), "skills/deploy")}, nil); err == nil {
 		t.Fatal("alpha sent a discard for a skill the library doesn't have, which beta can't carry out")
+	}
+	if err := a.Discard([]string{ChangeID(b.MachineID(), "skills/notes")}, nil); err == nil {
+		t.Fatal("alpha sent a discard for a folder with no SKILL.md, which beta doesn't count as a skill")
 	}
 	if report := b.sync(); len(report.Problems) != 0 {
 		t.Fatalf("beta got decisions it can't carry out: %v", report.Problems)

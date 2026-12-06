@@ -267,12 +267,12 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 				return fmt.Errorf("%s is no longer waiting on that machine", item)
 			}
 			// The report can be older than the library, so ask the library itself, the way
-			// that machine does: a skill counts only with its SKILL.md.
-			probe := item
-			if kind, _ := kindOf(item); kind == "skill" {
-				probe += "/SKILL.md"
+			// that machine does: a skill counts only with its SKILL.md file.
+			p.InLibrary = d.rev(originRef+":"+item) != ""
+			if kind, name := kindOf(item); kind == "skill" {
+				lib, _ := d.accepted(originRef)
+				p.InLibrary = lib.Skills[name]
 			}
-			p.InLibrary = d.rev(originRef+":"+probe) != ""
 			if err := decidable(p, action); err != nil {
 				return err
 			}

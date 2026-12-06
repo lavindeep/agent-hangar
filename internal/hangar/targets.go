@@ -152,8 +152,8 @@ func (d *Hangar) accepted(commit string) (accepted, error) {
 			out.Skills[parts[1]] = true
 		case parts[0] == "agents" && len(parts) == 2 && strings.HasSuffix(parts[1], ".md"):
 			out.Agents[parts[1]] = true
-		case parts[0] == "settings" && len(parts) == 2:
-			out.Settings[parts[1]] = true
+		case parts[0] == "settings" && len(parts) >= 2:
+			out.Settings[strings.Join(parts[1:], "/")] = true
 		}
 	}
 	return out, nil

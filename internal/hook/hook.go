@@ -76,7 +76,7 @@ var (
 	wrappers    = set("sudo", "env", "command", "builtin", "exec", "nohup", "time", "noglob", "nocorrect")
 	// keywords open a command without being its program, like the do in a for loop. and, or,
 	// not and begin are fish's.
-	keywords = set("if", "then", "else", "elif", "while", "until", "do", "{", "!", "and", "or", "not", "begin")
+	keywords = set("if", "then", "else", "elif", "while", "until", "do", "{", "!", "coproc", "and", "or", "not", "begin")
 	shells   = set("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
 	// Windows shells read the rest of the line as the script. POSIX shells read one argument.
 	restIsScript = set("pwsh", "powershell", "cmd")

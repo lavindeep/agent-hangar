@@ -15,6 +15,7 @@ func TestGuardReadsPastShellKeywordsEvalAndXargs(t *testing.T) {
 		"while true; do hangar rollback 1; done",
 		"{ hangar accept 1; }",
 		"! hangar accept 1",
+		"coproc hangar accept 1",
 		`eval "hangar accept 1"`,
 		"eval hangar mode auto",
 		"builtin eval 'hangar accept 1'",

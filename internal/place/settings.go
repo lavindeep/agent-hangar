@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -168,21 +169,16 @@ func tomlValue(value any) (string, bool) {
 	return "", false
 }
 
-// setTOML sets `key = value` under [table], adding the table or key when missing. It edits
-// text so the owner's comments and layout survive.
-func setTOML(text string, entry TOMLEntry, value string) string {
-	line := tomlPart(entry.Key) + " = " + value
-	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	if strings.TrimSpace(text) == "" {
-		lines = nil
-	}
-	isHeader := func(line string) bool { return strings.HasPrefix(strings.TrimLeft(line, " \t"), "[") }
-	keyRe := regexp.MustCompile(`^\s*` + regexp.QuoteMeta(tomlPart(entry.Key)) + `\s*=`)
-	start, end := -1, len(lines)
-	if len(entry.Table) > 0 {
+func isTOMLHeader(line string) bool { return strings.HasPrefix(strings.TrimLeft(line, " \t"), "[") }
+
+// tomlTable finds [table] in lines: the index of its header and of the line after its last
+// key. The top of the file has no header, so its start is -1. A missing table gives -1, -1.
+func tomlTable(lines []string, table []string) (start, end int) {
+	start = -1
+	if len(table) > 0 {
 		// Codex on Windows writes a part that needs quotes, like a path, in single quotes.
-		parts := make([]string, len(entry.Table))
-		for index, part := range entry.Table {
+		parts := make([]string, len(table))
+		for index, part := range table {
 			double := regexp.QuoteMeta(tomlPart(part))
 			if tomlPart(part) != part {
 				double = "(?:" + double + "|" + regexp.QuoteMeta("'"+part+"'") + ")"
@@ -197,22 +193,43 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 			}
 		}
 		if start == -1 {
-			names := make([]string, len(entry.Table))
-			for index, part := range entry.Table {
-				names[index] = tomlPart(part)
-			}
-			body := strings.Join(lines, "\n")
-			if body != "" {
-				body += "\n\n"
-			}
-			return body + "[" + strings.Join(names, ".") + "]\n" + line + "\n"
+			return -1, -1
 		}
 	}
+	end = len(lines)
 	for index := start + 1; index < len(lines); index++ {
-		if isHeader(lines[index]) {
+		if isTOMLHeader(lines[index]) {
 			end = index
 			break
 		}
+	}
+	return start, end
+}
+
+func tomlLines(text string) []string {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimRight(text, "\n"), "\n")
+}
+
+// setTOML sets `key = value` under [table], adding the table or key when missing. It edits
+// text so the owner's comments and layout survive.
+func setTOML(text string, entry TOMLEntry, value string) string {
+	line := tomlPart(entry.Key) + " = " + value
+	lines := tomlLines(text)
+	keyRe := regexp.MustCompile(`^\s*` + regexp.QuoteMeta(tomlPart(entry.Key)) + `\s*=`)
+	start, end := tomlTable(lines, entry.Table)
+	if end == -1 {
+		names := make([]string, len(entry.Table))
+		for index, part := range entry.Table {
+			names[index] = tomlPart(part)
+		}
+		body := strings.Join(lines, "\n")
+		if body != "" {
+			body += "\n\n"
+		}
+		return body + "[" + strings.Join(names, ".") + "]\n" + line + "\n"
 	}
 	for index := start + 1; index < end; index++ {
 		if keyRe.MatchString(lines[index]) {
@@ -228,6 +245,16 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
+// dropTOML removes [table] and its keys.
+func dropTOML(text string, table []string) string {
+	lines := tomlLines(text)
+	start, end := tomlTable(lines, table)
+	if start == -1 {
+		return text
+	}
+	return strings.TrimRight(strings.Join(append(lines[:start], lines[end:]...), "\n"), "\n") + "\n"
+}
+
 func tomlLookup(data map[string]any, entry TOMLEntry) (any, bool) {
 	current := data
 	for _, part := range entry.Table {
@@ -241,9 +268,10 @@ func tomlLookup(data map[string]any, entry TOMLEntry) (any, bool) {
 	return value, found
 }
 
-// TOML sets each wanted entry in a TOML file, one at a time, so a table this editor can't
-// handle blocks only its own keys. Every edit is checked by parsing the result.
-func (s *Settings) TOML(path string, wanted []TOMLEntry) {
+// TOML removes each table in drop from a TOML file, then sets each wanted entry, one at a
+// time, so a table this editor can't handle blocks only its own keys. Every edit is checked
+// by parsing the result.
+func (s *Settings) TOML(path string, drop [][]string, wanted []TOMLEntry) {
 	if IsLink(path) {
 		s.problem("%s is a link, so Agent Hangar won't write through it.", s.Placer.Show(path))
 		return
@@ -268,6 +296,25 @@ func (s *Settings) TOML(path string, wanted []TOMLEntry) {
 		}
 		return true
 	}
+	for _, table := range drop {
+		self := TOMLEntry{Table: table[:len(table)-1], Key: table[len(table)-1]}
+		if _, found := tomlLookup(current, self); !found {
+			continue
+		}
+		var rest []TOMLEntry
+		for _, entry := range FlattenTOML(current) {
+			if len(entry.Table) < len(table) || !slices.Equal(entry.Table[:len(table)], table) {
+				rest = append(rest, entry)
+			}
+		}
+		attempt := dropTOML(text, table)
+		result := map[string]any{}
+		if toml.Unmarshal([]byte(attempt), &result) == nil && reflect.DeepEqual(FlattenTOML(result), rest) {
+			text, current = attempt, result
+		} else {
+			failed = append(failed, self.name())
+		}
+	}
 	for _, entry := range wanted {
 		if holds(current, []TOMLEntry{entry}) {
 			done = append(done, entry)
@@ -287,7 +334,7 @@ func (s *Settings) TOML(path string, wanted []TOMLEntry) {
 		}
 	}
 	if len(failed) > 0 {
-		s.problem("couldn't set %s in %s without breaking it. Check its layout, then run hangar sync.", strings.Join(failed, ", "), s.Placer.Show(path))
+		s.problem("couldn't change %s in %s without breaking it. Check its layout, then run hangar sync.", strings.Join(failed, ", "), s.Placer.Show(path))
 	}
 	if text != string(original) {
 		s.write(path, []byte(text), existed)
@@ -304,7 +351,9 @@ type Hook struct {
 	Timeout int
 }
 
-var hangarHook = regexp.MustCompile(`hangar(?:\.exe)?"? hook (?:session-start|guard)\b`)
+// hangarHook matches the whole command Agent Hangar writes: the quoted binary, the hook and
+// the tool, and on Windows the wrapper Codex needs. The binary can have any name.
+var hangarHook = regexp.MustCompile(`^(?:& )?"[^"]+" hook (?:session-start|guard) --tool (?:claude|codex)(?:; exit \$LASTEXITCODE)?$`)
 
 func isHangarHandler(handler any) bool {
 	object, isObject := handler.(*Object)
@@ -334,8 +383,8 @@ func groupObject(hook Hook) *Object {
 }
 
 // withHooks returns the hooks object with Agent Hangar's groups in it and the position of each.
-// An Agent Hangar group that is already right stays where it is, so the trust keys Codex derives
-// from positions don't move. An outdated copy is dropped and the new one goes last.
+// Agent Hangar's group is set where it already is, so the trust keys Codex derives from
+// positions don't move. A new one goes last.
 func withHooks(current any, hooks []Hook) (*Object, map[string]int) {
 	out, isObject := current.(*Object)
 	if !isObject {
@@ -356,10 +405,6 @@ func withHooks(current any, hooks []Hook) (*Object, map[string]int) {
 		value, _ := out.Get(event)
 		existing, _ := value.([]any)
 		hook, ours := wanted[event]
-		var want []byte
-		if ours {
-			want, _ = marshal(groupObject(hook))
-		}
 		var groups []any
 		placed := false
 		for _, item := range existing {
@@ -369,27 +414,23 @@ func withHooks(current any, hooks []Hook) (*Object, map[string]int) {
 				raw, _ := group.Get("hooks")
 				handlers, _ = raw.([]any)
 			}
-			hasOurs := false
-			for _, handler := range handlers {
-				hasOurs = hasOurs || isHangarHandler(handler)
-			}
-			if !hasOurs {
-				groups = append(groups, item)
-				continue
-			}
-			if have, _ := marshal(group); ours && !placed && bytes.Equal(have, want) {
-				positions[event] = len(groups)
-				groups = append(groups, item)
-				placed = true
-				continue
-			}
-			// Claude Code's /hooks can add the owner's hook to the group that holds Agent Hangar's.
 			var rest []any
 			for _, handler := range handlers {
 				if !isHangarHandler(handler) {
 					rest = append(rest, handler)
 				}
 			}
+			if len(rest) == len(handlers) {
+				groups = append(groups, item)
+				continue
+			}
+			if ours && !placed && len(rest) == 0 {
+				positions[event] = len(groups)
+				groups = append(groups, groupObject(hook))
+				placed = true
+				continue
+			}
+			// Claude Code's /hooks can add the owner's hook to the group that holds Agent Hangar's.
 			if len(rest) > 0 {
 				group.Set("hooks", rest)
 				groups = append(groups, group)
@@ -454,9 +495,9 @@ func (s *Settings) RemoveHooks(path string) {
 	})
 }
 
-// RemoveCodexHooks takes Agent Hangar's hooks out of Codex's hooks.json. Codex keys each trust
-// record by the hook's position, so an owner's hook that moves up takes its record along.
-// The records move first: until hooks.json changes, the old ones still match.
+// RemoveCodexHooks takes Agent Hangar's hooks and their trust records out of Codex's files.
+// Codex keys each trust record by the hook's position, so an owner's hook that moves up takes
+// its record along. The records change first: until hooks.json changes, the old ones still match.
 func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 	if !realFile(hooksPath) {
 		return
@@ -467,6 +508,7 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 		return
 	}
 	moved := map[string]string{}
+	var drop [][]string
 	decoded, _ := Decode(data)
 	root, _ := decoded.(*Object)
 	if root != nil {
@@ -488,6 +530,7 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 					for position, handler := range handlers {
 						if isHangarHandler(handler) {
 							ours = true
+							drop = append(drop, []string{"hooks", "state", fmt.Sprintf("%s%d:%d", prefix, index, position)})
 							continue
 						}
 						moved[fmt.Sprintf("%s%d:%d", prefix, index, position)] = fmt.Sprintf("%s%d:%d", prefix, kept, theirs)
@@ -521,7 +564,7 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 				}
 			}
 			before := len(s.Problems)
-			if s.TOML(configPath, carried); len(s.Problems) > before {
+			if s.TOML(configPath, drop, carried); len(s.Problems) > before {
 				return
 			}
 		}
@@ -586,7 +629,7 @@ func (s *Settings) Codex(hooksPath, configPath string, shared []byte, hooks []Ho
 		entries = append(entries, s.codexHooks(hooksPath, hooks)...)
 	}
 	if len(entries) > 0 {
-		s.TOML(configPath, entries)
+		s.TOML(configPath, nil, entries)
 	}
 }
 

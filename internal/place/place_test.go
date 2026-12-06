@@ -296,3 +296,20 @@ func TestRemovingCodexHooksLeavesHooksAloneWhenConfigCantBeRead(t *testing.T) {
 		t.Fatalf("hooks.json should stay as it was until config.toml can be read, got %v", s.Problems)
 	}
 }
+
+func TestOnlyTheCommandsAgentHangarWritesAreItsHooks(t *testing.T) {
+	for command, want := range map[string]bool{
+		`"/opt/hangar" hook guard --tool claude`:                                 true,
+		`"/home/me/bin/hangar-linux-amd64" hook session-start --tool codex`:      true,
+		`& "C:/Users/me/hangar.exe" hook guard --tool codex; exit $LASTEXITCODE`: true,
+		`logger 'hangar hook session-start configured'`:                          false,
+		`"/opt/hangar" hook guard --tool claude && echo mine`:                    false,
+		`"/opt/hangar" hook session-start --tool antigravity || exit 0`:          false,
+	} {
+		handler := NewObject()
+		handler.Set("command", command)
+		if got := isHangarHandler(handler); got != want {
+			t.Errorf("%s: got %v, want %v", command, got, want)
+		}
+	}
+}

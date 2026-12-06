@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/server"
 )
 
 func TestOnlyTheOwnerAllowsANameAndAnyoneCanTakeOneAway(t *testing.T) {
@@ -48,5 +50,18 @@ func TestOnlyTheOwnerAllowsANameAndAnyoneCanTakeOneAway(t *testing.T) {
 	}
 	if err := run([]string{"disallow", "[::1]:4747"}); err == nil || !strings.Contains(err.Error(), "always answers to ::1") {
 		t.Fatalf("taking away a name of this machine should say the dashboard keeps answering to it, got %v", err)
+	}
+
+	// allow saves AllowedName of what the owner typed, so that has to read back as itself.
+	for _, typed := range []string{"https://Box1.ts.net/", "[FD7A:0::1]:4747", "fd7a::1"} {
+		if saved := server.AllowedName(typed); saved == "" || server.AllowedName(saved) != saved {
+			t.Errorf("allow %s would save %q, which reads back as %q", typed, saved, server.AllowedName(saved))
+		}
+	}
+	if err := os.WriteFile(config, []byte(`{"port": 4747, "hosts": ["fd7a::1"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"disallow", "[FD7A::1]:4747"}); err != nil {
+		t.Fatalf("disallow should remove the IPv6 address allow saved: %v", err)
 	}
 }

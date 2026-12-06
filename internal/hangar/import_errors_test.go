@@ -25,7 +25,7 @@ func TestAnImportErrorSaysWhatToDoNext(t *testing.T) {
 	for link, want := range map[string]string{
 		filepath.Join(t.TempDir(), "missing"): "git on this machine can clone it",
 		nested:                                "holds 2 skills: skills/docx, skills/pdf",
-		one:                                   "is in template. Import " + one + "#template instead",
+		one:                                   "is in template. Import " + one + "#template/ instead",
 		empty:                                 "holds no skill. Paste a link to the folder that holds the skill's SKILL.md",
 		spaced:                                `names it "Root Skill". A name starts with an ASCII letter or digit, then may also hold dots, dashes and underscores. In a copy of the repository, put such a name on the name: line of its SKILL.md`,
 		reserved:                              `"aux" is reserved on Windows. Pick another name. In a copy of the repository, put that name on the name: line of its SKILL.md`,
@@ -55,13 +55,17 @@ func TestTheLinkAnImportErrorSuggestsWorks(t *testing.T) {
 	repo := w.sourceRepo(map[string]string{"README.md": "# Notes\n"})
 	run(t, repo, "git", "checkout", "--quiet", "-b", "release/v1")
 	write(t, filepath.Join(repo, "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: Read PDFs.\n---\n")
-	write(t, filepath.Join(repo, "skills", "c#sharp", "SKILL.md"), "---\nname: docx\ndescription: Read C# files.\n---\n")
+	// Windows can't hold a folder whose name ends in a space, so this one goes straight into git.
+	skill := filepath.Join(t.TempDir(), "SKILL.md")
+	write(t, skill, "---\nname: docx\ndescription: Read C# files.\n---\n")
+	blob := strings.TrimSpace(run(t, repo, "git", "hash-object", "-w", "--", skill))
 	run(t, repo, "git", "add", "-A")
+	run(t, repo, "git", "update-index", "--add", "--cacheinfo", "100644,"+blob+",skills/c#sharp /SKILL.md")
 	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Add skills")
 	// A tag named like the branch and the folder, without the skill.
 	run(t, repo, "git", "tag", "release/v1/skills/c#sharp", "main")
 	site := fakeSite(t, repo, "https://github.com/hangar-test/")
-	suggested := regexp.MustCompile(`such as (.+)$`)
+	suggested := regexp.MustCompile(`such as (.+) imports one of them$`)
 
 	for _, link := range []string{repo + "#skills", site + "/tree/release/v1/skills"} {
 		_, err := a.ImportLink(link)

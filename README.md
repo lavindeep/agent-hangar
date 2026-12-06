@@ -69,7 +69,7 @@ Run the install command again. When Agent Hangar runs in the background, it rest
 hangar uninstall
 ```
 
-Each tool keeps a real copy of every file it reads, Agent Hangar's hooks leave each tool, and the other machines stop listing this machine. Then delete the `hangar` binary. Your library repository stays as it is.
+Each tool keeps a real copy of every file it reads, Agent Hangar's hooks leave each tool, and the other machines stop listing this machine. Then delete the `hangar` binary. Your library repository stays as it is. If you already deleted the binary or the repository, follow [these steps](./docs/guide.md#if-the-binary-or-the-repository-is-already-gone).
 
 ## "So what's the catch?"
 

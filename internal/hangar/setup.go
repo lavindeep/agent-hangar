@@ -3,6 +3,7 @@ package hangar
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,12 +19,13 @@ const excludes = ".DS_Store\nThumbs.db\ndesktop.ini\n__pycache__/\nnode_modules/
 // Init sets Agent Hangar up on this machine against a repository. An empty repository becomes a
 // new library. A repository that already is one is joined. Either way the machine's own
 // files are left exactly as they are: they show up as changes for the owner to decide on.
-func Init(env Env, repoURL string) (*Hangar, error) {
+// name is what to call this machine. Empty means the hostname before its first dot.
+func Init(env Env, repoURL, name string) (*Hangar, error) {
 	if err := gitx.CheckVersion(); err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(env.identityPath()); err == nil {
-		return nil, fmt.Errorf("Agent Hangar is already set up on this machine, in %s", env.Dir)
+	if err := CheckInit(env); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(repoURL) == "" {
 		return nil, errors.New("give the address of a private git repository to keep your library in")
@@ -32,12 +34,6 @@ func Init(env Env, repoURL string) (*Hangar, error) {
 		return nil, err
 	}
 	library := env.libraryDir()
-	if _, err := os.Stat(library); err == nil {
-		// A clone left by a run that failed before it finished.
-		if err := os.RemoveAll(library); err != nil {
-			return nil, err
-		}
-	}
 	if _, err := (gitx.Repo{}).Run("clone", "--quiet", "--no-checkout", "--", repoURL, library); err != nil {
 		return nil, fmt.Errorf("couldn't clone %s: %w", repoURL, err)
 	}
@@ -48,15 +44,23 @@ func Init(env Env, repoURL string) (*Hangar, error) {
 	if err := os.WriteFile(filepath.Join(library, ".git", "info", "exclude"), []byte(excludes), 0o644); err != nil {
 		return fail(err)
 	}
-	id := identity{ID: newMachineID(), Name: shortHost(env.Host), Repo: repoURL, CreatedAt: env.Now().UTC()}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = shortHost(env.Host)
+	}
+	id := identity{ID: newMachineID(), Name: name, Repo: repoURL, CreatedAt: env.Now().UTC()}
 	d := newHangar(env, id)
 
 	// The clone may carry branches under other names. Agent Hangar only ever uses main.
 	_ = d.fetch()
 	origin := d.rev(originRef)
 	if origin == "" {
-		if refs, _ := d.repo.Run("ls-remote", "--heads", "origin"); strings.TrimSpace(refs) != "" {
-			return fail(errors.New("that repository has branches but no main branch. Agent Hangar keeps the library on main, and it won't take over a repository it didn't start. Use an empty repository"))
+		refs, err := d.repo.Run("ls-remote", "origin")
+		if err != nil {
+			return fail(fmt.Errorf("couldn't read %s: %w", repoURL, err))
+		}
+		if strings.TrimSpace(refs) != "" {
+			return fail(errors.New("that repository isn't empty, and has no main branch. Agent Hangar keeps the library on main, and it won't take over a repository it didn't start. Use an empty repository"))
 		}
 		first, err := d.firstCommit()
 		if err != nil {
@@ -73,8 +77,12 @@ func Init(env Env, repoURL string) (*Hangar, error) {
 		}
 		origin = d.rev(originRef)
 	}
-	if _, found := d.show(origin, manifest.File); !found {
+	data, found := d.show(origin, manifest.File)
+	if !found {
 		return fail(fmt.Errorf("that repository's main branch has no %s, so it isn't an Agent Hangar library. Agent Hangar won't take over a repository it didn't start. Use an empty repository", manifest.File))
+	}
+	if _, err := manifest.Parse(data); err != nil {
+		return fail(fmt.Errorf("couldn't join that repository: %w", err))
 	}
 	for _, args := range [][]string{
 		{"update-ref", mainRef, origin},
@@ -90,6 +98,26 @@ func Init(env Env, repoURL string) (*Hangar, error) {
 		return fail(err)
 	}
 	return d, nil
+}
+
+// CheckInit returns the error that stops Init before it reaches the repository, so the
+// command line can check before it creates one.
+func CheckInit(env Env) error {
+	if _, err := os.Stat(env.identityPath()); err == nil {
+		return fmt.Errorf("Agent Hangar is already set up on this machine, in %s", env.Dir)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	// A library folder without an identity is left by an earlier setup, and may hold edits
+	// nobody accepted that the tools still read.
+	entries, err := os.ReadDir(env.libraryDir())
+	if len(entries) > 0 {
+		return fmt.Errorf("%s is left from an earlier setup and may hold edits nobody accepted. Move it somewhere else, then run hangar init again", env.libraryDir())
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (d *Hangar) firstCommit() (string, error) {

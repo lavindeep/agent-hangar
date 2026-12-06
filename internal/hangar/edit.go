@@ -199,10 +199,14 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 	}
 	for rel, content := range out {
 		full := d.libraryPath(rel)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return err
+		if err = os.MkdirAll(filepath.Dir(full), 0o755); err == nil {
+			err = createFile(full, content, 0o644)
 		}
-		if err := os.WriteFile(full, content, 0o644); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			err = fmt.Errorf("%s names a file already written from this drop, as names that differ only in letter case do on this computer. Rename one of them and drop it again", path.Base(rel))
+		}
+		if err != nil {
+			os.RemoveAll(d.libraryPath(item))
 			return err
 		}
 	}

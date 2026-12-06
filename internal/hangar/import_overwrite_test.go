@@ -27,10 +27,22 @@ func TestAnImportedFileNeverOpensOneTheImportAlreadyWrote(t *testing.T) {
 	}
 	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Notes")
 
-	if _, err := a.ImportLink(repo + "#skills/pdf"); err == nil {
-		t.Fatal("an import wrote two files to one name")
+	if _, err := a.ImportLink(repo + "#skills/pdf"); err == nil || !strings.Contains(err.Error(), "letter case") {
+		t.Fatalf("an import wrote two files to one name, got %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(a.Folder(), "skills", "pdf")); !os.IsNotExist(err) {
 		t.Fatalf("a refused import left files in the library clone: %v", err)
+	}
+
+	err := a.ImportFiles("skill", "tool", map[string][]byte{
+		"tool/SKILL.md": []byte("---\nname: tool\ndescription: A tool.\n---\n"),
+		"tool/notes.md": []byte("lower\n"),
+		"tool/NOTES.md": []byte("upper\n"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "letter case") {
+		t.Fatalf("a drop wrote two files to one name, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(a.Folder(), "skills", "tool")); !os.IsNotExist(err) {
+		t.Fatalf("a refused drop left files in the library clone: %v", err)
 	}
 }

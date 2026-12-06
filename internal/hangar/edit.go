@@ -281,8 +281,13 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if folder == "" {
+	// A page address names its own folder. What follows # there is a place on the page,
+	// such as #readme.
+	if inTree != "" {
 		folder = inTree
+	}
+	if folder, err = insideRepository(folder); err != nil {
+		return "", err
 	}
 	temp, err := os.MkdirTemp("", "hangar-import-*")
 	if err != nil {
@@ -432,9 +437,10 @@ func within(target, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// parseLink splits a link into a repository address, the "ref/folder" part of a GitHub
-// page address like github.com/owner/repo/tree/main/skills/pdf, and a folder given as
-// "address#folder", which works for any git host.
+// parseLink splits a link into a repository address, the "ref/folder" part of a GitHub or
+// GitLab page address like github.com/owner/repo/tree/main/skills/pdf or
+// gitlab.com/group/repo/-/tree/main/skills/pdf, and a folder given as "address#folder",
+// which works for any git address.
 func parseLink(link string) (repoURL, tree, folder string, err error) {
 	link = strings.TrimSpace(link)
 	if link == "" {
@@ -444,23 +450,45 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 		return "", "", "", fmt.Errorf("%q isn't a repository address", link)
 	}
 	link, folder, _ = strings.Cut(link, "#")
+	repoURL, page := link, ""
 	parsed, parseErr := url.Parse(link)
-	if parseErr == nil && parsed.Host == "github.com" {
-		parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
-		if len(parts) < 2 {
-			return "", "", "", fmt.Errorf("%s doesn't name a repository", link)
-		}
-		repoURL = "https://github.com/" + parts[0] + "/" + strings.TrimSuffix(parts[1], ".git")
-		if len(parts) >= 4 && (parts[2] == "tree" || parts[2] == "blob") {
-			rest := parts[3:]
-			if parts[2] == "blob" && len(rest) > 1 {
-				rest = rest[:len(rest)-1] // a link to SKILL.md itself
+	if parseErr == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") {
+		host := strings.TrimPrefix(strings.ToLower(parsed.Host), "www.")
+		repo, rest, gitlab := strings.Cut(strings.Trim(parsed.Path, "/"), "/-/")
+		switch {
+		case host == "github.com":
+			parts := strings.SplitN(repo, "/", 3)
+			if len(parts) < 2 {
+				return "", "", "", fmt.Errorf("%s doesn't name a repository", link)
 			}
-			tree = strings.Join(rest, "/")
+			repoURL = "https://github.com/" + parts[0] + "/" + strings.TrimSuffix(parts[1], ".git")
+			if len(parts) == 3 {
+				page = parts[2]
+			}
+		case gitlab:
+			repoURL, page = parsed.Scheme+"://"+parsed.Host+"/"+repo, rest
 		}
-		return repoURL, tree, strings.Trim(folder, "/"), nil
 	}
-	return link, "", strings.Trim(folder, "/"), nil
+	if kind, rest, found := strings.Cut(page, "/"); found && (kind == "tree" || kind == "blob") {
+		parts := strings.Split(rest, "/")
+		if kind == "blob" && len(parts) > 1 {
+			parts = parts[:len(parts)-1] // a link to SKILL.md itself
+		}
+		tree = strings.Join(parts, "/")
+	}
+	return repoURL, tree, folder, nil
+}
+
+// insideRepository cleans a folder named in a link. "." and "" both mean the top.
+func insideRepository(folder string) (string, error) {
+	folder = path.Clean("./" + strings.Trim(folder, "/"))
+	switch {
+	case folder == ".":
+		return "", nil
+	case folder == ".." || strings.HasPrefix(folder, "../"):
+		return "", fmt.Errorf("%s is outside the repository. Name a folder inside it, like #skills/pdf", folder)
+	}
+	return folder, nil
 }
 
 // findRef splits "ref/folder" from a GitHub page address into a ref to fetch and a folder.

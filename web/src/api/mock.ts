@@ -1012,7 +1012,10 @@ export function createMockApi({ down = false } = {}): Api {
 
     importLink: (url) =>
       respond(() => {
-        const match = /^https?:\/\/([^/]+\/[^/]+\/[^/]+)(?:\/(?:tree|blob)\/[^/]+\/(.+))?/.exec(url);
+        // A page address, or any git address with the skill's folder after #.
+        const match =
+          /^https?:\/\/(?:www\.)?([^/]+\/[^/#]+\/[^/#]+?)(?:\/-)?(?:\/(?:tree|blob)\/[^/]+\/([^#]+))?(?:#.*)?$/.exec(url) ??
+          /^(?:[a-z]+:\/\/|[^@\s]+@)?([^#\s]+)#(.+)$/.exec(url);
         if (!match) throw new Error("That is not a link to a git repository. Paste the address of a skill's folder, like https://github.com/owner/repo/tree/main/skills/name.");
         const [, repo = "", path = ""] = match;
         const name = path.split("/").filter(Boolean).at(-1) ?? repo.split("/").at(-1) ?? "skill";

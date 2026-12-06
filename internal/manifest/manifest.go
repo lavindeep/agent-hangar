@@ -52,8 +52,12 @@ func New() Manifest {
 
 func Parse(data []byte) (Manifest, error) {
 	m := New()
+	m.Version = 0
 	if err := toml.Unmarshal(data, &m); err != nil {
 		return Manifest{}, fmt.Errorf("%s isn't valid: %w", File, err)
+	}
+	if m.Version == 0 {
+		return Manifest{}, fmt.Errorf("%s has no version, so Agent Hangar didn't write it", File)
 	}
 	if m.Version != 1 {
 		return Manifest{}, fmt.Errorf("%s has version %d, and this Agent Hangar reads version 1. Update Agent Hangar on this machine", File, m.Version)

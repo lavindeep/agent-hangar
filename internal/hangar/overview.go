@@ -292,11 +292,16 @@ func (d *Hangar) ChangeDiff(id string) (api.Diff, error) {
 	if err != nil {
 		return api.Diff{}, err
 	}
-	// A read changes nothing, so this machine's diff comes from its last sync, as the list of
-	// changes does.
-	source := d.loadLocal().Snapshot
-	if machine != d.id.ID {
-		source = d.rev(pendingRef(machine))
+	source := d.rev(pendingRef(machine))
+	if machine == d.id.ID {
+		// A read changes nothing, so this machine's diff comes from its last finished sync,
+		// as the list of changes does. The lock waits out a sync in another process.
+		release, err := d.lock()
+		if err != nil {
+			return api.Diff{}, err
+		}
+		source = d.loadLocal().Snapshot
+		release()
 	}
 	if source == "" {
 		return api.Diff{Files: []api.DiffFile{}}, nil

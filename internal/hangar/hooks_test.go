@@ -20,7 +20,7 @@ func TestUninstallRemovesHooksAndTrustOfAReleaseNamedBinary(t *testing.T) {
 	if !strings.Contains(b.read(".codex/config.toml"), "trusted_hash") {
 		t.Fatal("beta should trust Agent Hangar's Codex hooks before it leaves")
 	}
-	problems, err := b.Uninstall()
+	problems, err := b.Uninstall(false)
 	if err != nil || len(problems) != 0 {
 		t.Fatalf("uninstall: %v %v", err, problems)
 	}

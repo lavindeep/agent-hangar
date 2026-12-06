@@ -123,39 +123,37 @@ func run(args []string) error {
 	case "status":
 		return status(d)
 	case "changes":
-		return changes(d)
+		return changes(env, d)
 	case "diff":
 		if len(rest) != 1 {
 			return errors.New("give one change. Run hangar changes to list them")
 		}
-		id, err := resolve(d, rest[0])
+		ids, _, err := resolveAll(env, d, rest)
 		if err != nil {
 			return err
 		}
-		diff, err := d.ChangeDiff(id)
+		diff, err := d.ChangeDiff(ids[0])
 		if err != nil {
 			return err
 		}
 		printDiff(diff)
 		return nil
 	case "accept":
-		ids, err := resolveAll(d, rest)
+		ids, _, err := resolveAll(env, d, rest)
 		if err != nil {
 			return err
 		}
 		if err := ownerOnly("accept"); err != nil {
 			return err
 		}
-		overview := d.Overview()
+		// The accept lands on what these diffs show, or is refused.
 		versions := map[string]string{}
-		for _, change := range overview.Changes {
-			versions[change.ID] = change.Version
-		}
 		for _, id := range ids {
-			diff, err := d.ChangeDiff(id)
+			diff, version, err := d.Offered(id)
 			if err != nil {
 				return err
 			}
+			versions[id] = version
 			fmt.Printf("\n%s\n", id)
 			printDiff(diff)
 		}
@@ -165,25 +163,28 @@ func run(args []string) error {
 		if err := d.Accept(ids, versions); err != nil {
 			return err
 		}
-		fmt.Println("Accepted.")
+		printDecided(d, ids, "Accepted %s from %s.")
 		return nil
 	case "discard", "keep":
-		ids, err := resolveAll(d, rest)
+		ids, versions, err := resolveAll(env, d, rest)
 		if err != nil {
 			return err
 		}
 		if command == "discard" {
-			err = d.Discard(ids, nil)
+			err = d.Discard(ids, versions)
 		} else {
-			err = d.KeepLocal(ids, nil)
+			err = d.KeepLocal(ids, versions)
 		}
 		if err != nil {
 			return err
 		}
-		fmt.Println(map[string]string{
-			"discard": "Discarded. A change on another machine is undone at that machine's next sync.",
-			"keep":    "Kept on that machine only. To offer it again, use the Machines page of the dashboard.",
-		}[command])
+		if command == "discard" {
+			printDecided(d, ids, "Discarded %s on %s.")
+			fmt.Println("A change on another machine is undone at that machine's next sync.")
+		} else {
+			printDecided(d, ids, "Kept %s on %s only.")
+			fmt.Println("To offer it again, use the Machines page of the dashboard.")
+		}
 		return nil
 	case "history":
 		overview := d.Overview()
@@ -470,16 +471,46 @@ func status(d *hangar.Hangar) error {
 	return nil
 }
 
-func changes(d *hangar.Hangar) error {
-	overview := d.Overview()
-	if len(overview.Changes) == 0 {
-		fmt.Println("Nothing waits. Every machine that has reported matches the library.")
-		return nil
-	}
+// listed is a row that hangar changes printed. A number the owner types names that row.
+type listed struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+}
+
+func listedPath(env hangar.Env) string { return filepath.Join(env.Dir, "listed.json") }
+
+func machineNames(overview api.Overview) map[string]string {
 	names := map[string]string{}
 	for _, machine := range overview.Machines {
 		names[machine.ID] = machine.Name
 	}
+	return names
+}
+
+// printDecided names the machine and item of each decision, so a wrong one is noticed.
+func printDecided(d *hangar.Hangar, ids []string, format string) {
+	names := machineNames(d.Overview())
+	for _, id := range ids {
+		machine, item, _ := strings.Cut(id, ":")
+		fmt.Printf(format+"\n", item, names[machine])
+	}
+}
+
+func changes(env hangar.Env, d *hangar.Hangar) error {
+	overview := d.Overview()
+	rows := make([]listed, 0, len(overview.Changes))
+	for _, change := range overview.Changes {
+		rows = append(rows, listed{ID: change.ID, Version: change.Version})
+	}
+	data, _ := json.Marshal(rows)
+	if err := os.WriteFile(listedPath(env), data, 0o600); err != nil {
+		return err
+	}
+	if len(overview.Changes) == 0 {
+		fmt.Println("Nothing waits. Every machine that has reported matches the library.")
+		return nil
+	}
+	names := machineNames(overview)
 	for index, change := range overview.Changes {
 		what := "edited on " + names[change.Machine]
 		if change.Origin == "found" {
@@ -502,21 +533,31 @@ func changes(d *hangar.Hangar) error {
 	return nil
 }
 
-// resolve turns what the owner typed into a change id: a number from `hangar changes`, a
-// full id, or an item path when only one machine has a change to it.
-func resolve(d *hangar.Hangar, given string) (string, error) {
-	overview := d.Overview()
+// resolve turns what the owner typed into a change id: a number from the last list hangar
+// changes printed, a full id, or an item path when only one machine has a change to it. A
+// number also gives the version that list showed.
+func resolve(env hangar.Env, overview api.Overview, given string) (id, version string, err error) {
 	var number int
 	if _, err := fmt.Sscanf(given, "%d", &number); err == nil && fmt.Sprint(number) == given {
-		if number < 1 || number > len(overview.Changes) {
-			return "", fmt.Errorf("there is no change %d. Run hangar changes", number)
+		var rows []listed
+		if data, err := os.ReadFile(listedPath(env)); err == nil {
+			_ = json.Unmarshal(data, &rows)
 		}
-		return overview.Changes[number-1].ID, nil
+		if number < 1 || number > len(rows) {
+			return "", "", fmt.Errorf("there is no change %d in the last list. Run hangar changes", number)
+		}
+		row := rows[number-1]
+		for _, change := range overview.Changes {
+			if change.ID == row.ID && change.Version == row.Version {
+				return row.ID, row.Version, nil
+			}
+		}
+		return "", "", fmt.Errorf("change %d changed or stopped waiting after hangar changes listed it. Run hangar changes again", number)
 	}
 	var matches []api.Change
 	for _, change := range overview.Changes {
 		if change.ID == given {
-			return change.ID, nil
+			return change.ID, "", nil
 		}
 		if change.Item == given {
 			matches = append(matches, change)
@@ -524,26 +565,32 @@ func resolve(d *hangar.Hangar, given string) (string, error) {
 	}
 	switch len(matches) {
 	case 1:
-		return matches[0].ID, nil
+		return matches[0].ID, "", nil
 	case 0:
-		return "", fmt.Errorf("no change matches %q. Run hangar changes", given)
+		return "", "", fmt.Errorf("no change matches %q. Run hangar changes", given)
 	}
-	return "", fmt.Errorf("more than one machine has a change to %s. Use its number from hangar changes", given)
+	return "", "", fmt.Errorf("more than one machine has a change to %s. Use its number from hangar changes", given)
 }
 
-func resolveAll(d *hangar.Hangar, given []string) ([]string, error) {
+// resolveAll resolves each change the owner typed, and the versions the numbers name.
+func resolveAll(env hangar.Env, d *hangar.Hangar, given []string) ([]string, map[string]string, error) {
 	if len(given) == 0 {
-		return nil, errors.New("give at least one change. Run hangar changes to list them")
+		return nil, nil, errors.New("give at least one change. Run hangar changes to list them")
 	}
+	overview := d.Overview()
 	ids := make([]string, 0, len(given))
+	versions := map[string]string{}
 	for _, one := range given {
-		id, err := resolve(d, one)
+		id, version, err := resolve(env, overview, one)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		ids = append(ids, id)
+		if version != "" {
+			versions[id] = version
+		}
 	}
-	return ids, nil
+	return ids, versions, nil
 }
 
 func printDiff(diff api.Diff) {

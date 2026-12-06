@@ -461,8 +461,9 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 		return "", err
 	}
 	defer ix.close()
-	for _, p := range pending {
+	for index, p := range pending {
 		if p.Held {
+			pending[index].Version = d.heldVersion(p)
 			continue
 		}
 		if p.Origin == "found" {
@@ -519,6 +520,33 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 		}
 	}
 	return commit, nil
+}
+
+// heldVersion stands in for the version of a held change, whose content never reaches the
+// repository. It comes from each file's name, size and modification time, so it moves when
+// the content does and says nothing about the content.
+func (d *Hangar) heldVersion(p pendingItem) string {
+	root := p.source
+	if p.Origin != "found" {
+		root = d.libraryPath(p.Item)
+	}
+	hash := sha256.New()
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if place.Ignored(entry.Name()) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info, err := entry.Info(); err == nil && entry.Type().IsRegular() {
+			fmt.Fprintf(hash, "%s %d %d\n", path, info.Size(), info.ModTime().UnixNano())
+		}
+		return nil
+	})
+	return "held-" + hex.EncodeToString(hash.Sum(nil)[:8])
 }
 
 // scanLimit is the largest file Agent Hangar reads to look for secrets. A larger one is held.

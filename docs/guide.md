@@ -55,7 +55,9 @@ An edit to a linked file is live at once on the machine where it was made, in ev
 | Keep a machine's own file on that machine only | **Keep on** *machine* **only** | `hangar keep 1` |
 | Undo an accepted change everywhere | **History**, then **Roll back** | `hangar history`, then `hangar rollback <commit>` |
 
-The number is the change's place in the `hangar changes` list. You can give the path that `hangar changes` prints instead, such as `skills/review`, when that path appears only once in the list.
+The number is the change's place in the last list that `hangar changes` printed. If that change was edited or stopped waiting since then, the command changes nothing and asks you to list the changes again. You can give the path that `hangar changes` prints instead, such as `skills/review`, when that path appears only once in the list.
+
+An accept applies only to the diff you read. If the change or the library's copy of the same file changes before you confirm, nothing is accepted, and you look at the new diff first.
 
 A change marked **Newer version in library** was made to an older version of the file. Accepting it replaces the newer version, so read the diff first.
 

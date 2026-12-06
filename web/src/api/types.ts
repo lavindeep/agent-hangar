@@ -92,8 +92,9 @@ export interface Change {
   /** A decision already sent to the machine that it has not carried out yet. */
   request: "discard" | "keep-local" | null;
   /**
-   * Identifies the content this change holds right now. Send it back with a decision, as
-   * `versions: {[id]: version}`, so the decision lands on what the owner looked at.
+   * Identifies the content this change holds right now and the library's copy it is compared
+   * with. Send it back with a decision, as `versions: {[id]: version}`, so the decision lands
+   * on what the owner looked at.
    */
   version: string;
 }

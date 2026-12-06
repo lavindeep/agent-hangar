@@ -89,7 +89,7 @@ func (d *Hangar) Overview() api.Overview {
 			change := api.Change{
 				ID: ChangeID(state.ID, p.Item), Machine: state.ID, Item: p.Item, Kind: kind, Name: name,
 				Origin: p.Origin, InLibrary: p.InLibrary, Files: p.Files, Since: p.Since, Held: p.Held,
-				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Version: p.Version,
+				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Version: offerVersion(p.Version, current),
 			}
 			if change.Files == nil {
 				change.Files = []api.FileChange{}
@@ -286,37 +286,53 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 	return entries
 }
 
+// offerVersion is what a decision is made on: the content a change offers, and the
+// library's content of the same item that the diff compared it with. Accepting refuses
+// when either one moved on, because the diff the owner read no longer says what happens.
+func offerVersion(offered, library string) string { return offered + ":" + library }
+
 // ChangeDiff shows what accepting a change would do to the library.
 func (d *Hangar) ChangeDiff(id string) (api.Diff, error) {
+	diff, _, err := d.Offered(id)
+	return diff, err
+}
+
+// Offered is ChangeDiff with the version of what it shows, to pass back with a decision.
+func (d *Hangar) Offered(id string) (api.Diff, string, error) {
 	machine, item, err := splitChangeID(id)
 	if err != nil {
-		return api.Diff{}, err
+		return api.Diff{}, "", err
 	}
 	var source string
 	if machine == d.id.ID {
 		// This machine's own snapshot is rebuilt at every sync, and the ref holds the last one pushed.
 		release, err := d.lock()
 		if err != nil {
-			return api.Diff{}, err
+			return api.Diff{}, "", err
 		}
 		l := d.loadLocal()
 		s, err := d.survey(&l)
 		release()
 		if err != nil {
-			return api.Diff{}, err
+			return api.Diff{}, "", err
 		}
 		source = s.Snapshot
 	} else {
 		source = d.rev(pendingRef(machine))
 	}
 	if source == "" {
-		return api.Diff{Files: []api.DiffFile{}}, nil
+		return api.Diff{Files: []api.DiffFile{}}, "", nil
 	}
 	base := d.rev(originRef)
 	if base == "" {
 		base = d.head()
 	}
-	return d.diff(base, source, item)
+	offered := d.rev(source + ":" + item)
+	if offered == "" {
+		offered = "deleted"
+	}
+	diff, err := d.diff(base, source, item)
+	return diff, offerVersion(offered, d.rev(base+":"+item)), err
 }
 
 // HistoryDiff shows what one accepted commit changed.

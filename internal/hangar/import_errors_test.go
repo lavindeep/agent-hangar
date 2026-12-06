@@ -55,12 +55,8 @@ func TestTheLinkAnImportErrorSuggestsWorks(t *testing.T) {
 	repo := w.sourceRepo(map[string]string{"README.md": "# Notes\n"})
 	run(t, repo, "git", "checkout", "--quiet", "-b", "release/v1")
 	write(t, filepath.Join(repo, "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: Read PDFs.\n---\n")
-	// Windows can't hold a folder whose name ends in a space, so this one goes straight into git.
-	skill := filepath.Join(t.TempDir(), "SKILL.md")
-	write(t, skill, "---\nname: docx\ndescription: Read C# files.\n---\n")
-	blob := strings.TrimSpace(run(t, repo, "git", "hash-object", "-w", "--", skill))
+	write(t, filepath.Join(repo, "skills", "c#sharp", "SKILL.md"), "---\nname: docx\ndescription: Read C# files.\n---\n")
 	run(t, repo, "git", "add", "-A")
-	run(t, repo, "git", "update-index", "--add", "--cacheinfo", "100644,"+blob+",skills/c#sharp /SKILL.md")
 	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Add skills")
 	// A tag named like the branch and the folder, without the skill.
 	run(t, repo, "git", "tag", "release/v1/skills/c#sharp", "main")
@@ -80,5 +76,11 @@ func TestTheLinkAnImportErrorSuggestsWorks(t *testing.T) {
 			t.Errorf("the suggested %s imported %q, %v, want docx", next[1], name, err)
 		}
 		a.must(a.Discard([]string{ChangeID(a.MachineID(), "skills/docx")}, nil))
+	}
+}
+
+func TestASuggestedLinkKeepsASpaceAtTheEndOfAFolder(t *testing.T) {
+	if _, _, folder, err := parseLink(linkTo("/tmp/source", false, "", "skills/pdf ")); err != nil || folder != "skills/pdf " {
+		t.Errorf("the suggested link read back as folder %q, %v, want %q", folder, err, "skills/pdf ")
 	}
 }

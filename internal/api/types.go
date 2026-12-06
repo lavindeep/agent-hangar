@@ -128,7 +128,7 @@ type HistoryEntry struct {
 	Commit     string    `json:"commit"`
 	Subject    string    `json:"subject"`
 	At         time.Time `json:"at"`
-	By         string    `json:"by"`
+	By         string    `json:"by"` // "you", or "auto mode" for an edit auto mode accepted
 	Machine    *string   `json:"machine"`
 	Items      []string  `json:"items"`
 	Kind       string    `json:"kind"`

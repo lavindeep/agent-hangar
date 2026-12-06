@@ -2,25 +2,9 @@ package hangar
 
 import (
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
-
-// siteLock keeps parallel tests from writing the test home's git config at once.
-var siteLock sync.Mutex
-
-// fakeSite makes git read a made-up address under base as the local repository repo.
-func fakeSite(t *testing.T, repo, base string) string {
-	t.Helper()
-	siteLock.Lock()
-	defer siteLock.Unlock()
-	site := base + strconv.FormatInt(time.Now().UnixNano(), 36)
-	run(t, repo, "git", "config", "--global", "--add", "url."+repo+".insteadOf", site)
-	return site
-}
 
 func TestALinkCanBeAnyPageAddressPeopleCopy(t *testing.T) {
 	for link, want := range map[string][2]string{

@@ -296,8 +296,8 @@ func (d *Hangar) taken(machine, from, to string) (commits []string, offers map[s
 	return commits, offers
 }
 
-// superseded lists the edited paths whose content the library accepted from this machine
-// at some commit after from. The library has since moved on from that edit, by a rollback
+// superseded lists the edited paths whose content the library accepted from this machine,
+// in a commit after from that changed the path. The library has since moved on from that edit, by a rollback
 // or a newer change. The machine that made it follows the library like the rest, or the
 // rolled back edit would stay live there and wait for acceptance again.
 func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
@@ -305,23 +305,53 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
 		return nil
 	}
 	commits, _ := d.taken(d.id.ID, from, to)
+	// Git ignores the execute bit on Windows, and where the file system doesn't keep it
+	// and git set core.fileMode to false. There only the content counts.
+	fileMode, _ := d.repo.Run("config", "--type=bool", "core.fileMode")
+	modes := d.env.OS != "windows" && fileMode != "false"
 	var out []string
 	for _, entry := range edits {
 		local := ""
 		if entry.Status != "deleted" {
-			var err error
-			if local, err = d.repo.Run("hash-object", "--", entry.Path); err != nil {
+			oid, err := d.repo.Run("hash-object", "--", entry.Path)
+			info, statErr := os.Lstat(filepath.Join(d.repo.Dir, filepath.FromSlash(entry.Path)))
+			// hash-object reads through a link, so a link never counts as the library's file.
+			if err != nil || statErr != nil || info.Mode()&os.ModeSymlink != 0 {
 				continue
+			}
+			local = oid
+			if modes {
+				// Git takes the mode from the owner's execute bit alone.
+				mode := "100644"
+				if info.Mode()&0o100 != 0 {
+					mode = "100755"
+				}
+				local = mode + " " + oid
 			}
 		}
 		for _, commit := range commits {
-			if d.rev(commit+":"+entry.Path) == local {
+			// The commit must have changed the path, or the content came from somewhere else.
+			if d.entryAt(commit, entry.Path, modes) == local && d.entryAt(commit+"^", entry.Path, modes) != local {
 				out = append(out, entry.Path)
 				break
 			}
 		}
 	}
 	return out
+}
+
+// entryAt is a path's entry in a commit, its mode only when modes is set, or "" when the
+// commit has no file there.
+func (d *Hangar) entryAt(commit, path string, modes bool) string {
+	out, err := d.repo.Run("ls-tree", commit, "--", path)
+	fields := strings.Fields(out)
+	if err != nil || len(fields) < 3 || fields[1] != "blob" {
+		return ""
+	}
+	if !modes {
+		return fields[2]
+	}
+	return fields[0] + " " + fields[2]
 }
 
 // index is a temporary git index for building one commit.

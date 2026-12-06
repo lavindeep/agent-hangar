@@ -1,5 +1,5 @@
 import { FileText, Plus, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { tools, type InstructionsRule } from "../../api/client";
 import { Button, Chip, IconButton, fieldLook } from "../../components/ui";
 import { href, useHangar } from "../../lib/hangar";
@@ -147,8 +147,8 @@ function Rules({ files }: { files: string[] }) {
 }
 
 /**
- * A file choice that waits for Save, since Chrome and Edge pick on a bare arrow key. A pick made
- * before the value changed elsewhere is dropped.
+ * A file choice that waits for Save, since Chrome and Edge pick on a bare arrow key. A pick is
+ * dropped when the assignment changes or its file leaves the library, and holds still while it saves.
  */
 function Picker({
   label,
@@ -162,10 +162,31 @@ function Picker({
   onSave: (file: string) => Promise<boolean>;
 }) {
   const { busy } = useHangar();
-  const [draft, setDraft] = useState<{ from: string; file: string } | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [assigned, setAssigned] = useState(value);
+  if (assigned !== value) {
+    setAssigned(value);
+    setDraft(null);
+  }
+  if (draft !== null && !files.includes(draft)) setDraft(null);
   const select = useRef<HTMLSelectElement>(null);
-  const shown = draft?.from === value ? draft.file : value;
-  const close = () => {
+  const refocus = useRef(false);
+  // The select is disabled while saving, so it takes focus back once it is enabled again.
+  useEffect(() => {
+    if (saving || !refocus.current) return;
+    refocus.current = false;
+    select.current?.focus();
+  }, [saving]);
+  const shown = draft ?? value;
+
+  const save = async (file: string) => {
+    setSaving(true);
+    refocus.current = true;
+    await onSave(file);
+    setSaving(false);
+  };
+  const cancel = () => {
     setDraft(null);
     select.current?.focus();
   };
@@ -176,7 +197,8 @@ function Picker({
         ref={select}
         aria-label={label}
         value={shown}
-        onChange={(event) => setDraft({ from: value, file: event.target.value })}
+        disabled={saving}
+        onChange={(event) => setDraft(event.target.value)}
         className={fieldLook}
       >
         {files.map((file) => (
@@ -185,10 +207,10 @@ function Picker({
       </select>
       {shown !== value && (
         <>
-          <Button look="primary" size="sm" disabled={busy} onClick={() => void onSave(shown).then((saved) => saved && close())}>
+          <Button look="primary" size="sm" disabled={busy || saving} onClick={() => void save(shown)}>
             Save
           </Button>
-          <Button look="ghost" size="sm" onClick={close}>
+          <Button look="ghost" size="sm" disabled={saving} onClick={cancel}>
             Cancel
           </Button>
         </>

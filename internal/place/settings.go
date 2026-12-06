@@ -245,12 +245,19 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// dropTOML removes [table] and its keys.
+// dropTOML removes [table] and its keys. Comments after its last key stay, because they
+// usually belong to the table below.
 func dropTOML(text string, table []string) string {
 	lines := tomlLines(text)
 	start, end := tomlTable(lines, table)
 	if start == -1 {
 		return text
+	}
+	for end > start+1 {
+		if line := strings.TrimSpace(lines[end-1]); line != "" && !strings.HasPrefix(line, "#") {
+			break
+		}
+		end--
 	}
 	return strings.TrimRight(strings.Join(append(lines[:start], lines[end:]...), "\n"), "\n") + "\n"
 }
@@ -353,7 +360,7 @@ type Hook struct {
 
 // hangarHook matches the whole command Agent Hangar writes: the quoted binary, the hook and
 // the tool, and on Windows the wrapper Codex needs. The binary can have any name.
-var hangarHook = regexp.MustCompile(`^(?:& )?"[^"]+" hook (?:session-start|guard) --tool (?:claude|codex)(?:; exit \$LASTEXITCODE)?$`)
+var hangarHook = regexp.MustCompile(`^(?:"[^"]+" hook (?:session-start|guard) --tool (?:claude|codex)|& "[^"]+" hook (?:session-start|guard) --tool codex; exit \$LASTEXITCODE)$`)
 
 func isHangarHandler(handler any) bool {
 	object, isObject := handler.(*Object)
@@ -549,24 +556,26 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 		if !ok {
 			return
 		}
-		if toml.Unmarshal(original, &config) == nil {
-			records, _ := tomlLookup(config, TOMLEntry{Table: []string{"hooks"}, Key: "state"})
-			state, _ := records.(map[string]any)
-			var carried []TOMLEntry
-			for _, from := range sortedKeys(moved) {
-				record, found := state[from].(map[string]any)
-				if to := moved[from]; found && to != from {
-					for _, key := range []string{"trusted_hash", "enabled"} {
-						if value, set := record[key]; set {
-							carried = append(carried, TOMLEntry{Table: []string{"hooks", "state", to}, Key: key, Value: value})
-						}
+		if err := toml.Unmarshal(original, &config); err != nil {
+			s.problem("%s isn't valid TOML, so Agent Hangar left it and %s alone. Fix it by hand, then run hangar uninstall again.", s.Placer.Show(configPath), s.Placer.Show(hooksPath))
+			return
+		}
+		records, _ := tomlLookup(config, TOMLEntry{Table: []string{"hooks"}, Key: "state"})
+		state, _ := records.(map[string]any)
+		var carried []TOMLEntry
+		for _, from := range sortedKeys(moved) {
+			record, found := state[from].(map[string]any)
+			if to := moved[from]; found && to != from {
+				for _, key := range []string{"trusted_hash", "enabled"} {
+					if value, set := record[key]; set {
+						carried = append(carried, TOMLEntry{Table: []string{"hooks", "state", to}, Key: key, Value: value})
 					}
 				}
 			}
-			before := len(s.Problems)
-			if s.TOML(configPath, drop, carried); len(s.Problems) > before {
-				return
-			}
+		}
+		before := len(s.Problems)
+		if s.TOML(configPath, drop, carried); len(s.Problems) > before {
+			return
 		}
 	}
 	s.JSON(hooksPath, func(root *Object) {

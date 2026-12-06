@@ -150,10 +150,12 @@ func tomlPart(part string) string {
 	return string(quoted)
 }
 
+// tomlValue writes a value as it goes after `key = ` on one line. A list that holds tables
+// can't be written that way.
 func tomlValue(value any) (string, bool) {
 	switch typed := value.(type) {
-	case bool, int64, float64, string:
-		out, _ := marshal(typed)
+	case string:
+		out, _ := marshal(typed) // a JSON string is a TOML basic string
 		return string(out), true
 	case []any:
 		parts := make([]string, 0, len(typed))
@@ -165,8 +167,27 @@ func tomlValue(value any) (string, bool) {
 			parts = append(parts, part)
 		}
 		return "[" + strings.Join(parts, ", ") + "]", true
+	case map[string]any:
+		return "", false
 	}
-	return "", false
+	// Numbers, booleans, dates and times, written so 1.0 stays a float.
+	out, err := toml.Marshal(map[string]any{"v": value})
+	line, found := strings.CutPrefix(strings.TrimSuffix(string(out), "\n"), "v = ")
+	if err != nil || !found || strings.Contains(line, "\n") {
+		return "", false
+	}
+	return line, true
+}
+
+// sameTOML compares two parsed values as TOML writes them, so 1 and 1.0 differ and nan
+// equals nan.
+func sameTOML(a, b any) bool {
+	textA, plainA := tomlValue(a)
+	textB, plainB := tomlValue(b)
+	if plainA && plainB {
+		return textA == textB
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 func isTOMLHeader(line string) bool { return strings.HasPrefix(strings.TrimLeft(line, " \t"), "[") }
@@ -318,7 +339,12 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 	text := string(original)
 	var done []TOMLEntry
 	for _, edit := range edits {
-		next, after, held, failed := editTOML(text, current, done, edit)
+		next, after, held, unwritable, failed := editTOML(text, current, done, edit)
+		if len(unwritable) > 0 {
+			s.problem("Agent Hangar can't write %s in %s, because it holds tables inside a list, so it applied none of %s to %s.",
+				strings.Join(unwritable, ", "), edit.Name, edit.Name, s.Placer.Show(path))
+			continue
+		}
 		if len(failed) > 0 {
 			s.problem("couldn't change %s in %s without breaking it, so Agent Hangar applied none of %s. Check how those keys are written there, then try again.",
 				strings.Join(failed, ", "), s.Placer.Show(path), edit.Name)
@@ -333,12 +359,12 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 
 // editTOML makes one edit to text, whose parsed form is current. Every step is checked by
 // parsing the result, and the entries in done, set by earlier edits, must keep their values.
-// It returns the keys it couldn't change.
-func editTOML(text string, current map[string]any, done []TOMLEntry, edit TOMLEdit) (string, map[string]any, []TOMLEntry, []string) {
-	var failed []string
+// It returns the keys whose values it can't write and the keys it couldn't change.
+func editTOML(text string, current map[string]any, done []TOMLEntry, edit TOMLEdit) (string, map[string]any, []TOMLEntry, []string, []string) {
+	var unwritable, failed []string
 	holds := func(data map[string]any, entries []TOMLEntry) bool {
 		for _, entry := range entries {
-			if value, found := tomlLookup(data, entry); !found || !reflect.DeepEqual(value, entry.Value) {
+			if value, found := tomlLookup(data, entry); !found || !sameTOML(value, entry.Value) {
 				return false
 			}
 		}
@@ -370,7 +396,7 @@ func editTOML(text string, current map[string]any, done []TOMLEntry, edit TOMLEd
 		}
 		value, plain := tomlValue(entry.Value)
 		if !plain {
-			failed = append(failed, entry.name())
+			unwritable = append(unwritable, entry.name())
 			continue
 		}
 		attempt := setTOML(text, entry, value)
@@ -381,7 +407,7 @@ func editTOML(text string, current map[string]any, done []TOMLEntry, edit TOMLEd
 			failed = append(failed, entry.name())
 		}
 	}
-	return text, current, done, failed
+	return text, current, done, unwritable, failed
 }
 
 // ---------------------------------------------------------------- Agent Hangar's own hooks

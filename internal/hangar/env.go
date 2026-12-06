@@ -80,6 +80,10 @@ type extraTarget struct {
 type noticed struct {
 	At   time.Time `json:"at"`
 	Base string    `json:"base"`
+	// Version is the change's content when this machine last saw it change, at VersionAt.
+	// Auto mode's quiet period runs from then.
+	Version   string    `json:"version,omitempty"`
+	VersionAt time.Time `json:"versionAt"`
 }
 
 // local is local.json: what this machine remembers between runs. None of it is shared.

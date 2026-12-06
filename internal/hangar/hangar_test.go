@@ -502,17 +502,17 @@ func TestAutoModeAcceptsEditsButNotFilesAMachineHadOfItsOwn(t *testing.T) {
 		".claude/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: Deploy.\n---\n",
 	})
 
-	// All three kinds of change are old enough to pass the quiet period.
+	// Each change waits out the quiet period from the sync that first saw it.
 	a.env.Quiet, b.env.Quiet = time.Minute, time.Minute
-	modified := a.env.Now().Add(-time.Hour)
-	writeEdit := func(path, content string) {
+	settle := func() {
 		t.Helper()
-		write(t, path, content)
-		a.must(os.Chtimes(path, modified, modified))
+		a.sync()
+		later := a.env.Now().Add(time.Hour)
+		a.env.Now = func() time.Time { return later }
+		a.sync()
 	}
-	b.must(os.Chtimes(b.path(".claude/skills/deploy/SKILL.md"), modified, modified))
-	writeEdit(a.path(".claude/skills/review/SKILL.md"), skill+"Then run the tests.\n")
-	a.sync()
+	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Then run the tests.\n")
+	settle()
 	b.sync()
 	if got := b.read(".claude/skills/review/SKILL.md"); !strings.Contains(got, "Then run the tests.") {
 		t.Fatal("auto mode should have accepted the edit and sent it to beta")
@@ -522,9 +522,9 @@ func TestAutoModeAcceptsEditsButNotFilesAMachineHadOfItsOwn(t *testing.T) {
 	}
 
 	// So does a skill imported from someone else's repository.
-	writeEdit(filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: Read PDFs.\n---\n")
-	writeEdit(filepath.Join(a.Folder(), "skills", "pdf", ".hangar-source.json"), `{"url": "https://example.com/skills.git", "commit": "abc1234"}`)
-	a.sync()
+	write(t, filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: Read PDFs.\n---\n")
+	write(t, filepath.Join(a.Folder(), "skills", "pdf", ".hangar-source.json"), `{"url": "https://example.com/skills.git", "commit": "abc1234"}`)
+	settle()
 	if _, waiting := a.changes()[ChangeID(a.MachineID(), "skills/pdf")]; !waiting {
 		t.Fatal("an imported skill should wait for a person in auto mode")
 	}

@@ -16,7 +16,7 @@ func TestTheNameTheRefusalSuggestsIsTheNameThatWorks(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w.Body.String()
 	}
-	for host, want := range map[string]string{"Box1.tailnet.ts.net:4832": "box1.tailnet.ts.net", "[FD7A:0::1]:4747": "fd7a::1"} {
+	for host, want := range map[string]string{"Box1.tailnet.ts.net:4832": "box1.tailnet.ts.net", "[FD7A:0::1]:4747": "fd7a::1", "build_box.home:4747": "build_box.home"} {
 		allowed = nil
 		refusal := get(host)
 		_, suggested, found := strings.Cut(refusal, "hangar allow ")
@@ -30,6 +30,10 @@ func TestTheNameTheRefusalSuggestsIsTheNameThatWorks(t *testing.T) {
 		if got := get(host); strings.Contains(got, "doesn't answer") {
 			t.Fatalf("allowing %q didn't let %s in: %s", allowed[0], host, got)
 		}
+	}
+	allowed = nil
+	if refusal := get("box!1.home"); strings.Contains(refusal, "hangar allow") {
+		t.Errorf("the refusal should suggest hangar allow only for a name it can save: %s", refusal)
 	}
 	for _, saved := range []string{"box1.tailnet.ts.net:4832", "https://box1.tailnet.ts.net/"} {
 		allowed = []string{saved}

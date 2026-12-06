@@ -305,7 +305,12 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		} else if d.placer.Owns(dest) {
 			os.Remove(dest)
 		} else if ownFile(dest, dest) && !blank(dest) && err == nil {
-			addFound(d.proposeInstructions(lib, t, dest, result.Found), dest, false, t)
+			// A link is named by the file it points at, so a kept file moved behind one keeps its name.
+			named := dest
+			if resolved, err := filepath.EvalSymlinks(dest); err == nil {
+				named = resolved
+			}
+			addFound(d.proposeInstructions(lib, t, named, result.Found), dest, false, t)
 		}
 
 		// Skills and subagents.

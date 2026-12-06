@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lavindeep/agent-hangar/internal/place"
@@ -108,5 +109,18 @@ func TestLinksToWhatAgentHangarSkipsAsAFileAreNotListed(t *testing.T) {
 	}
 	if report := w.machine("beta", nil).sync(); len(report.LeftAlone) != 0 {
 		t.Errorf("Agent Hangar skips blank instructions and a folder named like a subagent as real files too, so their links shouldn't be listed: %q", report.LeftAlone)
+	}
+}
+
+func TestKeptInstructionsBehindALinkKeepTheirNameBesideAnotherToolsCopy(t *testing.T) {
+	w := newWorld(t)
+	b := w.machine("beta", map[string]string{".codex/AGENTS.md": "Mine.\n", ".claude/x": ""})
+	b.must(b.KeepLocal([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil))
+	relink(t, b, filepath.Join(w.root, "beta", "dotfiles"), ".codex/AGENTS.md")
+	write(t, b.path(".claude/CLAUDE.md"), "Mine.\n")
+	for _, link := range b.sync().LeftAlone {
+		if strings.HasPrefix(link, "~/.codex/AGENTS.md ") {
+			t.Errorf("Codex's kept instructions are listed as left alone: %q", link)
+		}
 	}
 }

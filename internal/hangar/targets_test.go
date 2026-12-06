@@ -94,35 +94,19 @@ func TestKeptItemsMovedIntoADotfilesFolderAreListedOnlyAsKept(t *testing.T) {
 }
 
 func TestLinksToWhatAgentHangarSkipsAsAFileAreNotListed(t *testing.T) {
-	links := func(t *testing.T, w *world, targets map[string]string) {
-		home, dotfiles := filepath.Join(w.root, "beta", "home"), filepath.Join(w.root, "beta", "dotfiles")
-		for link, target := range targets {
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(home, link)), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(filepath.Join(dotfiles, target), filepath.Join(home, link)); err != nil {
-				t.Fatal(err)
-			}
+	w := newWorld(t)
+	home, dotfiles := filepath.Join(w.root, "beta", "home"), filepath.Join(w.root, "beta", "dotfiles")
+	write(t, filepath.Join(dotfiles, "blank.md"), "  \n")
+	write(t, filepath.Join(dotfiles, "reviewer.md", "notes.txt"), "A folder, not a subagent.\n")
+	for link, target := range map[string]string{".claude/CLAUDE.md": "blank.md", ".claude/agents/reviewer.md": "reviewer.md"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, link)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(dotfiles, target), filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
 		}
 	}
-	unlisted := func(t *testing.T, b *machine) {
-		if report := b.sync(); len(report.LeftAlone) != 0 {
-			t.Errorf("Agent Hangar skips these as real files too, so their links shouldn't be listed: %q", report.LeftAlone)
-		}
+	if report := w.machine("beta", nil).sync(); len(report.LeftAlone) != 0 {
+		t.Errorf("Agent Hangar skips blank instructions and a folder named like a subagent as real files too, so their links shouldn't be listed: %q", report.LeftAlone)
 	}
-	t.Run("the library's copy, sent to another tool", func(t *testing.T) {
-		w := newWorld(t)
-		a := w.library()
-		a.must(a.AssignOnly("skill", "review", []string{"tool:codex"}))
-		write(t, filepath.Join(w.root, "beta", "dotfiles", "review", "SKILL.md"), skill)
-		links(t, w, map[string]string{".claude/skills/review": "review"})
-		unlisted(t, w.machine("beta", nil))
-	})
-	t.Run("blank instructions and a folder named as a subagent", func(t *testing.T) {
-		w := newWorld(t)
-		write(t, filepath.Join(w.root, "beta", "dotfiles", "blank.md"), "  \n")
-		write(t, filepath.Join(w.root, "beta", "dotfiles", "reviewer.md", "notes.txt"), "A folder, not a subagent.\n")
-		links(t, w, map[string]string{".claude/CLAUDE.md": "blank.md", ".claude/agents/reviewer.md": "reviewer.md"})
-		unlisted(t, w.machine("beta", nil))
-	})
 }

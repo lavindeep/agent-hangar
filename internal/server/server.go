@@ -119,13 +119,17 @@ func (s *Server) allowedHost(host string) bool {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	// allows lists each route's method, so a request with another method gets 405.
+	allows := map[string]string{}
 	get := func(pattern string, handle func(r *http.Request) (any, error)) {
+		allows[pattern] = "GET, HEAD"
 		mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
 			respond(w, handle, r)
 		})
 	}
 	// A post changes something, then answers with the dashboard's new state.
 	post := func(pattern string, handle func(r *http.Request) error) {
+		allows[pattern] = "POST"
 		mux.HandleFunc("POST "+pattern, func(w http.ResponseWriter, r *http.Request) {
 			// The token is in the page this server sent. A page from any other site can't
 			// read it, and can't send the header without a preflight this server refuses.
@@ -267,7 +271,12 @@ func (s *Server) Handler() http.Handler {
 		}
 		return err
 	})
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		if method := allows[r.URL.Path]; method != "" {
+			w.Header().Set("Allow", method)
+			writeJSON(w, http.StatusMethodNotAllowed, api.Error{Error: "This address takes only " + method + " requests."})
+			return
+		}
 		writeJSON(w, http.StatusNotFound, api.Error{Error: "There is nothing at this address."})
 	})
 	mux.HandleFunc("/", s.page)
@@ -293,8 +302,17 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		name = "index.html"
 	}
 	if name != "index.html" {
-		if _, err := fs.Stat(s.assets, name); err == nil {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		info, err := fs.Stat(s.assets, name)
+		if err == nil && info.IsDir() {
+			// The page loads its files by relative paths, so it only works at the root.
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
+		if err == nil {
+			// The build puts a content hash in each name under assets/, so those never change.
+			if strings.HasPrefix(name, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			http.ServeFileFS(w, r, s.assets, name)
 			return
 		}

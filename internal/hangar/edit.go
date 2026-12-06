@@ -1,6 +1,7 @@
 package hangar
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/lavindeep/agent-hangar/internal/checks"
@@ -258,31 +260,73 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(temp)
-	args := []string{"clone", "--quiet", "--depth", "1"}
+	args := []string{"clone", "--quiet", "--depth", "1", "--no-checkout"}
 	if ref != "" {
 		args = append(args, "--branch", ref)
 	}
 	if _, err := (gitx.Repo{}).Run(append(args, "--", repoURL, temp)...); err != nil {
 		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
 	}
-	commit, _ := gitx.Repo{Dir: temp}.Run("rev-parse", "HEAD")
-	source := filepath.Join(temp, filepath.FromSlash(folder))
-	if !within(source, temp) {
-		return "", fmt.Errorf("%q points outside the repository", folder)
+	// The skill is read from git's own records, not from checked out files. A link in the
+	// repository then can't lead the copy elsewhere on this machine, and sizes are known
+	// before anything is read.
+	src := gitx.Repo{Dir: temp}
+	commit, _ := src.Run("rev-parse", "HEAD")
+	list := []string{"--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "HEAD"}
+	if folder != "" {
+		list = append(list, "--", folder)
 	}
-	skillFile, err := os.ReadFile(filepath.Join(source, "SKILL.md"))
+	listing, err := src.Raw(gitx.Cmd{}, list...)
 	if err != nil {
-		var inside []string
-		matches, _ := filepath.Glob(filepath.Join(source, "*", "SKILL.md"))
-		for _, match := range matches {
-			inside = append(inside, filepath.Base(filepath.Dir(match)))
+		return "", fmt.Errorf("couldn't read %s: %w", repoURL, err)
+	}
+	prefix := ""
+	if folder != "" {
+		prefix = folder + "/"
+	}
+	type blob struct {
+		local, oid string
+		executable bool
+	}
+	var files []blob
+	var inside []string
+	skillBlob, total := "", 0
+	for _, record := range bytes.Split(listing, []byte{0}) {
+		meta, file, found := strings.Cut(string(record), "\t")
+		fields := strings.Fields(meta)
+		rel, under := strings.CutPrefix(file, prefix)
+		// Only plain files are copied. A link could point anywhere on this machine.
+		if !found || !under || len(fields) != 4 || (fields[0] != "100644" && fields[0] != "100755") {
+			continue
 		}
+		if dir, base, nested := strings.Cut(rel, "/"); nested && base == "SKILL.md" {
+			inside = append(inside, dir)
+		}
+		local, copied := importPath(rel)
+		if !copied {
+			continue
+		}
+		size, _ := strconv.Atoi(fields[3])
+		total += size
+		files = append(files, blob{local: local, oid: fields[2], executable: fields[0] == "100755"})
+		if rel == "SKILL.md" {
+			skillBlob = fields[2]
+		}
+	}
+	if skillBlob == "" {
 		if len(inside) > 0 {
 			return "", fmt.Errorf("that folder holds %d skills: %s. Paste a link to one of them", len(inside), strings.Join(inside, ", "))
 		}
 		return "", errors.New("there is no SKILL.md at that link, so it isn't a skill")
 	}
-	name := filepath.Base(source)
+	if total > scanLimit {
+		return "", fmt.Errorf("that skill holds more than %d MiB of files, the most Agent Hangar copies", scanLimit>>20)
+	}
+	skillFile, err := src.Raw(gitx.Cmd{}, "cat-file", "blob", skillBlob)
+	if err != nil {
+		return "", fmt.Errorf("couldn't read %s: %w", repoURL, err)
+	}
+	name := path.Base(folder)
 	if folder == "" || !safeName.MatchString(name) {
 		name = checks.Frontmatter(skillFile)["name"]
 	}
@@ -304,48 +348,46 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if err = os.MkdirAll(dest, 0o755); err == nil {
 		err = os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644)
 	}
-	if err != nil {
-		os.RemoveAll(dest)
-		return "", err
-	}
-	err = filepath.WalkDir(source, func(file string, entry os.DirEntry, err error) error {
+	for _, file := range files {
 		if err != nil {
-			return err
+			break
 		}
-		if place.Ignored(entry.Name()) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
+		var content []byte
+		if content, err = src.Raw(gitx.Cmd{}, "cat-file", "blob", file.oid); err != nil {
+			break
 		}
-		rel, _ := filepath.Rel(source, file)
-		// The skill's ignore rules would hide files, the source record among them, from review.
-		if strings.EqualFold(rel, sourceFile) || strings.EqualFold(entry.Name(), ".gitignore") {
-			return nil
-		}
-		if entry.IsDir() {
-			return os.MkdirAll(filepath.Join(dest, rel), 0o755)
-		}
-		if !entry.Type().IsRegular() {
-			return nil // a link could point anywhere on this machine
-		}
-		content, err := os.ReadFile(file)
-		if err != nil {
-			return err
-		}
-		info, _ := entry.Info()
 		mode := os.FileMode(0o644)
-		if info != nil && info.Mode()&0o111 != 0 {
+		if file.executable {
 			mode = 0o755
 		}
-		return os.WriteFile(filepath.Join(dest, rel), content, mode)
-	})
+		target := filepath.Join(dest, file.local)
+		if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
+			err = os.WriteFile(target, content, mode)
+		}
+	}
 	if err != nil {
 		os.RemoveAll(dest)
 		return "", err
 	}
 	_, err = d.sync()
 	return name, err
+}
+
+// importPath turns a path inside an imported skill into one to write, or reports false for
+// a file that is left out. The skill's ignore rules would hide files, the source record
+// among them, from review. Windows drops a trailing dot or space, so such a name could
+// stand for one of these.
+func importPath(rel string) (string, bool) {
+	local, err := filepath.Localize(rel)
+	if err != nil || strings.EqualFold(rel, sourceFile) {
+		return "", false
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if strings.TrimRight(part, ". ") != part || place.Ignored(part) || strings.EqualFold(part, ".git") || strings.EqualFold(part, ".gitignore") {
+			return "", false
+		}
+	}
+	return local, true
 }
 
 func within(target, root string) bool {

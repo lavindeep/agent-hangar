@@ -23,7 +23,8 @@ const toolTargets: Record<Tool, { name: string; dir: string }> = {
 // Reads a link as the engine does: a GitHub or GitLab page address names its own folder,
 // and any other address takes the folder after #. The ref is left out.
 function readLink(url: string) {
-  const [address = "", fragment = ""] = url.trim().split("#");
+  // Only the first # counts, so a folder can hold one.
+  const [address = "", fragment = ""] = url.trim().split(/#(.*)/s);
   if (!address || /\s/.test(address) || !/[:/@]/.test(address)) return null;
   const page =
     /^https?:\/\/(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+(?:\/(.*))?)?\/?$/.exec(address) ??

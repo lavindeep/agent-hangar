@@ -564,7 +564,7 @@ func fetchFailed(repoURL string, err error) error {
 
 // gitlabPage finds the first "/-/tree/" or "/-/blob/", which GitLab puts between the
 // repository and the page, as in group/repo/-/tree/main/skills/pdf.
-var gitlabPage = regexp.MustCompile(`^(.+?)/-/((?:tree|blob)/.+)$`)
+var gitlabPage = regexp.MustCompile(`(?s)^(.+?)/-/((?:tree|blob)/.+)$`)
 
 // parseLink splits a link into a repository address, the "ref/folder" part of a GitHub or
 // GitLab page address like github.com/owner/repo/tree/main/skills/pdf or
@@ -595,7 +595,8 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 			}
 		}
 		if match := gitlabPage.FindStringSubmatch(urlPath); match != nil && host != "github.com" {
-			repoURL, page = parsed.Scheme+"://"+parsed.Host+"/"+match[1], match[2]
+			repoURL = (&url.URL{Scheme: parsed.Scheme, User: parsed.User, Host: parsed.Host, Path: "/" + match[1]}).String()
+			page = match[2]
 		}
 	}
 	if kind, rest, found := strings.Cut(page, "/"); found && (kind == "tree" || kind == "blob") {

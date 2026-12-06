@@ -305,7 +305,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			entries, _ := os.ReadDir(group.dir)
 			for _, entry := range entries {
 				name, path := entry.Name(), filepath.Join(group.dir, entry.Name())
-				if wanted[name] || place.Ignored(name) || place.IsLink(path) {
+				if wanted[name] || place.Ignored(name) || place.IsLink(path) || sameAsWanted(group.dir, name, wanted) {
 					continue
 				}
 				if group.isFolder {
@@ -362,4 +362,20 @@ func (d *Hangar) proposeInstructions(lib accepted, t target, source string, alre
 		name = slug(d.id.Name) + "-" + slug(t.Name)
 	}
 	return "instructions/" + name + ".md"
+}
+
+// sameAsWanted reports whether name is a wanted name in another case on a disk that
+// ignores case. Then it is the same folder, already linked or offered under the library's name.
+func sameAsWanted(dir, name string, wanted map[string]bool) bool {
+	for other := range wanted {
+		if other == name || !strings.EqualFold(other, name) {
+			continue
+		}
+		a, errA := os.Stat(filepath.Join(dir, name))
+		b, errB := os.Stat(filepath.Join(dir, other))
+		if errA == nil && errB == nil && os.SameFile(a, b) {
+			return true
+		}
+	}
+	return false
 }

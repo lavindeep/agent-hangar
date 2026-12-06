@@ -97,9 +97,6 @@ type local struct {
 	// identifies what that state said.
 	ReportedAt   time.Time `json:"reportedAt,omitempty"`
 	ReportDigest string    `json:"reportDigest,omitempty"`
-	// Snapshot is the commit of this machine's waiting changes from the last sync, kept here
-	// even when the sync couldn't push it, so a diff can be read without a new survey.
-	Snapshot string `json:"snapshot,omitempty"`
 }
 
 type Hangar struct {

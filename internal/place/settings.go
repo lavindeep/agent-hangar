@@ -502,7 +502,11 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 	}
 	config := map[string]any{}
 	if realFile(configPath) {
-		if original, err := os.ReadFile(configPath); err == nil && toml.Unmarshal(original, &config) == nil {
+		original, _, ok := s.read(configPath)
+		if !ok {
+			return
+		}
+		if toml.Unmarshal(original, &config) == nil {
 			records, _ := tomlLookup(config, TOMLEntry{Table: []string{"hooks"}, Key: "state"})
 			state, _ := records.(map[string]any)
 			var carried []TOMLEntry

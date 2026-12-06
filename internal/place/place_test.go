@@ -276,3 +276,23 @@ func TestRemovingCodexHooksCarriesTheOwnersTrustToItsNewPosition(t *testing.T) {
 		t.Fatalf("the owner's hook moved to position 0 and should keep its trust there, got %q", got)
 	}
 }
+
+func TestRemovingCodexHooksLeavesHooksAloneWhenConfigCantBeRead(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs a file this user can't read")
+	}
+	p := placer(t)
+	original := `{"hooks": {"SessionStart": [
+		{"hooks": [{"type": "command", "command": "\"/bin/hangar\" hook session-start --tool codex", "timeout": 15}]},
+		{"hooks": [{"type": "command", "command": "echo mine"}]}]}}`
+	hooksPath := write(t, filepath.Join(p.Home, ".codex", "hooks.json"), original)
+	configPath := write(t, filepath.Join(p.Home, ".codex", "config.toml"), "")
+	if err := os.Chmod(configPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	s := Settings{Placer: p}
+	s.RemoveCodexHooks(hooksPath, configPath)
+	if len(s.Problems) != 1 || read(t, hooksPath) != original {
+		t.Fatalf("hooks.json should stay as it was until config.toml can be read, got %v", s.Problems)
+	}
+}

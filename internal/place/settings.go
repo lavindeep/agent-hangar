@@ -292,23 +292,27 @@ func scanTOML(lines []string) []tomlStatement {
 }
 
 // tomlLines splits text at each \n. A line of a file that uses \r\n keeps its \r, so the
-// endings inside multi-line strings survive.
-func tomlLines(text string) []string {
+// endings inside multi-line strings survive. eol is "\r" when the first line ends in \r\n,
+// and the last line gets it too, because the file will end with a newline.
+func tomlLines(text string) (lines []string, eol string) {
 	if strings.TrimSpace(text) == "" {
-		return nil
+		return nil, ""
 	}
-	return strings.Split(strings.TrimRight(text, "\n"), "\n")
+	lines = strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) > 1 && strings.HasSuffix(lines[0], "\r") {
+		eol = "\r"
+		if last := len(lines) - 1; !strings.HasSuffix(lines[last], "\r") {
+			lines[last] += eol
+		}
+	}
+	return lines, eol
 }
 
 // setTOML sets `key = value` under [table], adding the table or key when missing. It edits
 // text so the owner's comments and layout survive. A key can be found under its [table]
 // header or as a dotted key, and its value can run over several lines.
 func setTOML(text string, entry TOMLEntry, value string) string {
-	lines := tomlLines(text)
-	eol := "" // added lines end like the file's first line
-	if len(lines) > 0 && strings.HasSuffix(lines[0], "\r") {
-		eol = "\r"
-	}
+	lines, eol := tomlLines(text)
 	want := append(slices.Clone(entry.Table), entry.Key)
 	var table []string
 	opaque := false // inside [[table]], or below a header this can't read
@@ -395,7 +399,7 @@ func tomlComment(statement []string) string {
 // dropTOML removes [table] and its keys. Comments after its last key stay, because they
 // usually belong to the table below.
 func dropTOML(text string, table []string) string {
-	lines := tomlLines(text)
+	lines, _ := tomlLines(text)
 	statements := scanTOML(lines)
 	for at, statement := range statements {
 		if !statement.header || statement.table == nil || !slices.Equal(statement.table, table) {

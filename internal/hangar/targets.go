@@ -368,11 +368,11 @@ func (d *Hangar) proposeInstructions(lib accepted, t target, source string, alre
 // ignores case. Then it is the same folder, already linked or offered under the library's name.
 func sameAsWanted(dir, name string, wanted map[string]bool) bool {
 	for other := range wanted {
-		if other == name || !strings.EqualFold(other, name) {
+		if !strings.EqualFold(other, name) {
 			continue
 		}
-		a, errA := os.Stat(filepath.Join(dir, name))
-		b, errB := os.Stat(filepath.Join(dir, other))
+		a, errA := os.Lstat(filepath.Join(dir, name))
+		b, errB := os.Lstat(filepath.Join(dir, other))
 		if errA == nil && errB == nil && os.SameFile(a, b) {
 			return true
 		}

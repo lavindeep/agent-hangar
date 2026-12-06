@@ -22,7 +22,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { createPortal } from "react-dom";
-import { createContext, type CSSProperties, Fragment, type MouseEvent, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, type CSSProperties, Fragment, type MouseEvent, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type Api, unreachable } from "./api/client";
 import type { Change, Machine, Mode, Overview } from "./api/types";
 import { copyKey, isSidebarKey, sidebarKey, sidebarShortcut } from "./components/icons";
@@ -38,6 +38,7 @@ import {
   tookMoveOn,
   transition,
   useHangar,
+  useMedia,
   useNow,
   useOverview,
   useRoute,
@@ -135,12 +136,13 @@ export function App({ api }: { api: Api }) {
   }, []);
 
   // A done notice is about what was just decided, so it goes when another item opens. It stays
-  // when the decision itself moved the page on.
+  // when the page itself moved the address on.
   const shownItem = useRef(route.item);
   useEffect(() => {
+    const movedOn = tookMoveOn();
     if (shownItem.current === route.item) return;
     shownItem.current = route.item;
-    if (tookMoveOn()) return;
+    if (movedOn) return;
     setNotice((current) => (current?.tone === "done" && !current.findings ? null : current));
   }, [route.item]);
 
@@ -424,18 +426,6 @@ export function App({ api }: { api: Api }) {
         </CheckProvider>
       </HangarContext>
     </>
-  );
-}
-
-/** Whether a media query matches, kept up to date. */
-function useMedia(query: string) {
-  return useSyncExternalStore(
-    (changed) => {
-      const list = window.matchMedia(query);
-      list.addEventListener("change", changed);
-      return () => list.removeEventListener("change", changed);
-    },
-    () => window.matchMedia(query).matches,
   );
 }
 

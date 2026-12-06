@@ -14,7 +14,7 @@ import {
   Undo2,
   type LucideIcon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Api } from "../api/client";
 import type { Change, Overview } from "../api/types";
 import { DiffView } from "../components/DiffView";
@@ -22,18 +22,22 @@ import { isMainKey, kindIcons, mainKey } from "../components/icons";
 import { Tag } from "../components/Tag";
 import { PaneHeader, PaneRow, TwoPane } from "../components/TwoPane";
 import { Ago, Button, Callout, Chip, Confirm, Direction } from "../components/ui";
-import { href, moveOn, useFocusWhenLost, useHangar, useLoaded } from "../lib/hangar";
+import { currentRoute, href, moveOn, useFocusWhenLost, useHangar, useLoaded, useMedia } from "../lib/hangar";
 import { ago, isAway, kindNames, machineName, plural, whereSentence, type Index } from "../lib/words";
+
+const wideQuery = "(width >= 64rem)";
 
 /**
  * After a decision here takes the open change out of the list, the address moves on: to the next
- * change on a wide screen, or to the list where only one pane fits.
+ * change on a wide screen, or to the list where only one pane fits. It moves only while it still
+ * names a decided change, so an owner who opened another one meanwhile stays there.
  */
-function moveOnFrom(id: string, next: Overview) {
-  if (next.changes.some((change) => change.id === id)) return;
+function moveOnFrom(decided: Change[], next: Overview) {
+  const { tab, item } = currentRoute();
+  if (tab !== "changes" || !decided.some((change) => change.id === item)) return;
+  if (next.changes.some((change) => change.id === item)) return;
   const first = next.changes[0];
-  const wide = window.matchMedia("(width >= 64rem)").matches;
-  moveOn(first && wide ? href("changes", first.id) : href("changes"));
+  moveOn(first && window.matchMedia(wideQuery).matches ? href("changes", first.id) : href("changes"));
 }
 
 export function Changes({ selected }: { selected: string | null }) {
@@ -41,17 +45,32 @@ export function Changes({ selected }: { selected: string | null }) {
   const { changes, mode } = hangar.overview;
   const waiting = changes.filter((change) => !change.request).length;
   const picked = changes.find((change) => change.id === selected);
+  // The last copy of the named change seen here, to tell a request its machine carried out.
+  const lastSeen = useRef<Change>(undefined);
+  useEffect(() => {
+    if (picked) lastSeen.current = picked;
+  });
   // Decisions made here move the address on, so a change it still names that left the list was
-  // decided elsewhere. It leaves no buttons behind, so nothing is decided under them unseen.
+  // decided elsewhere, or carried out by its machine. It leaves no buttons behind, so nothing is
+  // decided under them unseen.
   const gone = selected !== null && !picked ? goneTitle(selected, hangar) : null;
+  const sent = gone && lastSeen.current?.id === selected && lastSeen.current.request ? lastSeen.current : null;
+  const reason = sent ? carriedOut(sent, hangar) : decidedElsewhere;
   const shown = picked ?? (gone ? undefined : changes[0]);
+  // The address names the change on screen, so the page moves on from it and tells when it goes.
+  const wide = useMedia(wideQuery);
+  useEffect(() => {
+    if (!wide || !shown || picked) return;
+    const now = currentRoute();
+    if (now.tab === "changes" && now.item === null) moveOn(href("changes", shown.id));
+  }, [wide, shown, picked]);
 
   if (changes.length === 0) {
     return (
       <Direction icon={PartyPopper} title="Every machine matches the library">
         {gone && (
           <p className="text-fg">
-            {gone}. {goneReason}
+            {gone}. {reason}
           </p>
         )}
         <p>
@@ -84,12 +103,12 @@ export function Changes({ selected }: { selected: string | null }) {
             <div className="border-b border-line px-4 py-3 lg:hidden">
               <Callout icon={CircleCheck}>
                 <p>
-                  <strong className="font-medium">{gone}.</strong> {goneReason}
+                  <strong className="font-medium">{gone}.</strong> {reason}
                 </p>
               </Callout>
             </div>
           )}
-          <AddAll selected={selected} />
+          <AddAll />
           <ul className="py-1.5">
             {changes.map((change) => (
               <ChangeRow key={change.id} change={change} current={change === shown} />
@@ -103,7 +122,7 @@ export function Changes({ selected }: { selected: string | null }) {
         ) : (
           gone && (
             <Direction icon={CircleCheck} title={gone}>
-              <p>{goneReason} Pick another change from the list.</p>
+              <p>{reason} Pick another change from the list.</p>
             </Direction>
           )
         )
@@ -119,13 +138,20 @@ const goneTitle = (id: string, index: Index) => {
   return `${name} from ${machineName(machine, index)} no longer waits`;
 };
 
-const goneReason = "It was decided somewhere else, such as another dashboard, a terminal or auto mode.";
+const decidedElsewhere = "It was decided somewhere else, such as another dashboard, a terminal or auto mode.";
+
+const carriedOut = (change: Change, index: Index) => {
+  const origin = machineName(change.machine, index);
+  return change.request === "discard"
+    ? `${origin} carried out the discard sent to it, and is back on the library's version.`
+    : `${origin} carried out the request sent to it, and keeps this to itself.`;
+};
 
 const isNewFile = (change: Change) =>
   change.origin === "found" && !change.inLibrary && !change.held && !change.request;
 
 /** A machine that just joined brings many files of its own. This adds them in one decision. */
-function AddAll({ selected }: { selected: string | null }) {
+function AddAll() {
   const { overview, machines, act, busy } = useHangar();
   const [asking, setAsking] = useState<string | null>(null);
   const groups = [...Map.groupBy(overview.changes.filter(isNewFile), (change) => change.machine)].filter(
@@ -151,7 +177,7 @@ function AddAll({ selected }: { selected: string | null }) {
             void act(
               (api) => api.accept(asked[1]),
               (next) => {
-                if (selected && asked[1].some((change) => change.id === selected)) moveOnFrom(selected, next);
+                moveOnFrom(asked[1], next);
                 return `Added. ${plural(asked[1].length, "file")} from ${machines.get(asked[0])?.name ?? asked[0]} are in the library.`;
               },
             ).then(() => setAsking(null))
@@ -350,7 +376,7 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   const actions = actionsFor(change, origin);
   const run = (action: Action) =>
     act(action.run, (next) => {
-      if (picked) moveOnFrom(change.id, next);
+      moveOnFrom([change], next);
       return action.done(next);
     }).then(() => setAsking(null));
   // On a wide screen the next change opens under the same buttons, so a double tap would decide it unseen.

@@ -264,7 +264,8 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
 		if entry.Status != "deleted" {
 			oid, err := d.repo.Run("hash-object", "--", entry.Path)
 			info, statErr := os.Lstat(filepath.Join(d.repo.Dir, filepath.FromSlash(entry.Path)))
-			if err != nil || statErr != nil {
+			// hash-object reads through a link, so a link never counts as the library's file.
+			if err != nil || statErr != nil || info.Mode()&os.ModeSymlink != 0 {
 				continue
 			}
 			local = oid

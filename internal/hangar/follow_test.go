@@ -93,3 +93,30 @@ func TestARolledBackEditFollowsTheLibraryWhereGitIgnoresTheExecuteBit(t *testing
 		t.Fatalf("beta kept the rolled back edit: %q, waiting %+v", got, b.changes())
 	}
 }
+
+func TestALinkWithTheRolledBackContentIsKept(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need Developer Mode on Windows")
+	}
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	run(t, b.Folder(), "git", "config", "core.fileMode", "false")
+	script := filepath.Join(b.Folder(), "skills", "review", "SKILL.md")
+	write(t, script, skill+"From beta.\n")
+	b.sync()
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+
+	// Offline, beta swaps the file for a link to the same text.
+	elsewhere := filepath.Join(t.TempDir(), "SKILL.md")
+	write(t, elsewhere, skill+"From beta.\n")
+	b.must(os.Remove(script))
+	b.must(os.Symlink(elsewhere, script))
+	a.must(a.Rollback(a.Overview().History[0].Commit))
+
+	b.sync()
+	if target, err := os.Readlink(script); err != nil || target != elsewhere {
+		t.Fatalf("beta's link was replaced: %q, %v", target, err)
+	}
+}

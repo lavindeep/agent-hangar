@@ -433,7 +433,8 @@ func groupObject(hook Hook) *Object {
 // withHooks returns the hooks object with Agent Hangar's groups in it and the position of each.
 // Agent Hangar's group is set where it already is, so the trust keys Codex derives from
 // positions don't move. A new one goes last. Entries that aren't lists of groups stay as they
-// are. It reports false when current isn't an object, or an event it needs isn't a list.
+// are. It reports false when current is set to something other than an object or null, or an
+// event it needs isn't a list.
 func withHooks(current any, hooks []Hook) (*Object, map[string]int, bool) {
 	out, isObject := current.(*Object)
 	if current == nil {

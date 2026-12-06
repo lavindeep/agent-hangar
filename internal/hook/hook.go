@@ -207,6 +207,7 @@ func commands(line string, quote rune) [][]string {
 		outer     []frame
 		delimiter []heredoc // here-documents whose bodies start at the next line
 		target    bool      // the next word is a redirection's file
+		literal   = true    // the word has only plain characters, so digits in it can name a descriptor
 	)
 	endWord := func() {
 		if in && !target {
@@ -214,7 +215,7 @@ func commands(line string, quote rune) [][]string {
 		}
 		target = target && !in
 		word.Reset()
-		in = false
+		in, literal = false, true
 	}
 	endCommand := func() {
 		endWord()
@@ -242,7 +243,7 @@ func commands(line string, quote rune) [][]string {
 			}
 		case c == '\\' && strings.ContainsRune(`"'\$`+"` ", next) && (quote == 0 || next != '\'' && next != ' '):
 			word.WriteRune(next)
-			in = true
+			in, literal = true, false
 			i++
 		case c == '$' && next == '(' || c == '`' && (len(outer) == 0 || outer[len(outer)-1].close != '`' || quote != 0):
 			close := ')'
@@ -252,13 +253,13 @@ func commands(line string, quote rune) [][]string {
 				i++
 			}
 			outer = append(outer, frame{quote, close, words, word.String(), target})
-			words, quote, in, target = nil, 0, false, false
+			words, quote, in, target, literal = nil, 0, false, false, true
 			word.Reset()
 		case quote == 0 && len(outer) > 0 && c == outer[len(outer)-1].close:
 			endCommand()
 			f := outer[len(outer)-1]
 			outer = outer[:len(outer)-1]
-			quote, words, in, target = f.quote, f.words, true, f.target
+			quote, words, in, target, literal = f.quote, f.words, true, f.target, false
 			word.WriteString(f.word)
 		case quote == '"' || quote == hereBody:
 			if c == quote {
@@ -268,7 +269,7 @@ func commands(line string, quote rune) [][]string {
 			}
 		case c == '\'' || c == '"':
 			quote = c
-			in = true
+			in, literal = true, false
 		case c == '<' && next == '<' && at(i+2) == '<':
 			endWord()
 			i += 2
@@ -296,13 +297,13 @@ func commands(line string, quote rune) [][]string {
 			doc.name = name.String()
 			delimiter = append(delimiter, doc)
 			i--
-		case c == '<' || c == '>':
-			if strings.Trim(word.String(), "0123456789") == "" {
+		case c == '<' || c == '>' || c == '&' && next == '>':
+			if literal && word.Len() > 0 && strings.Trim(word.String(), "0123456789") == "" {
 				word.Reset()
 				in = false
 			}
 			endWord()
-			for strings.ContainsRune("<>&", at(i+1)) {
+			for strings.ContainsRune("<>&|", at(i+1)) {
 				i++
 			}
 			target = true

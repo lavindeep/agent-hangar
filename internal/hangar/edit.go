@@ -251,28 +251,34 @@ func commonFolder(files map[string][]byte) string {
 // clone, records the commit it was copied at, and leaves it waiting for review. link is a
 // repository address, optionally a GitHub page address that points at a folder in it.
 func (d *Hangar) ImportLink(link string) (string, error) {
-	repoURL, ref, folder, err := parseLink(link)
+	repoURL, tree, folder, err := parseLink(link)
 	if err != nil {
 		return "", err
+	}
+	ref, inTree, err := findRef(repoURL, tree)
+	if err != nil {
+		return "", err
+	}
+	if folder == "" {
+		folder = inTree
 	}
 	temp, err := os.MkdirTemp("", "hangar-import-*")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(temp)
-	args := []string{"clone", "--quiet", "--depth", "1", "--no-checkout"}
-	if ref != "" {
-		args = append(args, "--branch", ref)
-	}
-	if _, err := (gitx.Repo{}).Run(append(args, "--", repoURL, temp)...); err != nil {
-		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
-	}
 	// The skill is read from git's own records, not from checked out files. A link in the
 	// repository then can't lead the copy elsewhere on this machine, and sizes are known
 	// before anything is read.
 	src := gitx.Repo{Dir: temp}
-	commit, _ := src.Run("rev-parse", "HEAD")
-	list := []string{"--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "HEAD"}
+	if _, err := src.Run("init", "--quiet"); err != nil {
+		return "", err
+	}
+	if _, err := src.Run("fetch", "--quiet", "--depth", "1", "--", repoURL, ref); err != nil {
+		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+	}
+	commit, _ := src.Run("rev-parse", "FETCH_HEAD")
+	list := []string{"--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "FETCH_HEAD"}
 	if folder != "" {
 		list = append(list, "--", folder)
 	}
@@ -395,10 +401,10 @@ func within(target, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// parseLink splits a link into a repository address, a branch or tag, and a folder.
-// It understands GitHub page addresses like github.com/owner/repo/tree/main/skills/pdf,
-// and "address#folder" for any other git host.
-func parseLink(link string) (repoURL, ref, folder string, err error) {
+// parseLink splits a link into a repository address, the "ref/folder" part of a GitHub
+// page address like github.com/owner/repo/tree/main/skills/pdf, and a folder given as
+// "address#folder", which works for any git host.
+func parseLink(link string) (repoURL, tree, folder string, err error) {
 	link = strings.TrimSpace(link)
 	if link == "" {
 		return "", "", "", errors.New("paste a link to a skill in a git repository")
@@ -415,16 +421,41 @@ func parseLink(link string) (repoURL, ref, folder string, err error) {
 		}
 		repoURL = "https://github.com/" + parts[0] + "/" + strings.TrimSuffix(parts[1], ".git")
 		if len(parts) >= 4 && (parts[2] == "tree" || parts[2] == "blob") {
-			ref = parts[3]
-			rest := parts[4:]
-			if parts[2] == "blob" && len(rest) > 0 {
+			rest := parts[3:]
+			if parts[2] == "blob" && len(rest) > 1 {
 				rest = rest[:len(rest)-1] // a link to SKILL.md itself
 			}
-			if folder == "" {
-				folder = strings.Join(rest, "/")
-			}
+			tree = strings.Join(rest, "/")
 		}
-		return repoURL, ref, strings.Trim(folder, "/"), nil
+		return repoURL, tree, strings.Trim(folder, "/"), nil
 	}
 	return link, "", strings.Trim(folder, "/"), nil
+}
+
+// findRef splits "ref/folder" from a GitHub page address. A branch or tag name can hold
+// slashes, so the longest one the repository has that starts tree wins. Otherwise the
+// first part is the ref, which can be a commit. An empty tree means the default branch.
+func findRef(repoURL, tree string) (ref, folder string, err error) {
+	ref, folder, _ = strings.Cut(tree, "/")
+	if ref == "" {
+		return "HEAD", "", nil
+	}
+	if folder == "" {
+		return ref, "", nil
+	}
+	refs, err := (gitx.Repo{}).Run("ls-remote", "--refs", "--", repoURL)
+	if err != nil {
+		return "", "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+	}
+	for _, line := range strings.Split(refs, "\n") {
+		_, full, _ := strings.Cut(line, "\t")
+		name, ok := strings.CutPrefix(full, "refs/heads/")
+		if !ok {
+			name, ok = strings.CutPrefix(full, "refs/tags/")
+		}
+		if ok && len(name) > len(ref) && strings.HasPrefix(tree+"/", name+"/") {
+			ref, folder = name, strings.TrimPrefix(tree[len(name):], "/")
+		}
+	}
+	return ref, folder, nil
 }

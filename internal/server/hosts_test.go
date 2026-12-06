@@ -22,6 +22,9 @@ func TestTheNameTheRefusalSuggestsIsTheNameThatWorks(t *testing.T) {
 		t.Fatalf("the refusal should suggest hangar allow: %s", refusal)
 	}
 	allowed = []string{strings.Trim(suggested, "\"}\n")}
+	if allowed[0] != "box1.tailnet.ts.net" {
+		t.Fatalf("the refusal should suggest the name without its port, got %q", allowed[0])
+	}
 	if got := get(); strings.Contains(got, "doesn't answer") {
 		t.Fatalf("allowing %q didn't let the request in: %s", allowed[0], got)
 	}

@@ -19,7 +19,7 @@ func TestAnImportErrorSaysWhatToDoNext(t *testing.T) {
 	for link, want := range map[string]string{
 		filepath.Join(t.TempDir(), "missing"): "git on this machine can clone it",
 		nested:                                "holds 2 skills: skills/docx, skills/pdf",
-		one:                                   "template does. Paste a link to that folder",
+		one:                                   "is in template. Paste a link to that folder",
 		spaced:                                `"Root Skill"`,
 	} {
 		if _, err := a.ImportLink(link); err == nil || !strings.Contains(err.Error(), want) {

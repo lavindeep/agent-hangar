@@ -353,7 +353,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if skillBlob == "" {
 		switch {
 		case len(inside) == 1:
-			return "", fmt.Errorf("there is no SKILL.md at that link, but %s does. Paste a link to that folder", inside[0])
+			return "", fmt.Errorf("there is no SKILL.md at that link. The one below it is in %s. Paste a link to that folder", inside[0])
 		case len(inside) > 10:
 			return "", fmt.Errorf("that folder holds %d skills: %s and %d more. Paste a link to one of them", len(inside), strings.Join(inside[:10], ", "), len(inside)-10)
 		case len(inside) > 1:
@@ -380,7 +380,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		if folder != "" {
 			given = fmt.Sprintf("its folder is %q and %s", path.Base(folder), given)
 		}
-		return "", fmt.Errorf("the skill has no name the library can use: %s. A name takes only letters, digits, dots, dashes and underscores. Copy the skill into a folder with such a name, and drop that folder on the dashboard's Import", given)
+		return "", fmt.Errorf("the skill has no name the library can use: %s. A name starts with an ASCII letter or digit, then may also hold dots, dashes and underscores. Rename the skill's folder in a copy of the repository, or ask its author to, then import it again", given)
 	}
 	release, err := d.lock()
 	if err != nil {

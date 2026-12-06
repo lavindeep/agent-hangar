@@ -403,9 +403,12 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	_ = os.Remove(configPath(env))
 	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and your library repository is unchanged.")
 	if unreachable {
-		fmt.Printf("The other machines still list this one, because the repository couldn't be reached. Your copy of the library, with its history, is now in %s. Delete it when you no longer need it.\n", d.KeptFolder())
+		fmt.Println("The other machines still list this one, because the repository couldn't be reached.")
 	}
-	if _, err := os.Stat(filepath.Join(env.Dir, "backup.zip")); err == nil && os.Remove(env.Dir) != nil {
+	if _, err := os.Stat(d.KeptFolder()); err == nil {
+		fmt.Printf("Your copy of the library, with its history, is in %s. Delete it when you no longer need it.\n", d.KeptFolder())
+	}
+	if _, err := os.Stat(filepath.Join(env.Dir, "backup.zip")); os.Remove(env.Dir) != nil && err == nil {
 		fmt.Printf("Files Agent Hangar replaced are saved in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))
 	}
 	// HANGAR_DIR points at a pretend machine, like the demo's, which shares the real binary.

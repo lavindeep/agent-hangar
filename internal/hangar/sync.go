@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -246,7 +247,12 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 		if d.env.Exe == "" {
 			return nil
 		}
-		exe := `"` + filepath.ToSlash(d.env.Exe) + `"`
+		path := filepath.ToSlash(d.env.Exe)
+		if runtime.GOOS != "windows" {
+			// A POSIX shell still reads $, `, " and \ inside double quotes.
+			path = strings.NewReplacer(`\`, `\\`, `$`, `\$`, "`", "\\`", `"`, `\"`).Replace(path)
+		}
+		exe := `"` + path + `"`
 		return []place.Hook{
 			{Event: "SessionStart", Command: exe + " hook session-start --tool " + string(tool), Timeout: 15},
 			{Event: "PreToolUse", Matcher: "Bash|PowerShell", Command: exe + " hook guard --tool " + string(tool), Timeout: 10},
@@ -379,8 +385,13 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 			}
 		}
 		if kind == "settings" {
-			p.Checks = append(p.Checks, api.Check{Name: "settings", OK: false,
-				Detail: "Shared settings change what agents may do on every machine, so this waits for you in auto mode too."})
+			detail := "Shared settings change what agents may do on every machine, so this waits for you in auto mode too."
+			for _, file := range files {
+				if reason := checks.SettingsFormat(file.Path, file.Content); reason != "" {
+					detail = reason + ". Fix it before you accept it."
+				}
+			}
+			p.Checks = append(p.Checks, api.Check{Name: "settings", OK: false, Detail: detail})
 		}
 		if p.Origin == "edit" && changed[item+"/"+sourceFile] {
 			p.Checks = append(p.Checks, api.Check{Name: "import", OK: false, Detail: importNote(filepath.Join(root, sourceFile))})
@@ -541,7 +552,7 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 	if len(changed) == 0 {
 		return ""
 	}
-	sizes := map[string]int{}
+	sizes, modes := map[string]int{}, map[string]string{}
 	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-l", "-z", commit, "--", item)
 	if err != nil {
 		return item + unreadable
@@ -550,6 +561,7 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		meta, path, found := strings.Cut(string(record), "\t")
 		if fields := strings.Fields(meta); found && len(fields) == 4 {
 			sizes[path], _ = strconv.Atoi(fields[3])
+			modes[path] = fields[0]
 		}
 	}
 	for _, file := range changed {
@@ -559,6 +571,9 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		size, listed := sizes[file.Path]
 		if !listed {
 			return file.Path + unreadable
+		}
+		if modes[file.Path] == "120000" {
+			return file.Path + " is a link, so what it shows on each machine can't be checked"
 		}
 		if size > scanLimit {
 			return file.Path + " is too large to check for secrets"

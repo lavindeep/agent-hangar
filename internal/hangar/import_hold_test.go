@@ -28,7 +28,9 @@ func TestAnImportWaitsEvenWhenGitIgnoresItsSourceRecord(t *testing.T) {
 	if _, err := a.ImportLink(repo + "#skills/pdf"); err != nil {
 		t.Fatal(err)
 	}
-	a.age(filepath.Join(a.Folder(), "skills", "pdf"))
+	// Auto mode's wait starts when a change is first seen, so the clock moves past it.
+	later := a.env.Now().Add(a.env.Quiet + time.Second)
+	a.env.Now = func() time.Time { return later }
 	a.sync()
 	if a.rev("origin/main:skills/pdf") != "" {
 		t.Fatal("auto mode accepted an imported skill without a person")

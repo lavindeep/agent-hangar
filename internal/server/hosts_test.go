@@ -41,6 +41,8 @@ func TestASavedAddressAllowsOnlyItsHost(t *testing.T) {
 		"https://build.example:pass@box1.tailnet.ts.net/",
 		"https://box1.tailnet.ts.net?next=a@build.example",
 		"https://box1.tailnet.ts.net#a@build.example",
+		"box1.tailnet.ts.net?next=https://build.example",
+		" box1.tailnet.ts.net ",
 	} {
 		handler := New(nil, nil, func() []string { return []string{saved} }).Handler()
 		refused := func(host string) bool {

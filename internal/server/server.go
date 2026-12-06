@@ -106,12 +106,12 @@ func hostName(host string) string {
 	return strings.ToLower(strings.Trim(host, "[]"))
 }
 
+var scheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
+
 // AllowedName is the machine name in a name given to hangar allow, which is what the owner
 // typed and may be an address with a scheme, a user, a port, a path, a query or a fragment.
 func AllowedName(saved string) string {
-	if _, rest, found := strings.Cut(saved, "://"); found {
-		saved = rest
-	}
+	saved = scheme.ReplaceAllString(strings.TrimSpace(saved), "")
 	if end := strings.IndexAny(saved, "/?#"); end >= 0 {
 		saved = saved[:end]
 	}

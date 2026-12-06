@@ -69,7 +69,7 @@ Agent Hangar does not upload a change that looks like it holds an API key, a tok
 
 ## Choose review mode or auto mode
 
-In review mode, the default, you accept every change. In auto mode, Agent Hangar accepts an edit on its own when the edit passes every check and has not changed for 30 seconds. A deleted file or skill can be accepted at the next sync, with no wait.
+In review mode, the default, you accept every change. In auto mode, Agent Hangar accepts an edit on its own when the edit passes every check and Agent Hangar has seen it unchanged for 30 seconds. That includes deleting a file or skill.
 
 These changes always wait for you, in both modes:
 
@@ -106,7 +106,7 @@ To copy a skill from someone else's repository, paste a link in the **Import** s
 hangar import https://github.com/anthropics/skills/tree/main/skills/pdf
 ```
 
-Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
+The link can point at any branch, tag or commit, so a GitHub permalink works too. Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
 
 In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer. In auto mode, Agent Hangar accepts these like your own edits, once they pass every check and have not changed for 30 seconds.
 

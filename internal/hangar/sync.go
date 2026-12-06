@@ -43,7 +43,7 @@ type pendingItem struct {
 	Version string `json:"version"`
 
 	source string    // for a found item, the real path
-	latest time.Time // newest modification among its files
+	latest time.Time // when this machine first saw its current version
 }
 
 // machineState is state.json, one machine's report to the others.
@@ -192,6 +192,17 @@ func (d *Hangar) survey(l *local) (survey, error) {
 	if err != nil {
 		return survey{}, err
 	}
+	// A file's modification time can be set back, so the quiet period runs from when this
+	// machine first saw each version.
+	for index := range pending {
+		p := &pending[index]
+		seen := l.Seen[p.Item]
+		if seen.Version != p.Version {
+			seen.Version, seen.VersionAt = p.Version, d.env.Now()
+			l.Seen[p.Item] = seen
+		}
+		p.latest = seen.VersionAt
+	}
 	state := machineState{
 		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
@@ -331,13 +342,12 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 				}
 			}
 		}
-		files, latest := readFiles(root, item)
+		files := readFiles(root, item)
 		// An edit is judged on the files it touched. An accepted file is not judged again.
 		changed := map[string]bool{}
 		for _, file := range p.Files {
 			changed[file.Path] = true
 		}
-		p.latest = latest
 		p.Checks = []api.Check{}
 		scanned := files
 		if p.Origin == "edit" {
@@ -418,11 +428,10 @@ func importNote(path string) string {
 	return fmt.Sprintf("Imported from %s at commit %s. %s", shown, short(source.Commit), waits)
 }
 
-// readFiles reads a file or folder as library paths under item, with the newest
-// modification time among them. A missing path reads as no files.
-func readFiles(root, item string) ([]checks.File, time.Time) {
+// readFiles reads a file or folder as library paths under item. A missing path reads as
+// no files.
+func readFiles(root, item string) []checks.File {
 	var files []checks.File
-	var latest time.Time
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -449,12 +458,9 @@ func readFiles(root, item string) ([]checks.File, time.Time) {
 			name = item + "/" + filepath.ToSlash(rel)
 		}
 		files = append(files, checks.File{Path: name, Content: content})
-		if info.ModTime().After(latest) {
-			latest = info.ModTime()
-		}
 		return nil
 	})
-	return files, latest
+	return files
 }
 
 // snapshot builds a commit holding the accepted library plus every waiting change that may

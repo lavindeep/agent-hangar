@@ -102,7 +102,7 @@ export interface Change {
 }
 
 interface Check {
-  name: "secrets" | "skill-format" | "stale";
+  name: "secrets" | "skill-format" | "stale" | "settings" | "import";
   ok: boolean;
   /** One plain sentence. */
   detail: string;
@@ -164,13 +164,16 @@ export interface HistoryEntry {
   commit: string;
   subject: string;
   at: string;
+  /** "you", or "auto mode" for an edit auto mode accepted. */
   by: string;
   /** Machine the change came from, when it came from one. */
   machine: string | null;
   items: string[];
-  kind: "accept" | "rollback" | "assign" | "import" | "other";
+  kind: "accept" | "rollback" | "assign" | "other";
   /** True once a later entry rolled this one back. */
   rolledBack: boolean;
+  /** The commit that started the library. It can't be rolled back. */
+  first: boolean;
 }
 
 /** From GET /api/changes/diff and GET /api/history/diff. */
@@ -184,6 +187,8 @@ export interface DiffFile {
   binary: boolean;
   /** Unified diff hunks, starting at the first "@@" line. Empty for a binary file. */
   patch: string;
+  /** "+x" when the file becomes executable, "-x" when it stops, or "" for no change. */
+  mode: "" | "+x" | "-x";
 }
 
 /** Body of a failed request. */

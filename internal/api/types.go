@@ -128,11 +128,13 @@ type HistoryEntry struct {
 	Commit     string    `json:"commit"`
 	Subject    string    `json:"subject"`
 	At         time.Time `json:"at"`
-	By         string    `json:"by"`
+	By         string    `json:"by"` // "you", or "auto mode" for an edit auto mode accepted
 	Machine    *string   `json:"machine"`
 	Items      []string  `json:"items"`
 	Kind       string    `json:"kind"`
 	RolledBack bool      `json:"rolledBack"`
+	// First is the commit that started the library. It can't be rolled back.
+	First bool `json:"first"`
 }
 
 type Diff struct {
@@ -144,6 +146,7 @@ type DiffFile struct {
 	Status string `json:"status"`
 	Binary bool   `json:"binary"`
 	Patch  string `json:"patch"`
+	Mode   string `json:"mode"` // "+x" when the file becomes executable, "-x" when it stops, or ""
 }
 
 type FileContent struct {

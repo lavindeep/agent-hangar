@@ -14,10 +14,10 @@ Only the latest release receives security fixes. Until the first release, fixes 
 
 - **The dashboard.** The dashboard listens on `127.0.0.1` only. It checks the `Host` header against an allow-list, which blocks DNS rebinding, and every request that changes something needs a token that the page gets when it loads.
 - **Access from another device.** Reaching the dashboard from another device is off until you run `tailscale serve` and `hangar allow <name>`. Anyone who can open that address can accept changes.
-- **The secret check.** The secret check looks for well-known key formats in text and holds a match on its machine. It is a safety net, and it can miss a secret in an unusual format. It skips binary files, so a binary file up to 32 MiB is uploaded without a secret scan. It holds any file larger than 32 MiB.
+- **The secret check.** The secret check looks for well-known key formats in text and holds a match on its machine. It is a safety net, and it can miss a secret in an unusual format. It skips binary files, so a binary file up to 32 MiB is uploaded without a secret scan. It holds any file larger than 32 MiB, and any link added to the library, because a link shows each machine whatever it points to there.
 - **The agent guard.** A hook in each tool checks shell commands, and the command line runs the owner's commands only from an interactive terminal. Together they stop an agent that follows instructions from running those commands. Neither checks who clicks in the dashboard, so they don't stop an agent that drives a browser. An agent runs as you, so the guard is not a security boundary against a hostile process.
 - **Changes that wait.** Each machine pushes its changes that wait to your repository under `refs/hangar/`, outside the `main` branch, so that you can review them from any machine. Keep that repository private.
-- **Imported skills.** Importing a skill from someone else's repository copies code that agents will run. Agent Hangar pins the copy to a commit, holds it until a person accepts it, and shows where it came from.
+- **Imported skills.** Importing a skill from someone else's repository copies code that agents will run. Agent Hangar pins the copy to a commit, holds it until a person accepts it, and shows where it came from. It copies only plain files from that folder of the repository, up to 32 MiB in all, and leaves out links.
 
 ## In scope
 

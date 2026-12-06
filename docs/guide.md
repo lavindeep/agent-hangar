@@ -53,6 +53,8 @@ An edit to a linked file is live at once on the machine where it was made, in ev
 | Send a change to every machine | **Accept change** | `hangar accept 1` |
 | Undo an edit | **Discard edit** | `hangar discard 1` |
 | Keep a machine's own file on that machine only | **Keep on** *machine* **only** | `hangar keep 1` |
+| Offer a kept file again | **Machines**, then **Offer again** | Dashboard only |
+| Add another machine's instructions as a file of their own | **Add as a separate file** | Dashboard only |
 | Undo an accepted change everywhere | **History**, then **Roll back** | `hangar history`, then `hangar rollback <commit>` |
 
 The number is the change's place in the `hangar changes` list. You can give the path that `hangar changes` prints instead, such as `skills/review`, when that path appears only once in the list.
@@ -86,8 +88,8 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 Every target starts with the same instructions file and every skill. A target is one tool's config folder on one machine.
 
-- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick.
-- **A skill for some targets only.** On the **Library** page, limit a skill to tools, machines, or targets.
+- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick. There is no command for this.
+- **A skill for some targets only.** On the **Library** page, limit a skill to tools, machines, or targets. There is no command for this.
 - **A second install of the same tool.** Register its config folder, then give it its own instructions or skills. The folder must exist.
 
 	```sh

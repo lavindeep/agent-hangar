@@ -268,7 +268,9 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 		if machine := strings.TrimSpace(fields[5]); machine != "" {
 			entry.Machine = &machine
 		}
-		if target := strings.TrimSpace(fields[6]); target != "" {
+		// Newer commits come first, so a rollback that was itself rolled back is known by
+		// now, and the change it undid is in effect again.
+		if target := strings.TrimSpace(fields[6]); target != "" && !rolledBack[fields[0]] {
 			rolledBack[target] = true
 		}
 		seen := map[string]bool{}

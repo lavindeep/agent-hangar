@@ -25,14 +25,27 @@ import { Ago, Button, Callout, Chip, Confirm, Direction } from "../components/ui
 import { href, useFocusWhenLost, useHangar, useLoaded } from "../lib/hangar";
 import { ago, isAway, kindNames, machineName, plural, whereSentence, type Index } from "../lib/words";
 
+/**
+ * The version of each change decided from this page, by id, so an address that names one isn't taken
+ * as decided elsewhere. A new edit under the same id has another version, and drops its entry.
+ */
+const decidedHere = new Map<string, string>();
+
 export function Changes({ selected }: { selected: string | null }) {
   const { overview } = useHangar();
   const { changes, mode } = overview;
   const waiting = changes.filter((change) => !change.request).length;
+  for (const change of changes) {
+    const decided = decidedHere.get(change.id);
+    if (decided !== undefined && decided !== change.version) decidedHere.delete(change.id);
+  }
   const picked = changes.find((change) => change.id === selected);
-  const shown = picked ?? changes[0];
+  // A change decided here gives way to the next one. One that went from elsewhere leaves no
+  // buttons behind, so another change can't be decided under them unseen.
+  const gone = selected !== null && !picked && !decidedHere.has(selected) ? selected : null;
+  const shown = picked ?? (gone ? undefined : changes[0]);
 
-  if (!shown) {
+  if (changes.length === 0) {
     return (
       <Direction icon={PartyPopper} title="Every machine matches the library">
         <p>
@@ -69,8 +82,18 @@ export function Changes({ selected }: { selected: string | null }) {
           </ul>
         </>
       }
-      detail={<ChangeDetail key={shown.id} change={shown} picked={picked !== undefined} />}
+      detail={shown ? <ChangeDetail key={shown.id} change={shown} picked={picked !== undefined} /> : gone && <Gone id={gone} />}
     />
+  );
+}
+
+function Gone({ id }: { id: string }) {
+  const hangar = useHangar();
+  const [machine = "", item = id] = id.split(":");
+  return (
+    <Direction icon={CircleCheck} title={`${item.split("/").at(-1)} from ${machineName(machine, hangar)} no longer waits`}>
+      <p>It was decided somewhere else, such as another dashboard, a terminal or auto mode. Pick another change from the list.</p>
+    </Direction>
   );
 }
 
@@ -100,12 +123,13 @@ function AddAll() {
           origin={machines.get(asked[0])?.name ?? asked[0]}
           found={asked[1]}
           onCancel={() => setAsking(null)}
-          onConfirm={() =>
+          onConfirm={() => {
+            for (const change of asked[1]) decidedHere.set(change.id, change.version);
             void act(
               (api) => api.accept(asked[1]),
               () => `Added. ${plural(asked[1].length, "file")} from ${machines.get(asked[0])?.name ?? asked[0]} are in the library.`,
-            ).then(() => setAsking(null))
-          }
+            ).then(() => setAsking(null));
+          }}
         />
       )}
     </>
@@ -298,7 +322,10 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   );
   const [asking, setAsking] = useState<Action | null>(null);
   const actions = actionsFor(change, origin);
-  const run = (action: Action) => act(action.run, action.done).then(() => setAsking(null));
+  const run = (action: Action) => {
+    decidedHere.set(change.id, change.version);
+    return act(action.run, action.done).then(() => setAsking(null));
+  };
   // On a wide screen the next change opens under the same buttons, so a double tap would decide it unseen.
   const [opening, setOpening] = useState(true);
   useEffect(() => {

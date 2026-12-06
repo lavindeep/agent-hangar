@@ -254,6 +254,13 @@ func run(args []string) error {
 		if len(rest) != 1 {
 			return errors.New("give one name, like laptop.example.ts.net")
 		}
+		name := server.AllowedName(rest[0])
+		if name == "" {
+			return fmt.Errorf("%s has no machine name in it. Give one name, like laptop.example.ts.net", rest[0])
+		}
+		if server.Loopback(name) {
+			return fmt.Errorf("the dashboard always answers to %s on this machine, so there is nothing to %s", name, command)
+		}
 		// Anyone who can open an allowed name can accept changes, so only the owner adds one.
 		if command == "allow" {
 			if err := ownerOnly("allow"); err != nil {
@@ -261,7 +268,6 @@ func run(args []string) error {
 			}
 		}
 		c := loadConfig(env)
-		name := server.AllowedName(rest[0])
 		before := len(c.Hosts)
 		c.Hosts = slices.DeleteFunc(c.Hosts, func(host string) bool { return server.AllowedName(host) == name })
 		if command == "disallow" && len(c.Hosts) == before {

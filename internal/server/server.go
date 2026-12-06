@@ -121,9 +121,14 @@ func AllowedName(saved string) string {
 	return hostName(saved)
 }
 
+// Loopback reports whether name reaches only this machine. The dashboard always answers to it.
+func Loopback(name string) bool {
+	return name == "127.0.0.1" || name == "localhost" || name == "::1"
+}
+
 func (s *Server) allowedHost(host string) bool {
 	name := hostName(host)
-	if name == "127.0.0.1" || name == "localhost" || name == "::1" {
+	if Loopback(name) {
 		return true
 	}
 	for _, allowed := range s.hosts() {

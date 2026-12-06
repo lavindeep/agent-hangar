@@ -117,7 +117,10 @@ func (s *Server) allowedHost(host string) bool {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	// allows lists each route's method, so a request with another method gets 405.
+	allows := map[string]string{}
 	get := func(pattern string, handle func(r *http.Request) (any, error)) {
+		allows[pattern] = "GET"
 		mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -126,6 +129,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	// A post changes something, then answers with the dashboard's new state.
 	post := func(pattern string, handle func(r *http.Request) error) {
+		allows[pattern] = "POST"
 		mux.HandleFunc("POST "+pattern, func(w http.ResponseWriter, r *http.Request) {
 			// The token is in the page this server sent. A page from any other site can't
 			// read it, and can't send the header without a preflight this server refuses.
@@ -262,7 +266,12 @@ func (s *Server) Handler() http.Handler {
 		}
 		return err
 	})
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		if method := allows[r.URL.Path]; method != "" {
+			w.Header().Set("Allow", method)
+			writeJSON(w, http.StatusMethodNotAllowed, api.Error{Error: "This address takes " + method + " requests only."})
+			return
+		}
 		writeJSON(w, http.StatusNotFound, api.Error{Error: "There is nothing at this address."})
 	})
 	mux.HandleFunc("/", s.page)
@@ -288,8 +297,11 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		name = "index.html"
 	}
 	if name != "index.html" {
-		if _, err := fs.Stat(s.assets, name); err == nil {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		if info, err := fs.Stat(s.assets, name); err == nil && !info.IsDir() {
+			// The build puts a content hash in each name under assets/, so those never change.
+			if strings.HasPrefix(name, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			http.ServeFileFS(w, r, s.assets, name)
 			return
 		}

@@ -550,6 +550,9 @@ func (d *Hangar) heldVersion(p pendingItem) string {
 		}
 		if info, err := entry.Info(); err == nil && entry.Type().IsRegular() {
 			fmt.Fprintf(hash, "%s %d %d\n", path, info.Size(), info.ModTime().UnixNano())
+		} else if target, err := os.Readlink(path); err == nil {
+			// A link pointed somewhere else is a new version too.
+			fmt.Fprintf(hash, "%s -> %s\n", path, target)
 		}
 		return nil
 	})

@@ -172,7 +172,8 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 		return nil
 	}
 	path := d.libraryPath(p.Item)
-	if _, err := os.Stat(path); err == nil {
+	// A link whose target is gone is still there to back up.
+	if _, err := os.Lstat(path); err == nil {
 		if err := d.placer.SaveAs(path, "discarded-edits/"+p.Item); err != nil {
 			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
 		}

@@ -3,6 +3,7 @@ package hangar
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -79,5 +80,37 @@ func TestARemovedItemsVersionSaysDeleted(t *testing.T) {
 	a.sync()
 	if version := a.changes()[ChangeID(b.MachineID(), "skills/review")].Version; !strings.HasPrefix(version, "deleted:") {
 		t.Fatalf("a removed skill's version reads %q", version)
+	}
+}
+
+// A link in the library is held. Pointing it somewhere else is a new version, so a discard
+// sent for the old link leaves the new one alone.
+func TestADiscardSentForAHeldLinkSkipsALinkPointedElsewhere(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need Developer Mode on Windows")
+	}
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	file := filepath.Join(b.Folder(), "instructions", "default.md")
+	elsewhere := filepath.Join(t.TempDir(), "first.md")
+	write(t, elsewhere, "Be brief.\n")
+	b.must(os.Remove(file))
+	b.must(os.Symlink(elsewhere, file))
+	b.sync()
+	a.sync()
+	id := ChangeID(b.MachineID(), "instructions/default.md")
+	change, waiting := a.changes()[id]
+	if !waiting || !change.Held {
+		t.Fatalf("beta's link should wait as held: %v %+v", waiting, change)
+	}
+	a.must(a.Discard([]string{id}, map[string]string{id: change.Version}))
+
+	unmounted := filepath.Join(t.TempDir(), "gone", "second.md")
+	b.must(os.Remove(file))
+	b.must(os.Symlink(unmounted, file))
+	b.sync()
+	if target, err := os.Readlink(file); err != nil || target != unmounted {
+		t.Fatalf("the discard replaced the newer link: %q %v", target, err)
 	}
 }

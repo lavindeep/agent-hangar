@@ -24,11 +24,12 @@ func fakeSite(t *testing.T, repo, base string) string {
 
 func TestALinkCanBeAnyPageAddressPeopleCopy(t *testing.T) {
 	for link, want := range map[string][2]string{
-		"https://www.github.com/owner/repo/tree/main/skills/pdf":        {"https://github.com/owner/repo", "main/skills/pdf"},
-		"https://gitlab.com/group/sub/repo/-/tree/main/skills/pdf":      {"https://gitlab.com/group/sub/repo", "main/skills/pdf"},
-		"https://gitlab.com/group/repo/-/blob/main/skills/pdf/SKILL.md": {"https://gitlab.com/group/repo", "main/skills/pdf"},
-		"https://github.com/owner/repo/tree/main/skills/-/pdf":          {"https://github.com/owner/repo", "main/skills/-/pdf"},
-		"https://git.example/team/-/repo.git":                           {"https://git.example/team/-/repo.git", ""},
+		"https://www.github.com/owner/repo/tree/main/skills/pdf":             {"https://github.com/owner/repo", "main/skills/pdf"},
+		"https://gitlab.com/group/sub/repo/-/tree/main/skills/pdf":           {"https://gitlab.com/group/sub/repo", "main/skills/pdf"},
+		"https://gitlab.com/group/repo/-/blob/main/skills/pdf/SKILL.md":      {"https://gitlab.com/group/repo", "main/skills/pdf"},
+		"https://github.com/owner/repo/tree/main/skills/-/pdf":               {"https://github.com/owner/repo", "main/skills/-/pdf"},
+		"https://git.example/team/-/repo.git":                                {"https://git.example/team/-/repo.git", ""},
+		"https://gitlab.com/g/repo/-/blob/main/examples/-/tree/pdf/SKILL.md": {"https://gitlab.com/g/repo", "main/examples/-/tree/pdf"},
 	} {
 		repoURL, tree, _, err := parseLink(link)
 		if err != nil || repoURL != want[0] || tree != want[1] {
@@ -51,8 +52,12 @@ func TestALinksFolderIsReadInsideTheRepository(t *testing.T) {
 	if name, err := a.ImportLink(site + "/tree/main/skills/pdf#readme"); err != nil || name != "pdf" {
 		t.Errorf("a page address with #readme imported %q, %v, want pdf", name, err)
 	}
-	if name, err := a.ImportLink(repo + "#."); err != nil || name != "root" {
-		t.Errorf("#. imported %q, %v, want the skill at the top, root", name, err)
+	if name, err := a.ImportLink(site + "/blob/main/SKILL.md#readme"); err != nil || name != "root" {
+		t.Errorf("a page address of the top SKILL.md with #readme imported %q, %v, want root", name, err)
+	}
+	top := w.sourceRepo(map[string]string{"SKILL.md": "---\nname: top\ndescription: At the top.\n---\n"})
+	if name, err := a.ImportLink(top + "#."); err != nil || name != "top" {
+		t.Errorf("#. imported %q, %v, want the skill at the top", name, err)
 	}
 	if name, err := a.ImportLink(repo + "#./.agents/notes/"); err != nil || name != "notes" {
 		t.Errorf("#./.agents/notes/ imported %q, %v, want notes", name, err)

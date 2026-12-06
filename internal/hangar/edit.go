@@ -281,9 +281,9 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// A page address names its own folder. What follows # there is a place on the page,
-	// such as #readme.
-	if inTree != "" {
+	// A page address names its own folder, even the top. What follows # there is a place on
+	// the page, such as #readme.
+	if tree != "" {
 		folder = inTree
 	}
 	if folder, err = insideRepository(folder); err != nil {
@@ -437,6 +437,10 @@ func within(target, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// gitlabPage finds the first "/-/tree/" or "/-/blob/", which GitLab puts between the
+// repository and the page, as in group/repo/-/tree/main/skills/pdf.
+var gitlabPage = regexp.MustCompile(`^(.+?)/-/((?:tree|blob)/.+)$`)
+
 // parseLink splits a link into a repository address, the "ref/folder" part of a GitHub or
 // GitLab page address like github.com/owner/repo/tree/main/skills/pdf or
 // gitlab.com/group/repo/-/tree/main/skills/pdf, and a folder given as "address#folder",
@@ -465,12 +469,8 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 				page = parts[2]
 			}
 		}
-		// GitLab puts "/-/" between the repository and the page, as in /-/tree/main/skills/pdf.
-		for _, kind := range []string{"/-/tree/", "/-/blob/"} {
-			if repo, rest, found := strings.Cut(urlPath, kind); found && host != "github.com" {
-				repoURL, page = parsed.Scheme+"://"+parsed.Host+"/"+repo, kind[len("/-/"):]+rest
-				break
-			}
+		if match := gitlabPage.FindStringSubmatch(urlPath); match != nil && host != "github.com" {
+			repoURL, page = parsed.Scheme+"://"+parsed.Host+"/"+match[1], match[2]
 		}
 	}
 	if kind, rest, found := strings.Cut(page, "/"); found && (kind == "tree" || kind == "blob") {

@@ -32,7 +32,8 @@ function readLink(url: string) {
   const inPage = (page?.[2] === "blob" ? parts.slice(0, -1) : parts).join("/");
   return {
     repo: page?.[1] ?? address.replace(/^[a-z+]+:\/\/|^[^@/]+@/, "").replace(/\.git$/, ""),
-    path: (inPage || fragment).replace(/^\/+|\/+$/g, ""),
+    // A page address names its own folder, even the top. "." is the top too.
+    path: (page ? inPage : fragment).split("/").filter((part) => part && part !== ".").join("/"),
   };
 }
 

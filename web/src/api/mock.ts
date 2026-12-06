@@ -992,6 +992,30 @@ export function createMockApi({ down = false } = {}): Api {
         for (const machine of state.machines) {
           if (machine.id === THINKPAD) continue;
           Object.assign(machine, { seenAt: now, head: state.head, behind: false });
+          // It runs the offers sent to it, so each kept file waits in Changes again. The mock keeps only skills.
+          for (const item of machine.offered) {
+            const name = item.split("/").at(-1) ?? item;
+            state.changes.push({
+              id: `${machine.id}:${item}`,
+              machine: machine.id,
+              item,
+              kind: "skill",
+              name,
+              origin: "found",
+              inLibrary: state.library.skills.some((skill) => skill.name === name),
+              files: [{ path: "SKILL.md", status: "added" }],
+              since: now,
+              stale: false,
+              held: false,
+              checks: [{ name: "secrets", ok: true, detail: "No keys, tokens or passwords in the file." }],
+              liveOn: machine.targets.map((target) => target.id),
+              reaches: state.machines.filter((other) => other.id !== machine.id).map((other) => other.id),
+              request: null,
+              version: commitId(),
+            });
+          }
+          machine.kept = machine.kept.filter((item) => !machine.offered.includes(item));
+          machine.offered = [];
         }
         return state;
       }),

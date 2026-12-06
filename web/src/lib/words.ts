@@ -163,10 +163,18 @@ export const isRemoval = (change: Change) => change.origin === "edit" && change.
 
 /**
  * "Claude Code" for a found instructions file. It goes by the library file it differs from, so the
- * tool that reads it is named too.
+ * tool that reads it is named too. A second install keeps the name the owner gave it, beside its tool.
  */
 export const foundBy = (change: Change, index: Index) =>
-  list(change.liveOn.map((id) => index.targets.get(id)?.target.name ?? id));
+  list(
+    change.liveOn.map((id) => {
+      const target = index.targets.get(id)?.target;
+      if (!target) return id;
+      const tool = toolNames[target.tool];
+      if (target.standard) return tool;
+      return target.name.includes(tool) ? target.name : `${tool} (${target.name})`;
+    }),
+  );
 
 /** Where a change is live now and where a decision would send it. */
 export function whereSentence(change: Change, index: Index, now: number, checkedAt: string | null): string {

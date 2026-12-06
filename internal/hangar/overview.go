@@ -97,8 +97,11 @@ func (d *Hangar) Overview() api.Overview {
 			// The accepted version moved on after this machine made its edit.
 			if p.Origin == "edit" && origin != "" && current != p.Base {
 				change.Stale = true
-				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false,
-					Detail: "The accepted version changed after this edit was made. Accepting replaces it."})
+				detail := "The accepted version changed after this edit was made. Accepting replaces it."
+				if p.Version == "deleted" {
+					detail = "The accepted version changed after this machine deleted it. Accepting deletes it."
+				}
+				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false, Detail: detail})
 			}
 			if action, sent := requests[p.Item+"@"+p.Version]; sent {
 				change.Request = &action

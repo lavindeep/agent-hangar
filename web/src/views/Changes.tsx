@@ -217,6 +217,7 @@ interface Action {
 /** The decisions open for a change, worded for what each one does to it. */
 function actionsFor(change: Change, origin: string): Action[] {
   const decided = [change];
+  const removal = isRemoval(change);
   const name = <strong>{change.name}</strong>;
   const stillWaiting = (overview: Overview) => overview.changes.some((other) => other.id === change.id);
 
@@ -227,15 +228,25 @@ function actionsFor(change: Change, origin: string): Action[] {
     run: (api) => api.accept(decided),
     done: () => done,
     confirm: change.stale
-      ? {
-          title: `${label} and replace the newer version?`,
-          body: (
-            <>
-              The library's version of {name} changed after this edit was made on {origin}. Accepting replaces that
-              newer version with this one. You can roll it back from History.
-            </>
-          ),
-        }
+      ? removal
+        ? {
+            title: `${label} and delete the newer version?`,
+            body: (
+              <>
+                The library's version of {name} changed after {origin} deleted it. Accepting deletes that newer
+                version too. You can roll it back from History.
+              </>
+            ),
+          }
+        : {
+            title: `${label} and replace the newer version?`,
+            body: (
+              <>
+                The library's version of {name} changed after this edit was made on {origin}. Accepting replaces that
+                newer version with this one. You can roll it back from History.
+              </>
+            ),
+          }
       : undefined,
   });
 
@@ -246,7 +257,9 @@ function actionsFor(change: Change, origin: string): Action[] {
     done: (overview) =>
       stillWaiting(overview)
         ? `Sent to ${origin}.`
-        : <>Discarded. {origin} is back on the library's version of {name}.</>,
+        : removal
+          ? <>Restored. {origin} has the library's version of {name} again.</>
+          : <>Discarded. {origin} is back on the library's version of {name}.</>,
     confirm,
   });
 
@@ -262,15 +275,21 @@ function actionsFor(change: Change, origin: string): Action[] {
 
   if (change.request) return [];
   if (change.origin === "edit") {
-    const discardEdit = discard("Discard edit", Trash2, {
-      title: "Discard this edit?",
-      body: (
-        <>
-          {origin} goes back to the library's version of {name}. The edit is removed from {origin}.
-        </>
-      ),
-    });
-    return change.held ? [discardEdit] : [accept("Accept change", <>Accepted. {name} is in the library.</>), discardEdit];
+    const discardEdit = removal
+      ? discard("Discard deletion", Undo2, {
+          title: "Discard this deletion?",
+          body: <>{origin} gets the library's version of {name} back.</>,
+        })
+      : discard("Discard edit", Trash2, {
+          title: "Discard this edit?",
+          body: (
+            <>
+              {origin} goes back to the library's version of {name}. The edit is removed from {origin}.
+            </>
+          ),
+        });
+    const accepted = removal ? <>Deleted. {name} is out of the library.</> : <>Accepted. {name} is in the library.</>;
+    return change.held ? [discardEdit] : [accept("Accept change", accepted), discardEdit];
   }
   if (change.held) return [keepLocal];
   if (!change.inLibrary) {

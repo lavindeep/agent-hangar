@@ -145,8 +145,8 @@ const decidedElsewhere = "It was decided somewhere else, such as another dashboa
 const requestSent = (change: Change, index: Index) => {
   const origin = machineName(change.machine, index);
   return change.request === "discard"
-    ? `A discard was sent to ${origin}, which goes back to the library's version when it syncs.`
-    : `${origin} was asked to keep this to itself, which takes effect when it syncs.`;
+    ? `A discard was sent to ${origin}.`
+    : `${origin} was asked to keep this to itself.`;
 };
 
 const isNewFile = (change: Change) =>

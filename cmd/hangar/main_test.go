@@ -44,6 +44,9 @@ func TestANumberRefusesARowThatChangedSinceTheList(t *testing.T) {
 	must("changes")
 
 	edit(`{"model":"never shown, and longer"}`)
+	if err := run([]string{"diff", "1"}); err == nil {
+		t.Fatal("diff 1 showed content the list never showed, before the next sync")
+	}
 	must("sync")
 	if err := run([]string{"discard", "1"}); err == nil {
 		t.Fatal("discard 1 acted on content the list never showed")

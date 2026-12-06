@@ -318,7 +318,7 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   useEffect(() => {
     if (!main) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!isMainKey(event) || event.repeat || busy || opening) return;
+      if (!isMainKey(event) || event.repeat || busy || opening || diff.status !== "ready") return;
       // A focused link opens in a new tab on these keys, so it keeps them.
       if (event.target instanceof Element && event.target.closest("a[href]")) return;
       // Only a change the owner can see is decided: a tablet showing the list keeps the pane hidden.
@@ -329,7 +329,7 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [main, busy, opening]);
+  }, [main, busy, opening, diff.status]);
 
   return (
     <article className="flex flex-1 flex-col">
@@ -448,7 +448,8 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
               icon={action.icon}
               hint={action.solid ? mainKey : undefined}
               data-main-action={action.solid || undefined}
-              disabled={busy}
+              // A decision waits for the diff of the version it sends, so it lands on what is shown.
+              disabled={busy || diff.status !== "ready"}
               onClick={() => {
                 if (opening) return;
                 if (action.confirm) setAsking(action);

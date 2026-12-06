@@ -304,6 +304,8 @@ func (d *Hangar) Offered(id string) (api.Diff, string, error) {
 		return api.Diff{}, "", err
 	}
 	var source string
+	var p pendingItem
+	waiting := false
 	if machine == d.id.ID {
 		// This machine's own snapshot is rebuilt at every sync, and the ref holds the last one pushed.
 		release, err := d.lock()
@@ -317,11 +319,20 @@ func (d *Hangar) Offered(id string) (api.Diff, string, error) {
 			return api.Diff{}, "", err
 		}
 		source = s.Snapshot
+		p, waiting = findPending(s.State.Pending, item)
 	} else {
+		state, _ := d.readState(machine)
 		source = d.rev(pendingRef(machine))
+		p, waiting = findPending(state.Pending, item)
 	}
-	if source == "" {
-		return api.Diff{Files: []api.DiffFile{}}, "", nil
+	// Each of these has no diff to show, and no version an accept could be checked against.
+	switch {
+	case !waiting:
+		return api.Diff{}, "", fmt.Errorf("%s is no longer waiting. Run hangar changes", item)
+	case p.Held:
+		return api.Diff{}, "", fmt.Errorf("%s stays on its machine, so there is no diff to show: %s", item, firstFailure(p))
+	case source == "":
+		return api.Diff{}, "", fmt.Errorf("%s hasn't been uploaded yet. Try again after its machine's next sync", item)
 	}
 	base := d.rev(originRef)
 	if base == "" {

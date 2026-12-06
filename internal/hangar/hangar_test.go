@@ -691,6 +691,9 @@ func TestADiscardSentForAHeldChangeSkipsANewerVersion(t *testing.T) {
 	if !change.Held {
 		t.Fatalf("beta's change should be held, got %+v", change)
 	}
+	if _, _, err := a.Offered(id); err == nil {
+		t.Fatal("a held change offered a diff and a version to accept")
+	}
 	a.must(a.Discard([]string{id}, map[string]string{id: change.Version}))
 
 	// Beta's agent rewrites the file before beta carries the decision out.

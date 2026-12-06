@@ -128,18 +128,21 @@ func run(args []string) error {
 		if len(rest) != 1 {
 			return errors.New("give one change. Run hangar changes to list them")
 		}
-		ids, _, err := resolveAll(env, d, rest)
+		ids, listedVersions, err := resolveAll(env, d, rest)
 		if err != nil {
 			return err
 		}
-		diff, err := d.ChangeDiff(ids[0])
+		diff, version, err := d.Offered(ids[0])
 		if err != nil {
+			return err
+		}
+		if err := sameAsListed(rest[0], listedVersions[ids[0]], version); err != nil {
 			return err
 		}
 		printDiff(diff)
 		return nil
 	case "accept":
-		ids, _, err := resolveAll(env, d, rest)
+		ids, listedVersions, err := resolveAll(env, d, rest)
 		if err != nil {
 			return err
 		}
@@ -148,9 +151,12 @@ func run(args []string) error {
 		}
 		// The accept lands on what these diffs show, or is refused.
 		versions := map[string]string{}
-		for _, id := range ids {
+		for index, id := range ids {
 			diff, version, err := d.Offered(id)
 			if err != nil {
+				return err
+			}
+			if err := sameAsListed(rest[index], listedVersions[id], version); err != nil {
 				return err
 			}
 			versions[id] = version
@@ -570,6 +576,15 @@ func resolve(env hangar.Env, overview api.Overview, given string) (id, version s
 		return "", "", fmt.Errorf("no change matches %q. Run hangar changes", given)
 	}
 	return "", "", fmt.Errorf("more than one machine has a change to %s. Use its number from hangar changes", given)
+}
+
+// sameAsListed refuses a numbered change whose content moved on after hangar changes
+// listed it, even before the next sync reports the move.
+func sameAsListed(given, listed, current string) error {
+	if listed != "" && listed != current {
+		return fmt.Errorf("change %s changed after hangar changes listed it. Run hangar changes again", given)
+	}
+	return nil
 }
 
 // resolveAll resolves each change the owner typed, and the versions the numbers name.

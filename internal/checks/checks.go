@@ -4,9 +4,12 @@ package checks
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // File is one file of a change as it is on the machine.
@@ -99,6 +102,24 @@ func SkillFormat(skillFile []byte) string {
 	}
 	if len(missing) > 0 {
 		return fmt.Sprintf("SKILL.md has no %s in its header, so agent tools may skip it", strings.Join(missing, " or "))
+	}
+	return ""
+}
+
+// SettingsFormat returns a sentence saying why a shared settings file can't be applied, or ""
+// when every machine can read it. A .json file must hold one JSON object, and a .toml file
+// must be valid TOML.
+func SettingsFormat(path string, content []byte) string {
+	switch {
+	case strings.HasSuffix(path, ".json"):
+		var object map[string]json.RawMessage
+		if json.Unmarshal(bytes.TrimPrefix(content, []byte("\xef\xbb\xbf")), &object) != nil || object == nil {
+			return path + " isn't a JSON object, so no machine can apply it"
+		}
+	case strings.HasSuffix(path, ".toml"):
+		if toml.Unmarshal(content, &map[string]any{}) != nil {
+			return path + " isn't valid TOML, so no machine can apply it"
+		}
 	}
 	return ""
 }

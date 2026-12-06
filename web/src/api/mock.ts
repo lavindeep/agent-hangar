@@ -995,8 +995,12 @@ export function createMockApi({ down = false } = {}): Api {
           // It runs the offers sent to it, so each kept file waits in Changes again. The mock keeps only skills.
           for (const item of machine.offered) {
             const name = item.split("/").at(-1) ?? item;
+            const id = `${machine.id}:${item}`;
+            changeDiffs[id] = {
+              files: [file("SKILL.md", "added", `@@ -0,0 +1,3 @@\n+---\n+name: ${name}\n+---`)],
+            };
             state.changes.push({
-              id: `${machine.id}:${item}`,
+              id,
               machine: machine.id,
               item,
               kind: "skill",

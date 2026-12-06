@@ -267,10 +267,12 @@ func Ignored(name string) bool {
 }
 
 // Save copies a file or folder into the backup archive, replacing the older copy of the
-// same path, so there is one backup of each. Inside a zip, a saved instructions file or
-// skill can't load as instructions. The archive is private to this user.
+// same path, so there is one backup of each. A path in the home folder is saved by its
+// path from there, and any other path by its whole path under outside-home/. Inside a zip,
+// a saved instructions file or skill can't load as instructions. The archive is private
+// to this user.
 func (p Placer) Save(path string) error {
-	name := filepath.ToSlash(filepath.Base(path))
+	name := "outside-home/" + strings.TrimLeft(strings.ReplaceAll(filepath.ToSlash(path), ":", ""), "/")
 	if rel, err := filepath.Rel(p.Home, path); err == nil && !strings.HasPrefix(rel, "..") {
 		name = filepath.ToSlash(rel)
 	}

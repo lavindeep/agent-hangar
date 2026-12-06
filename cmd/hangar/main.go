@@ -230,6 +230,9 @@ func run(args []string) error {
 		if err := ownerOnly("rollback"); err != nil {
 			return err
 		}
+		if err := d.CanRollBack(rest[0]); err != nil {
+			return err
+		}
 		diff, err := d.HistoryDiff(rest[0])
 		if err != nil {
 			return err

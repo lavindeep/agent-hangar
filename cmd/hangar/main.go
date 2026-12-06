@@ -635,11 +635,17 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 		defer cancel()
 		_ = httpServer.Shutdown(shutdown)
 	}()
-	// hangar open reads the port from here, since --port may differ from config.json.
-	if err := os.WriteFile(servePortPath(env), []byte(strconv.Itoa(*port)), 0o600); err == nil {
-		defer os.Remove(servePortPath(env))
+	// hangar open reads the port from here, since --port may differ from config.json. Another
+	// serve may have written the file since, so only this one's port is removed.
+	listening := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	if err := os.WriteFile(servePortPath(env), []byte(listening), 0o600); err == nil {
+		defer func() {
+			if data, _ := os.ReadFile(servePortPath(env)); string(data) == listening {
+				os.Remove(servePortPath(env))
+			}
+		}()
 	}
-	fmt.Printf("Agent Hangar is running. Dashboard: http://127.0.0.1:%d\n", *port)
+	fmt.Printf("Agent Hangar is running. Dashboard: http://127.0.0.1:%s\n", listening)
 	if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -658,7 +664,10 @@ func open(env hangar.Env, d *hangar.Hangar) error {
 			ports = append([]int{served}, ports...)
 		}
 	}
-	client := http.Client{Timeout: 2 * time.Second}
+	client := http.Client{
+		Timeout:       2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	address := ""
 	for _, port := range ports {
 		candidate := fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -668,7 +677,7 @@ func open(env hangar.Env, d *hangar.Hangar) error {
 			err = json.NewDecoder(response.Body).Decode(&overview)
 			response.Body.Close()
 		}
-		if err == nil && overview.Self == d.MachineID() {
+		if err == nil && response.StatusCode == http.StatusOK && overview.Self == d.MachineID() {
 			address = candidate
 			break
 		}

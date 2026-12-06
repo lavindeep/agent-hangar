@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -35,19 +36,32 @@ func TestAnImportErrorSaysWhatToDoNext(t *testing.T) {
 	}
 }
 
+// siteLock keeps parallel tests from writing the test home's git config at once.
+var siteLock sync.Mutex
+
+// fakeSite makes git read a made-up address under base as the local repository repo.
+func fakeSite(t *testing.T, repo, base string) string {
+	t.Helper()
+	siteLock.Lock()
+	defer siteLock.Unlock()
+	site := base + strconv.FormatInt(time.Now().UnixNano(), 36)
+	run(t, repo, "git", "config", "--global", "--add", "url."+repo+".insteadOf", site)
+	return site
+}
+
 func TestTheLinkAnImportErrorSuggestsWorks(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
 	repo := w.sourceRepo(map[string]string{"README.md": "# Notes\n"})
 	run(t, repo, "git", "checkout", "--quiet", "-b", "release/v1")
 	write(t, filepath.Join(repo, "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: Read PDFs.\n---\n")
-	write(t, filepath.Join(repo, "skills", "docx", "SKILL.md"), "---\nname: docx\ndescription: Read Word files.\n---\n")
+	write(t, filepath.Join(repo, "skills", "c#sharp", "SKILL.md"), "---\nname: docx\ndescription: Read C# files.\n---\n")
 	run(t, repo, "git", "add", "-A")
 	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Add skills")
-	// Git reads this made-up GitHub address as the local repository, in this test's home.
-	site := "https://github.com/hangar-test/" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	run(t, repo, "git", "config", "--global", "--add", "url."+repo+".insteadOf", site)
-	suggested := regexp.MustCompile(`such as (\S+)$`)
+	// A tag named like the branch and the folder, without the skill.
+	run(t, repo, "git", "tag", "release/v1/skills/c#sharp", "main")
+	site := fakeSite(t, repo, "https://github.com/hangar-test/")
+	suggested := regexp.MustCompile(`such as (.+)$`)
 
 	for _, link := range []string{repo + "#skills", site + "/tree/release/v1/skills"} {
 		_, err := a.ImportLink(link)

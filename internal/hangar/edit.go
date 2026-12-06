@@ -435,11 +435,11 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if skillBlob == "" {
 		switch {
 		case len(inside) == 1:
-			return "", fmt.Errorf("there is no SKILL.md at that link. The one below it is in %s. Import %s instead", inside[0], linkTo(repoURL, tree, inTree, inside[0]))
+			return "", fmt.Errorf("there is no SKILL.md at that link. The one below it is in %s. Import %s instead", inside[0], linkTo(repoURL, tree != "", commit, inside[0]))
 		case len(inside) > 10:
-			return "", fmt.Errorf("that folder holds %d skills: %s and %d more. Import one by its folder, such as %s", len(inside), strings.Join(inside[:10], ", "), len(inside)-10, linkTo(repoURL, tree, inTree, inside[0]))
+			return "", fmt.Errorf("that folder holds %d skills: %s and %d more. Import one by its folder, such as %s", len(inside), strings.Join(inside[:10], ", "), len(inside)-10, linkTo(repoURL, tree != "", commit, inside[0]))
 		case len(inside) > 1:
-			return "", fmt.Errorf("that folder holds %d skills: %s. Import one by its folder, such as %s", len(inside), strings.Join(inside, ", "), linkTo(repoURL, tree, inTree, inside[0]))
+			return "", fmt.Errorf("that folder holds %d skills: %s. Import one by its folder, such as %s", len(inside), strings.Join(inside, ", "), linkTo(repoURL, tree != "", commit, inside[0]))
 		}
 		return "", errors.New("there is no SKILL.md at that link or in any folder under it, so it holds no skill. Paste a link to the folder that holds the skill's SKILL.md")
 	}
@@ -588,12 +588,18 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 	return link, "", strings.Trim(folder, "/"), nil
 }
 
-// linkTo is a link to dir in the repository, at the same ref as the link that was pasted.
-func linkTo(repoURL, tree, inTree, dir string) string {
-	if tree == "" {
+// linkTo is a link to dir in the repository. A page link names the commit that was read,
+// since a branch name followed by a folder can read as a longer tag.
+func linkTo(repoURL string, page bool, commit, dir string) string {
+	if !page {
 		return repoURL + "#" + dir
 	}
-	return repoURL + "/tree/" + strings.TrimSuffix(strings.TrimSuffix(tree, inTree), "/") + "/" + dir
+	link, err := url.Parse(repoURL)
+	if err != nil {
+		return repoURL + "#" + dir
+	}
+	link.Path += "/tree/" + commit + "/" + dir
+	return link.String()
 }
 
 // findRef splits "ref/folder" from a GitHub page address into a ref to fetch and a folder.

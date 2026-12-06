@@ -53,7 +53,7 @@ func TestOnlyTheOwnerAllowsANameAndAnyoneCanTakeOneAway(t *testing.T) {
 	}
 
 	// allow saves AllowedName of what the owner typed, so that has to read back as itself.
-	for _, typed := range []string{"https://Box1.ts.net/", "[FD7A:0::1]:4747", "fd7a::1"} {
+	for _, typed := range []string{"https://Box1.ts.net/", "[FD7A:0::1]:4747", "fd7a::1", "build_box.home"} {
 		if saved := server.AllowedName(typed); saved == "" || server.AllowedName(saved) != saved {
 			t.Errorf("allow %s would save %q, which reads back as %q", typed, saved, server.AllowedName(saved))
 		}
@@ -63,5 +63,8 @@ func TestOnlyTheOwnerAllowsANameAndAnyoneCanTakeOneAway(t *testing.T) {
 	}
 	if err := run([]string{"disallow", "[FD7A::1]:4747"}); err != nil {
 		t.Fatalf("disallow should remove the IPv6 address allow saved: %v", err)
+	}
+	if data, _ := os.ReadFile(config); strings.Contains(string(data), "fd7a") {
+		t.Fatalf("disallow should remove fd7a::1 from the list:\n%s", data)
 	}
 }

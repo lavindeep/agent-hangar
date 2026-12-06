@@ -45,13 +45,14 @@ curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt"
 # The new binary replaces the old one only after it runs here. The rename keeps the swap
 # atomic, so a failed update leaves the working copy in place.
 mkdir -p "$dir"
-install -m 755 "$tmp/$file" "$dir/.hangar.new"
-if ! version=$("$dir/.hangar.new" version) || [ -z "$version" ]; then
-	rm -f "$dir/.hangar.new"
+new=$(mktemp "$dir/.hangar.XXXXXX")
+trap 'rm -rf "$tmp" "$new"' EXIT
+install -m 755 "$tmp/$file" "$new"
+if ! version=$("$new" version) || [ -z "$version" ]; then
 	echo "The downloaded hangar doesn't run on this system, so nothing was installed." >&2
 	exit 1
 fi
-mv -f "$dir/.hangar.new" "$dir/hangar"
+mv -f "$new" "$dir/hangar"
 echo "Installed $version in $dir"
 
 # The background program keeps running the old version until it restarts.

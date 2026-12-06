@@ -327,6 +327,30 @@ func TestAMachinesOwnVersionIsNeverOverwritten(t *testing.T) {
 	}
 }
 
+func TestAKeptSkillStaysTheMachinesOwnWhenTheLibraryCatchesUp(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	mine := strings.Replace(skill, "Read the diff first.", "Read the tests first.", 1)
+	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": mine})
+	a.sync()
+	a.must(a.KeepLocal([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+	b.sync()
+
+	// The library takes the same text from alpha, then moves on.
+	for _, text := range []string{mine, mine + "A later library edit.\n"} {
+		write(t, a.path(".claude/skills/review/SKILL.md"), text)
+		a.sync()
+		a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+		b.sync()
+	}
+	if b.isLink(".claude/skills/review") {
+		t.Fatal("beta's kept skill became a link into the library")
+	}
+	if got := b.read(".claude/skills/review/SKILL.md"); got != mine {
+		t.Fatalf("beta's kept skill changed: %q", got)
+	}
+}
+
 func TestAMachinesOwnInstructionsCanJoinTheLibraryAsASeparateFile(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

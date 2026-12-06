@@ -90,6 +90,10 @@ func (d *Hangar) runRequests(l *local, s survey) (ran bool, failed []string) {
 			if p.Item != req.Item || p.Version != req.Version {
 				continue
 			}
+			// A decision this machine can never carry out goes with the rest of the list.
+			if decidable(p, req.Action) != nil {
+				continue
+			}
 			var err error
 			switch req.Action {
 			case "discard":
@@ -135,14 +139,28 @@ func (d *Hangar) destinations(item string, l local) map[string]string {
 	return out
 }
 
+// decidable says why a decision can't be carried out on a change, or nil when it can. The
+// machine making the decision checks it too, so it never sends one that can't be done.
+func decidable(p pendingItem, action string) error {
+	switch {
+	case action == "discard" && p.Origin == "found" && !p.InLibrary:
+		return fmt.Errorf("%s isn't in the library, so there is nothing to replace it with. Keep it on that machine only, or add it to the library", p.Item)
+	case action == "keep-local" && p.Origin != "found" && p.InLibrary:
+		return fmt.Errorf("%s is the library's own file, edited in place, so it can't stay on one machine only. Discard the edit, or give this target its own copy first", p.Item)
+	case action == "keep-local" && p.Origin != "found":
+		return fmt.Errorf("%s is new in the library folder, so it can't stay on one machine only. Accept it or discard it", p.Item)
+	}
+	return nil
+}
+
 // discardHere undoes a waiting change on this machine. An edit goes back to the accepted
 // version. A file the machine had of its own gives way to the library's. Either way the
 // content that is removed is saved to the backup first.
 func (d *Hangar) discardHere(p pendingItem, l *local) error {
+	if err := decidable(p, "discard"); err != nil {
+		return err
+	}
 	if p.Origin == "found" {
-		if !p.InLibrary {
-			return fmt.Errorf("%s isn't in the library, so there is nothing to replace it with. Keep it on this machine only, or add it to the library", p.Item)
-		}
 		dests := d.destinations(p.Item, *l)
 		for _, id := range p.LiveOn {
 			if dest, known := dests[id]; known {
@@ -187,8 +205,8 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 
 // keepHere stops offering a file this machine has of its own. It stays where it is.
 func (d *Hangar) keepHere(p pendingItem, l *local) error {
-	if p.Origin != "found" {
-		return fmt.Errorf("%s is the library's own file, edited in place, so it can't stay on one machine only. Discard the edit, or give this target its own copy first", p.Item)
+	if err := decidable(p, "keep-local"); err != nil {
+		return err
 	}
 	if !slices.Contains(l.KeepLocal, p.Item) {
 		l.KeepLocal = append(l.KeepLocal, p.Item)
@@ -247,6 +265,11 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 			p, waiting := findPending(state.Pending, item)
 			if !known || !waiting {
 				return fmt.Errorf("%s is no longer waiting on that machine", item)
+			}
+			// The report can be older than the library, so ask the library itself.
+			p.InLibrary = d.rev(originRef+":"+item) != ""
+			if err := decidable(p, action); err != nil {
+				return err
 			}
 			if seen := versions[id]; seen != "" && seen != p.Version {
 				return fmt.Errorf("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)

@@ -108,6 +108,8 @@ Agent Hangar copies the skill, records the commit it copied, and holds the skill
 
 In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer.
 
+Either way, Agent Hangar leaves out the skill's `.gitignore` files, so their rules can't hide files from your review.
+
 ## Share settings
 
 To make a setting the same on every machine, add a settings file to a machine's copy of the library:

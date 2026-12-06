@@ -138,7 +138,7 @@ func lockConfig(env hangar.Env) (func(), error) {
 			continue
 		}
 		if time.Now().After(deadline) {
-			return nil, errConfigBusy
+			return nil, errors.New("another Agent Hangar run on this machine is changing its settings. Try again in a moment")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -181,8 +181,6 @@ func changePairing(env hangar.Env, change func(*server.Pairing) error) error {
 		return change(&c.Share.Pairing)
 	})
 }
-
-var errConfigBusy = errors.New("another Agent Hangar run on this machine is changing its settings. Try again in a moment")
 
 var errNotShared = errors.New("the dashboard isn't shared from this machine. To share it, run: hangar share")
 
@@ -513,13 +511,14 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	if err := d.CheckUninstall(); err != nil {
 		return err
 	}
-	// Tailscale would keep forwarding the tailnet address to a dashboard that is gone. When
-	// config.json is busy, nothing has changed yet, so the owner can simply run uninstall again.
+	// Tailscale would keep forwarding the tailnet address to a dashboard that is gone. Uninstall
+	// goes on only when the error names the command that stops the forward by hand. Otherwise it
+	// stops here and keeps the record, so running it again can finish.
 	if loadConfig(env).Share != nil {
-		if err := stopSharing(env, os.Stdout); errors.Is(err, errConfigBusy) {
-			return err
-		} else if err != nil {
+		if err := stopSharing(env, os.Stdout); errors.As(err, new(stillForwarded)) {
 			fmt.Println("Needs you: " + err.Error())
+		} else if err != nil {
+			return err
 		}
 	}
 	// A pretend machine, like the demo's, has no service of its own. The service manager

@@ -236,6 +236,9 @@ func printCode(out io.Writer, s shared, code string) {
 	fmt.Fprintln(out, "The code works once, for 10 minutes. For one more device, run: hangar pair")
 }
 
+// stillForwarded is a stopSharing error that names the tailscale command to run by hand.
+type stillForwarded struct{ error }
+
 // stopSharing undoes what share set up: every device is unpaired, and Tailscale stops
 // forwarding to the dashboard. Anything else Tailscale serves stays. The devices go first, so
 // nothing gets in even when Tailscale can't be reached. The record stays until Tailscale no
@@ -260,11 +263,11 @@ func stopSharing(env hangar.Env, out io.Writer) error {
 	byHand := "tailscale " + strings.Join(s.off(), " ")
 	routes, err := served()
 	if err != nil {
-		return fmt.Errorf("%w. If Tailscale still forwards %s to this machine, stop it with: %s", err, s.address(), byHand)
+		return stillForwarded{fmt.Errorf("%w. If Tailscale still forwards %s to this machine, stop it with: %s", err, s.address(), byHand)}
 	}
 	if routes.root(s) == s.target() {
 		if printed, problems, err := tailscale(s.off()...); err != nil {
-			return fmt.Errorf("Tailscale still forwards %s to this machine: %s. Stop it with: %s", s.address(), said(printed+problems, err), byHand)
+			return stillForwarded{fmt.Errorf("Tailscale still forwards %s to this machine: %s. Stop it with: %s", s.address(), said(printed+problems, err), byHand)}
 		}
 		fmt.Fprintf(out, "Tailscale no longer forwards %s to this machine.\n", s.address())
 	}

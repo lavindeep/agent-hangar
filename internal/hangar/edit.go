@@ -197,16 +197,28 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 	if err := d.mustBeNew(item); err != nil {
 		return err
 	}
+	// The item is claimed before anything is written, so a failure removes only what this
+	// drop made. A skill's folder is claimed with Mkdir, a single file by creating it.
+	claimed := false
+	if kind == "skill" {
+		if err := os.Mkdir(d.libraryPath(item), 0o755); err != nil {
+			return err
+		}
+		claimed = true
+	}
 	for rel, content := range out {
 		full := d.libraryPath(rel)
 		if err = os.MkdirAll(filepath.Dir(full), 0o755); err == nil {
 			err = createFile(full, content, 0o644)
 		}
+		claimed = claimed || err == nil
 		if errors.Is(err, fs.ErrExist) {
 			err = fmt.Errorf("%s names a file already written from this drop, as names that differ only in letter case do on this computer. Rename one of them and drop it again", path.Base(rel))
 		}
 		if err != nil {
-			os.RemoveAll(d.libraryPath(item))
+			if claimed {
+				os.RemoveAll(d.libraryPath(item))
+			}
 			return err
 		}
 	}
@@ -350,9 +362,11 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	dest := d.libraryPath(item)
 	// The source record goes in first, so a skill copied only in part still waits for a person.
 	record, _ := json.MarshalIndent(map[string]string{"url": cleanURL(repoURL), "path": folder, "commit": commit}, "", "  ")
-	if err = os.MkdirAll(dest, 0o755); err == nil {
-		err = os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644)
+	// Mkdir claims the folder, so the cleanup below removes only what this import made.
+	if err = os.Mkdir(dest, 0o755); err != nil {
+		return "", err
 	}
+	err = os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644)
 	for _, file := range files {
 		if err != nil {
 			break

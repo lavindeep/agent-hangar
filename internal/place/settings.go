@@ -280,7 +280,7 @@ func scanTOML(lines []string) []tomlStatement {
 		default:
 			if parts, rest, ok := tomlKey(line); ok && strings.HasPrefix(rest, "=") {
 				statement.key = parts
-				for statement.end < len(lines) && toml.Unmarshal([]byte(strings.Join(lines[start:statement.end], "\n")), &map[string]any{}) != nil {
+				for statement.end < len(lines) && toml.Unmarshal([]byte(strings.Join(lines[start:statement.end], "\n")+"\n"), &map[string]any{}) != nil {
 					statement.end++
 				}
 			}
@@ -291,6 +291,8 @@ func scanTOML(lines []string) []tomlStatement {
 	return out
 }
 
+// tomlLines splits text at each \n. A line of a file that uses \r\n keeps its \r, so the
+// endings inside multi-line strings survive.
 func tomlLines(text string) []string {
 	if strings.TrimSpace(text) == "" {
 		return nil
@@ -303,6 +305,10 @@ func tomlLines(text string) []string {
 // header or as a dotted key, and its value can run over several lines.
 func setTOML(text string, entry TOMLEntry, value string) string {
 	lines := tomlLines(text)
+	eol := "" // added lines end like the file's first line
+	if len(lines) > 0 && strings.HasSuffix(lines[0], "\r") {
+		eol = "\r"
+	}
 	want := append(slices.Clone(entry.Table), entry.Key)
 	var table []string
 	opaque := false // inside [[table]], or below a header this can't read
@@ -328,15 +334,18 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 			first := lines[statement.start]
 			_, rest, _ := tomlKey(first)
 			key := strings.TrimRight(first[:len(first)-len(rest)], " \t")
-			comment := tomlComment(lines[statement.start:statement.end])
-			lines = slices.Replace(lines, statement.start, statement.end, key+" = "+value+comment)
+			old := slices.Clone(lines[statement.start:statement.end])
+			last := strings.TrimSuffix(old[len(old)-1], "\r")
+			ending := old[len(old)-1][len(last):]
+			old[len(old)-1] = last
+			lines = slices.Replace(lines, statement.start, statement.end, key+" = "+value+tomlComment(old)+ending)
 			return strings.Join(lines, "\n") + "\n"
 		}
 		if inTable {
 			insert = statement.end
 		}
 	}
-	line := tomlPart(entry.Key) + " = " + value
+	line := tomlPart(entry.Key) + " = " + value + eol
 	if !found {
 		names := make([]string, len(entry.Table))
 		for index, part := range entry.Table {
@@ -344,9 +353,9 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 		}
 		body := strings.Join(lines, "\n")
 		if body != "" {
-			body += "\n\n"
+			body += "\n" + eol + "\n"
 		}
-		return body + "[" + strings.Join(names, ".") + "]\n" + line + "\n"
+		return body + "[" + strings.Join(names, ".") + "]" + eol + "\n" + line + "\n"
 	}
 	if insert == -1 {
 		insert = len(lines)
@@ -447,9 +456,7 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 		s.problem("%s isn't valid TOML, so Agent Hangar left it alone. Fix it by hand.", s.Placer.Show(path))
 		return
 	}
-	// Lines are edited with \n endings, and a file that uses \r\n gets them back on write.
-	crlf := strings.Contains(string(original), "\r\n")
-	start := strings.ReplaceAll(string(original), "\r\n", "\n")
+	start := string(original)
 	text := start
 	var done []TOMLEntry
 	for _, edit := range edits {
@@ -468,9 +475,6 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 		text, current, done = next, after, held
 	}
 	if text != start {
-		if crlf {
-			text = strings.ReplaceAll(text, "\n", "\r\n")
-		}
 		s.write(path, []byte(text), existed)
 	}
 }

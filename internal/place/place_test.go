@@ -360,3 +360,21 @@ func TestTOMLKeepsLineEndingsAndCommentsOfMultiLineValues(t *testing.T) {
 		t.Fatalf("got %v:\n%q\nwant:\n%q", s.Problems, got, want)
 	}
 }
+
+func TestTOMLKeepsTheLineEndingsInsideMultiLineStrings(t *testing.T) {
+	for name, file := range map[string]string{
+		"CRLF":  "notes = \"\"\"\r\none\r\ntwo\"\"\"\r\nmodel = \"a\"\r\n",
+		"mixed": "notes = \"\"\"\none\ntwo\"\"\"\r\nmodel = \"a\"\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := placer(t)
+			path := write(t, filepath.Join(p.Home, ".codex", "config.toml"), file)
+			notes, _, _ := strings.Cut(file, "model")
+			s := Settings{Placer: p}
+			s.Codex(filepath.Join(p.Home, ".codex", "hooks.json"), path, []byte(notes+"model = \"b\"\n"), nil)
+			if got, want := read(t, path), strings.Replace(file, `"a"`, `"b"`, 1); len(s.Problems) != 0 || got != want {
+				t.Fatalf("got %v:\n%q\nwant:\n%q", s.Problems, got, want)
+			}
+		})
+	}
+}

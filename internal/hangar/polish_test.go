@@ -26,8 +26,9 @@ func TestSettingsPolish(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(a.Folder(), "settings", "antigravity.json"), `{"theme": "dark"}`)
+	write(t, filepath.Join(a.Folder(), "settings", "codex", "config.toml"), "model = \"o3\"\n")
 	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "settings/antigravity.json")}, nil))
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "settings/antigravity.json"), ChangeID(a.MachineID(), "settings/codex/config.toml")}, nil))
 
 	b.env.Exe = "/opt/hangar"
 	report := b.sync()
@@ -41,8 +42,10 @@ func TestSettingsPolish(t *testing.T) {
 	if strings.Count(problems, "~/.gemini/config links to") != 1 {
 		t.Fatalf("the linked Antigravity folder should be reported once, got %v", report.Problems)
 	}
-	if !strings.Contains(problems, "settings/antigravity.json") {
-		t.Fatalf("a settings file no tool reads should be reported, got %v", report.Problems)
+	for _, file := range []string{"settings/antigravity.json", "settings/codex/config.toml"} {
+		if strings.Count(problems, file+" in the library") != 1 {
+			t.Fatalf("%s, which no tool reads, should be reported once, got %v", file, report.Problems)
+		}
 	}
 
 	if _, err := b.Uninstall(false); err != nil {

@@ -16,6 +16,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -59,10 +61,23 @@ Other
   hangar sync                 Sync this machine now.
   hangar serve                Run the background program in this terminal.
   hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
+                              Needs a person at a terminal.
+  hangar disallow <name>      Stop the dashboard answering to a name you allowed.
   hangar service uninstall    Stop running in the background until hangar service install.
   hangar uninstall            Take Agent Hangar off this machine. Each tool keeps its files.
+                              Needs a person at a terminal.
   hangar version
 `
+
+// listed reports whether the help lists command, as in "hangar <command> ...".
+func listed(command string) bool {
+	for _, line := range strings.Split(usage, "\n") {
+		if fields := strings.Fields(line); len(fields) > 1 && fields[0] == "hangar" && fields[1] == command {
+			return true
+		}
+	}
+	return false
+}
 
 type config struct {
 	Port  int      `json:"port"`
@@ -94,11 +109,21 @@ func run(args []string) error {
 		fmt.Print(usage)
 		return nil
 	}
+	command, rest := args[0], args[1:]
+	// A command's --help shows this help and changes nothing.
+	for _, arg := range rest {
+		if arg == "--help" || arg == "-h" {
+			fmt.Print(usage)
+			return nil
+		}
+	}
+	if !listed(command) && command != "join" && command != "hook" && command != "--version" {
+		return fmt.Errorf("%q isn't a hangar command. Run hangar help", command)
+	}
 	env, err := hangar.DefaultEnv(version)
 	if err != nil {
 		return err
 	}
-	command, rest := args[0], args[1:]
 	switch command {
 	case "version", "--version":
 		fmt.Println("hangar " + version)
@@ -119,6 +144,9 @@ func run(args []string) error {
 			return err
 		}
 		printReport(report)
+		if !report.Online {
+			return errors.New("couldn't reach the library repository. Check the connection and your access to it, then run hangar sync again")
+		}
 		return nil
 	case "status":
 		return status(d)
@@ -136,7 +164,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		printDiff(diff)
+		printDiff(os.Stdout, diff)
 		return nil
 	case "accept":
 		ids, err := resolveAll(d, rest)
@@ -156,11 +184,11 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("\n%s\n", id)
-			printDiff(diff)
+			fmt.Fprintf(os.Stderr, "\n%s\n", id)
+			printDiff(os.Stderr, diff)
 		}
-		if !confirm(fmt.Sprintf("Accept %s into the library and send to every machine?", plural(len(ids), "this change", "these %d changes"))) {
-			return errors.New("nothing was accepted")
+		if err := confirm("accept", fmt.Sprintf("Accept %s into the library and send to every machine?", plural(len(ids), "this change", "these %d changes"))); err != nil {
+			return err
 		}
 		if err := d.Accept(ids, versions); err != nil {
 			return err
@@ -206,9 +234,9 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		printDiff(diff)
-		if !confirm("Roll back this change on every machine?") {
-			return errors.New("nothing was rolled back")
+		printDiff(os.Stderr, diff)
+		if err := confirm("rollback", "Roll back this change on every machine?"); err != nil {
+			return err
 		}
 		if err := d.Rollback(rest[0]); err != nil {
 			return err
@@ -224,8 +252,10 @@ func run(args []string) error {
 		if err := ownerOnly("mode"); err != nil {
 			return err
 		}
-		if rest[0] == "auto" && !confirm("In auto mode, an edit that passes the checks is accepted with no person looking at it. Switch to auto?") {
-			return errors.New("the mode was not changed")
+		if rest[0] == "auto" {
+			if err := confirm("mode switch", "In auto mode, an edit that passes the checks is accepted with no person looking at it. Switch to auto?"); err != nil {
+				return err
+			}
 		}
 		if err := d.SetMode(rest[0]); err != nil {
 			return err
@@ -247,18 +277,42 @@ func run(args []string) error {
 	case "serve":
 		return serve(env, d, rest)
 	case "open":
-		return open(env)
-	case "allow":
+		return open(env, d)
+	case "allow", "disallow":
 		if len(rest) != 1 {
 			return errors.New("give one name, like laptop.example.ts.net")
 		}
+		name := server.AllowedName(rest[0])
+		if name == "" {
+			return fmt.Errorf("%q isn't a machine name. Give one name, like laptop.example.ts.net, with a port or https:// if you like", rest[0])
+		}
+		if server.Loopback(name) {
+			return fmt.Errorf("the dashboard always answers to %s on this machine, so there is nothing to %s", name, command)
+		}
+		// Anyone who can open an allowed name can accept changes, so only the owner adds one.
+		if command == "allow" {
+			if err := ownerOnly("allow"); err != nil {
+				return err
+			}
+		}
 		c := loadConfig(env)
-		c.Hosts = append(c.Hosts, strings.ToLower(rest[0]))
+		before := len(c.Hosts)
+		c.Hosts = slices.DeleteFunc(c.Hosts, func(host string) bool { return server.AllowedName(host) == name })
+		if command == "disallow" && len(c.Hosts) == before {
+			return fmt.Errorf("the dashboard doesn't answer to %s. The names it answers to are in %s", rest[0], configPath(env))
+		}
+		if command == "allow" {
+			c.Hosts = append(c.Hosts, name)
+		}
 		data, _ := json.MarshalIndent(c, "", "  ")
 		if err := os.WriteFile(configPath(env), append(data, '\n'), 0o600); err != nil {
 			return err
 		}
-		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d\n", rest[0], c.Port)
+		if command == "disallow" {
+			fmt.Printf("The dashboard no longer answers to %s.\n", name)
+			return nil
+		}
+		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d. To undo this: hangar disallow %[1]s\n", name, c.Port)
 		return nil
 	case "uninstall":
 		return uninstall(env, d)
@@ -302,14 +356,14 @@ func initMachine(env hangar.Env, args []string) error {
 	if len(positional) > 1 {
 		return errors.New("give one repository address")
 	}
-	if *name != "" {
-		env.Host = *name
-	}
 	address := ""
 	if len(positional) == 1 {
 		address = positional[0]
 	}
 	if err := gitx.CheckVersion(); err != nil {
+		return err
+	}
+	if err := hangar.CheckInit(env); err != nil {
 		return err
 	}
 	if address == "" {
@@ -324,7 +378,7 @@ func initMachine(env hangar.Env, args []string) error {
 		address = fields[len(fields)-1]
 		fmt.Println("Created the private repository " + address)
 	}
-	d, err := hangar.Init(env, address)
+	d, err := hangar.Init(env, address, *name)
 	if err != nil {
 		return err
 	}
@@ -369,8 +423,11 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	if err := ownerOnly("uninstall"); err != nil {
 		return err
 	}
-	if !confirm("Take Agent Hangar off this machine? Each tool keeps a real copy of every file it reads now, and the other machines stop listing this one.") {
-		return errors.New("nothing was changed")
+	if err := confirm("uninstall", "Take Agent Hangar off this machine? Each tool keeps a real copy of every file it reads now, and the other machines stop listing this one."); err != nil {
+		return err
+	}
+	if err := d.CheckUninstall(); err != nil {
+		return err
 	}
 	// A pretend machine, like the demo's, has no service of its own. The service manager
 	// would stop the real one.
@@ -379,7 +436,15 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 			return err
 		}
 	}
-	problems, err := d.Uninstall()
+	problems, err := d.Uninstall(false)
+	unreachable := errors.Is(err, hangar.ErrUnreachable)
+	if unreachable {
+		fmt.Println("Needs you: " + err.Error())
+		if err := confirm("uninstall", "The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one, and your copy of the library is kept."); err != nil {
+			return fmt.Errorf("%w. Agent Hangar is only partly off this machine. Run hangar uninstall again when the repository can be reached", err)
+		}
+		problems, err = d.Uninstall(true)
+	}
 	if err != nil {
 		return err
 	}
@@ -391,7 +456,13 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	}
 	_ = os.Remove(configPath(env))
 	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and your library repository is unchanged.")
-	if os.Remove(env.Dir) != nil {
+	if unreachable {
+		fmt.Println("The other machines still list this one, because the repository couldn't be reached.")
+	}
+	if _, err := os.Stat(d.KeptFolder()); err == nil {
+		fmt.Printf("Your copy of the library, with its history, is in %s. Delete it when you no longer need it.\n", d.KeptFolder())
+	}
+	if _, err := os.Stat(filepath.Join(env.Dir, "backup.zip")); os.Remove(env.Dir) != nil && err == nil {
 		fmt.Printf("Files Agent Hangar replaced are saved in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))
 	}
 	// HANGAR_DIR points at a pretend machine, like the demo's, which shares the real binary.
@@ -482,6 +553,9 @@ func changes(d *hangar.Hangar) error {
 	}
 	for index, change := range overview.Changes {
 		what := "edited on " + names[change.Machine]
+		if change.Version == "deleted" {
+			what = "deleted on " + names[change.Machine]
+		}
 		if change.Origin == "found" {
 			what = "found on " + names[change.Machine] + ", not from the library"
 			if change.InLibrary {
@@ -546,18 +620,18 @@ func resolveAll(d *hangar.Hangar, given []string) ([]string, error) {
 	return ids, nil
 }
 
-func printDiff(diff api.Diff) {
+func printDiff(out io.Writer, diff api.Diff) {
 	if len(diff.Files) == 0 {
-		fmt.Println("  (no content to show)")
+		fmt.Fprintln(out, "  (no content to show)")
 	}
 	for _, file := range diff.Files {
-		fmt.Printf("  %s (%s)\n", file.Path, file.Status)
+		fmt.Fprintf(out, "  %s (%s)\n", file.Path, file.Status)
 		if file.Binary {
-			fmt.Println("    binary file")
+			fmt.Fprintln(out, "    binary file")
 			continue
 		}
 		for _, line := range strings.Split(strings.TrimRight(file.Patch, "\n"), "\n") {
-			fmt.Println("    " + line)
+			fmt.Fprintln(out, "    "+line)
 		}
 	}
 }
@@ -576,16 +650,41 @@ func interactive() bool {
 // An agent's shell has no terminal on stdin, so this stops an agent that didn't mean harm.
 func ownerOnly(action string) error {
 	if os.Getenv("CLAUDECODE") != "" || !interactive() {
-		return fmt.Errorf("%s is the owner's decision, so it needs a person at a terminal or in the dashboard. "+
-			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action)
+		where := "at a terminal or in the dashboard"
+		if action == "uninstall" {
+			where = "at a terminal" // the dashboard has no uninstall
+		}
+		return fmt.Errorf("%s is the owner's decision, so it needs a person %s. "+
+			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action, where)
 	}
 	return nil
 }
 
-func confirm(question string) bool {
-	fmt.Print(question + " Type yes: ")
-	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	return strings.EqualFold(strings.TrimSpace(answer), "yes")
+// confirm asks the owner on stderr, so the question shows when stdout is redirected, and
+// reads one line they end with Enter. Input that arrived before the question, such as a
+// terminal's reply to a query from the shell, is discarded first.
+func confirm(action, question string) error {
+	flushInput()
+	return ask(os.Stdin, os.Stderr, action, question)
+}
+
+func ask(in io.Reader, out io.Writer, action, question string) error {
+	fmt.Fprint(out, question+" Type yes: ")
+	answer, err := bufio.NewReader(in).ReadString('\n')
+	if err == nil && strings.EqualFold(strings.TrimSpace(answer), "yes") {
+		return nil
+	}
+	ending := ""
+	if err != nil {
+		fmt.Fprintln(out)
+		ending = " with no Enter"
+	}
+	// What was read, with control characters escaped and cut to a readable length.
+	received := strings.TrimRight(answer, "\r\n")
+	if runes := []rune(received); len(runes) > 40 {
+		received = string(runes[:40]) + "..."
+	}
+	return fmt.Errorf("%s canceled. Expected \"yes\", received %s%s", action, strconv.Quote(received), ending)
 }
 
 func targetCommand(d *hangar.Hangar, args []string) error {
@@ -634,7 +733,12 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 		defer cancel()
 		_ = httpServer.Shutdown(shutdown)
 	}()
-	fmt.Printf("Agent Hangar is running. Dashboard: http://127.0.0.1:%d\n", *port)
+	// hangar open reads the port from here, since --port may differ from config.json. The file
+	// stays after serve stops, because a newer serve may have written it, and open checks the
+	// port before it trusts it.
+	listening := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	_ = os.WriteFile(servePortPath(env), []byte(listening), 0o600)
+	fmt.Printf("Agent Hangar is running. Dashboard: http://127.0.0.1:%s\n", listening)
 	if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -642,14 +746,38 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 	return nil
 }
 
-func open(env hangar.Env) error {
-	address := fmt.Sprintf("http://127.0.0.1:%d", loadConfig(env).Port)
-	client := http.Client{Timeout: 2 * time.Second}
-	response, err := client.Get(address + "/api/overview")
-	if err != nil {
-		return errors.New("Agent Hangar isn't running in the background on this machine. Start it with: hangar service install")
+func servePortPath(env hangar.Env) string { return filepath.Join(env.Dir, "serve.port") }
+
+// open opens the dashboard of this machine's running hangar serve, after it checks that the
+// program on the port is Agent Hangar for this machine and not another web server.
+func open(env hangar.Env, d *hangar.Hangar) error {
+	ports := []int{loadConfig(env).Port}
+	if data, err := os.ReadFile(servePortPath(env)); err == nil {
+		if served, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && served != ports[0] {
+			ports = append([]int{served}, ports...)
+		}
 	}
-	response.Body.Close()
+	client := http.Client{
+		Timeout:       2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	address := ""
+	for _, port := range ports {
+		candidate := fmt.Sprintf("http://127.0.0.1:%d", port)
+		var overview api.Overview
+		response, err := client.Get(candidate + "/api/overview")
+		if err == nil {
+			err = json.NewDecoder(response.Body).Decode(&overview)
+			response.Body.Close()
+		}
+		if err == nil && response.StatusCode == http.StatusOK && overview.Self == d.MachineID() {
+			address = candidate
+			break
+		}
+	}
+	if address == "" {
+		return fmt.Errorf("Agent Hangar isn't running on this machine at 127.0.0.1:%d. Start it in the background with: hangar service install", ports[len(ports)-1])
+	}
 	var command *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":

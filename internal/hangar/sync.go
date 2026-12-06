@@ -106,7 +106,7 @@ func (d *Hangar) sync() (Report, error) {
 	// moves to a newer one. That is how an edit made offline is known to be stale.
 	d.notice(&l)
 	if origin := d.rev(originRef); origin != "" {
-		if err := d.advance(origin); err != nil {
+		if err := d.advance(origin, l.Seen); err != nil {
 			problems = append(problems, fmt.Sprintf("couldn't apply the newest accepted changes: %v.", err))
 		}
 	}

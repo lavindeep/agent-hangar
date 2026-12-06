@@ -629,8 +629,17 @@ func printDiff(out io.Writer, diff api.Diff) {
 	}
 	for _, file := range diff.Files {
 		fmt.Fprintf(out, "  %s (%s)\n", file.Path, file.Status)
+		switch file.Mode {
+		case "+x":
+			fmt.Fprintln(out, "    becomes executable")
+		case "-x":
+			fmt.Fprintln(out, "    stops being executable")
+		}
 		if file.Binary {
 			fmt.Fprintln(out, "    binary file")
+			continue
+		}
+		if file.Mode != "" && file.Patch == "" {
 			continue
 		}
 		for _, line := range strings.Split(strings.TrimRight(file.Patch, "\n"), "\n") {

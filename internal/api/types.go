@@ -146,6 +146,7 @@ type DiffFile struct {
 	Status string `json:"status"`
 	Binary bool   `json:"binary"`
 	Patch  string `json:"patch"`
+	Mode   string `json:"mode"` // "+x" when the file becomes executable, "-x" when it stops, or ""
 }
 
 type FileContent struct {

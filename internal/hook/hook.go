@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -102,7 +103,7 @@ func Blocked(command string) string {
 
 func ownerDecision(words []string) bool {
 	for _, word := range words {
-		if ownerURL.MatchString(word) {
+		if ownerURL.MatchString(unescaped(word)) {
 			return true
 		}
 	}
@@ -132,12 +133,20 @@ func ownerDecision(words []string) bool {
 		}
 	case requestTools[name]:
 		for _, arg := range args {
-			if ownerRoute.MatchString(arg) {
+			if ownerRoute.MatchString(unescaped(arg)) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// unescaped decodes percent escapes, as the server does before it routes a request.
+func unescaped(word string) string {
+	if decoded, err := url.PathUnescape(word); err == nil {
+		return decoded
+	}
+	return word
 }
 
 // program is the name a command runs, without its folder or .exe.

@@ -170,13 +170,16 @@ function Picker({
     setDraft(null);
   }
   if (draft !== null && !files.includes(draft)) setDraft(null);
+  const root = useRef<HTMLSpanElement>(null);
   const select = useRef<HTMLSelectElement>(null);
   const refocus = useRef(false);
-  // The select is disabled while saving, so it takes focus back once it is enabled again.
+  // The select is disabled while saving, so it takes focus back once it is enabled again,
+  // unless the owner has moved focus somewhere else in the meantime.
   useEffect(() => {
     if (saving || !refocus.current) return;
     refocus.current = false;
-    select.current?.focus();
+    const active = document.activeElement;
+    if (!active || active === document.body || root.current?.contains(active)) select.current?.focus();
   }, [saving]);
   const shown = draft ?? value;
 
@@ -192,7 +195,7 @@ function Picker({
   };
 
   return (
-    <span className="flex flex-wrap items-center gap-2">
+    <span ref={root} className="flex flex-wrap items-center gap-2">
       <select
         ref={select}
         aria-label={label}

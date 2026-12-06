@@ -85,3 +85,20 @@ func TestASkillThatHoldsALinkIsTheMachinesOwnVersion(t *testing.T) {
 		t.Fatal("beta's link inside the skill is gone")
 	}
 }
+
+func TestAnExecutableInstructionsFileWithTheLibrarysContentIsLinked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows files have no executable bit")
+	}
+	w := newWorld(t)
+	w.library()
+	home := filepath.Join(w.root, "beta", "home")
+	write(t, filepath.Join(home, ".claude/CLAUDE.md"), "Be brief.\n")
+	if err := os.Chmod(filepath.Join(home, ".claude/CLAUDE.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := w.machine("beta", nil)
+	if !b.isLink(".claude/CLAUDE.md") || len(b.changes()) != 0 {
+		t.Fatalf("the library can't hold the executable bit of an instructions file, so it shouldn't wait, got %+v", b.changes())
+	}
+}

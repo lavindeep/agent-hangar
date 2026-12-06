@@ -207,9 +207,12 @@ func (p Placer) ForeignParent(root, path string) string {
 }
 
 // SameContent compares two files, or two folders entry by entry, as git sees them: a file's
-// content and executable bit, and a link's target. Empty folders and ignored names don't
-// count, because the library can't hold them. Link saves them before it replaces a copy.
-func SameContent(a, b string) bool {
+// content, a link's target, and inside a folder, whether a file can run. Empty folders and
+// ignored names don't count, because the library can't hold them. Link saves them before
+// it replaces a copy.
+func SameContent(a, b string) bool { return sameEntry(a, b, false) }
+
+func sameEntry(a, b string, inFolder bool) bool {
 	infoA, errA := os.Lstat(a)
 	infoB, errB := os.Lstat(b)
 	if errA != nil || errB != nil || infoA.Mode().Type() != infoB.Mode().Type() {
@@ -221,7 +224,7 @@ func SameContent(a, b string) bool {
 		targetB, errB := os.Readlink(b)
 		return errA == nil && errB == nil && targetA == targetB
 	case !infoA.IsDir():
-		if runtime.GOOS != "windows" && (infoA.Mode()&0o111 == 0) != (infoB.Mode()&0o111 == 0) {
+		if inFolder && runtime.GOOS != "windows" && (infoA.Mode()&0o111 == 0) != (infoB.Mode()&0o111 == 0) {
 			return false
 		}
 		dataA, errA := os.ReadFile(a)
@@ -234,7 +237,7 @@ func SameContent(a, b string) bool {
 		return false
 	}
 	for index, name := range namesA {
-		if namesB[index] != name || !SameContent(filepath.Join(a, name), filepath.Join(b, name)) {
+		if namesB[index] != name || !sameEntry(filepath.Join(a, name), filepath.Join(b, name), true) {
 			return false
 		}
 	}

@@ -461,6 +461,24 @@ func TestRollbackUndoesOneChangeAndKeepsLaterOnes(t *testing.T) {
 	}
 }
 
+func TestRollingBackARollbackShowsTheChangeAsActive(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nSkip the tests.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
+	accepted := a.Overview().History[0].Commit
+	a.must(a.Rollback(accepted))
+	rollback := a.Overview().History[0].Commit
+	a.must(a.Rollback(rollback))
+
+	for _, entry := range a.Overview().History {
+		if want := entry.Commit == rollback; entry.RolledBack != want {
+			t.Fatalf("%s should show rolled back: %v, got %v", entry.Subject, want, entry.RolledBack)
+		}
+	}
+}
+
 func TestARolledBackEditDoesNotComeBackFromTheMachineThatMadeIt(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

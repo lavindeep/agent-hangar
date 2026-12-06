@@ -271,18 +271,18 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	// repository then can't lead the copy elsewhere on this machine, and sizes are known
 	// before anything is read.
 	src := gitx.Repo{Dir: temp}
-	if _, err := src.Run("init", "--quiet"); err != nil {
-		return "", err
+	rev := "HEAD"
+	if ref == "" {
+		_, err = (gitx.Repo{}).Run("clone", "--quiet", "--depth", "1", "--no-checkout", "--", repoURL, temp)
+	} else if _, err = src.Run("init", "--quiet"); err == nil {
+		// git clone --branch takes neither a commit nor a full ref, so a GitHub link's ref is fetched.
+		_, err = src.Run("fetch", "--quiet", "--depth", "1", "--", repoURL, ref)
+		rev = "FETCH_HEAD"
 	}
-	fetchURL := repoURL
-	// The fetch runs in the temporary folder, so a folder on this machine is named in full.
-	if _, err := os.Stat(repoURL); err == nil && !strings.Contains(repoURL, "://") {
-		fetchURL, _ = filepath.Abs(repoURL)
-	}
-	if _, err := src.Run("fetch", "--quiet", "--depth", "1", "--", fetchURL, ref); err != nil {
+	if err != nil {
 		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
 	}
-	commit, err := src.Run("rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}")
+	commit, err := src.Run("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("%s at that link isn't a commit: %w", repoURL, err)
 	}
@@ -446,7 +446,7 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 // the first part is the ref, which can be a commit. An empty tree means the default branch.
 func findRef(repoURL, tree string) (ref, folder string, err error) {
 	if tree == "" {
-		return "HEAD", "", nil
+		return "", "", nil
 	}
 	refs, err := (gitx.Repo{}).Run("ls-remote", "--refs", "--", repoURL)
 	if err != nil {

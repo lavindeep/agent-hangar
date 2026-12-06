@@ -369,8 +369,13 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 			}
 		}
 		if kind == "settings" {
-			p.Checks = append(p.Checks, api.Check{Name: "settings", OK: false,
-				Detail: "Shared settings change what agents may do on every machine, so this waits for you in auto mode too."})
+			detail := "Shared settings change what agents may do on every machine, so this waits for you in auto mode too."
+			for _, file := range files {
+				if reason := checks.SettingsFormat(file.Path, file.Content); reason != "" {
+					detail = reason + ". Fix it before you accept it."
+				}
+			}
+			p.Checks = append(p.Checks, api.Check{Name: "settings", OK: false, Detail: detail})
 		}
 		if p.Origin == "edit" && changed[item+"/"+sourceFile] {
 			p.Checks = append(p.Checks, api.Check{Name: "import", OK: false, Detail: importNote(filepath.Join(root, sourceFile))})

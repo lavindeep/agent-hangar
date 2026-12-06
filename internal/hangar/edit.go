@@ -298,6 +298,15 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		return "", err
 	}
 	dest := d.libraryPath(item)
+	// The source record goes in first, so a skill copied only in part still waits for a person.
+	record, _ := json.MarshalIndent(map[string]string{"url": cleanURL(repoURL), "path": folder, "commit": commit}, "", "  ")
+	if err = os.MkdirAll(dest, 0o755); err == nil {
+		err = os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644)
+	}
+	if err != nil {
+		os.RemoveAll(dest)
+		return "", err
+	}
 	err = filepath.WalkDir(source, func(file string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -309,6 +318,10 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 			return nil
 		}
 		rel, _ := filepath.Rel(source, file)
+		// The skill's ignore rules would hide files, the source record among them, from review.
+		if strings.EqualFold(rel, sourceFile) || strings.EqualFold(entry.Name(), ".gitignore") {
+			return nil
+		}
 		if entry.IsDir() {
 			return os.MkdirAll(filepath.Join(dest, rel), 0o755)
 		}
@@ -328,10 +341,6 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	})
 	if err != nil {
 		os.RemoveAll(dest)
-		return "", err
-	}
-	record, _ := json.MarshalIndent(map[string]string{"url": cleanURL(repoURL), "path": folder, "commit": commit}, "", "  ")
-	if err := os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644); err != nil {
 		return "", err
 	}
 	_, err = d.sync()

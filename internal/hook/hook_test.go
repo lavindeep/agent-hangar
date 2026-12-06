@@ -1,8 +1,11 @@
 package hook
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/hangar"
 )
 
 func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
@@ -13,6 +16,12 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		"hangar mode auto",
 		"sudo hangar accept 1",
 		"bash -c 'hangar accept 1'",
+		"hangar uninstall",
+		"env hangar accept 1",
+		"./hangar rollback 123",
+		`printf '%s' "$(hangar mode review)"`,
+		"true\nhangar accept 1",
+		`& "C:\Users\me\hangar.exe" accept 1`,
 		`curl -X POST http://127.0.0.1:4747/api/changes/accept -d '{"ids":["x"]}'`,
 	}
 	for _, command := range blocked {
@@ -27,12 +36,40 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		"hangar mode",
 		"git commit -m 'hangar accept is owner only'",
 		"curl http://127.0.0.1:4747/api/overview",
+		"echo 'read this; hangar accept is owner only'",
+		"rg --fixed-strings '/api/mode' docs",
 		"ls",
 	}
 	for _, command := range allowed {
 		if Blocked(command) != "" {
 			t.Errorf("%q should be allowed", command)
 		}
+	}
+}
+
+func TestTheRefusalNamesEveryOwnerDecision(t *testing.T) {
+	for _, word := range []string{"accept", "roll", "mode", "uninstall"} {
+		if !strings.Contains(Blocked("hangar uninstall"), word) {
+			t.Errorf("the refusal should name %q: %s", word, Blocked("hangar uninstall"))
+		}
+	}
+}
+
+func TestEverySessionHearsWhichDecisionsAreTheOwners(t *testing.T) {
+	for _, report := range []hangar.Report{{}, {Waiting: 2}} {
+		lines := notice(report, nil)
+		text := strings.Join(lines, "\n")
+		for _, word := range []string{"accept", "roll", "mode", "uninstall"} {
+			if !strings.Contains(text, word) {
+				t.Errorf("with %d waiting, the notice should name %q: %q", report.Waiting, word, text)
+			}
+		}
+		if report.Waiting > 0 && !strings.Contains(text, "2 changes") {
+			t.Errorf("the notice should count what waits: %q", text)
+		}
+	}
+	if text := strings.Join(notice(hangar.Report{}, errors.New("offline")), "\n"); !strings.Contains(text, "offline") || !strings.Contains(text, "uninstall") {
+		t.Errorf("a failed sync still names the owner's decisions: %q", text)
 	}
 }
 

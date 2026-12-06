@@ -300,6 +300,22 @@ func TestDiscardFromAnotherMachineRestoresAndBacksUp(t *testing.T) {
 	}
 }
 
+func TestDiscardRemovesAStagedNewFile(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, filepath.Join(a.Folder(), "instructions", "draft.md"), "A new draft.\n")
+	run(t, a.Folder(), "git", "add", "--", "instructions/draft.md")
+	a.sync()
+	id := ChangeID(a.MachineID(), "instructions/draft.md")
+	a.must(a.Discard([]string{id}, nil))
+	if _, waiting := a.changes()[id]; waiting {
+		t.Fatal("the discarded file still waits")
+	}
+	if _, err := os.Stat(filepath.Join(a.Folder(), "instructions", "draft.md")); err == nil {
+		t.Fatal("the discarded file is still in the library clone")
+	}
+}
+
 func TestAMachinesOwnVersionIsNeverOverwritten(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

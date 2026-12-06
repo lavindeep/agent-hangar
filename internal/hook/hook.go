@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
@@ -77,9 +76,7 @@ var (
 	wrappers    = set("sudo", "env", "command", "exec", "nohup", "time")
 	// keywords open a command without being its program, like the do in a for loop.
 	keywords = set("if", "then", "else", "elif", "while", "until", "do", "{", "!")
-	// xargsValue is an xargs option, GNU or BSD, whose value is the next word.
-	xargsValue = set("-a", "-d", "-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s")
-	shells     = set("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
+	shells   = set("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
 	// Windows shells read the rest of the line as the script. POSIX shells read one argument.
 	restIsScript = set("pwsh", "powershell", "cmd")
 	requestTools = set("curl", "wget", "http", "https", "xh", "invoke-webrequest", "iwr", "invoke-restmethod", "irm")
@@ -119,7 +116,7 @@ func ownerDecision(words []string) bool {
 	}
 	name, args := program(words[0]), words[1:]
 	switch {
-	case name == "hangar" && len(args) > 0 && !slices.Contains(args, "--help") && !slices.Contains(args, "-h"):
+	case name == "hangar" && len(args) > 0:
 		switch strings.ToLower(args[0]) {
 		case "accept", "rollback", "uninstall":
 			return true
@@ -138,13 +135,15 @@ func ownerDecision(words []string) bool {
 	case name == "eval":
 		return Blocked(strings.Join(args, " ")) != ""
 	case name == "xargs":
-		for len(args) > 0 && strings.HasPrefix(args[0], "-") {
-			if xargsValue[args[0]] && len(args) > 1 {
-				args = args[1:]
+		// A word after an option may be its value or the program, so both are checked.
+		for i, arg := range args {
+			if ownerDecision(args[i:]) {
+				return true
 			}
-			args = args[1:]
+			if !strings.HasPrefix(arg, "-") && (i == 0 || !strings.HasPrefix(args[i-1], "-")) {
+				break
+			}
 		}
-		return ownerDecision(args)
 	case requestTools[name]:
 		for _, arg := range args {
 			if ownerRoute.MatchString(arg) {

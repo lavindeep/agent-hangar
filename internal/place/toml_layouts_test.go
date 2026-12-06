@@ -40,6 +40,7 @@ func TestTOMLAddsLinesWithTheFilesEndings(t *testing.T) {
 	for file, want := range map[string]string{
 		"x = 1\r\ny = 2": "x = 1\r\ny = 2\r\nz = 3\r\n\r\n[t]\r\nk = 4\r\n",
 		"x = 1\r\n":      "x = 1\r\nz = 3\r\n\r\n[t]\r\nk = 4\r\n",
+		"\r\n":           "z = 3\r\n[t]\r\nk = 4\r\n",
 	} {
 		p := placer(t)
 		path := write(t, filepath.Join(p.Home, ".codex", "config.toml"), file)
@@ -48,5 +49,15 @@ func TestTOMLAddsLinesWithTheFilesEndings(t *testing.T) {
 		if got := read(t, path); len(s.Problems) != 0 || got != want {
 			t.Fatalf("from %q got %v:\n%q\nwant:\n%q", file, s.Problems, got, want)
 		}
+	}
+}
+
+func TestTOMLKeepsAnLFLineInACRLFFile(t *testing.T) {
+	p := placer(t)
+	path := write(t, filepath.Join(p.Home, ".codex", "config.toml"), "model = \"old\"\r\n# footer\n")
+	s := Settings{Placer: p}
+	s.Codex(filepath.Join(p.Home, ".codex", "hooks.json"), path, []byte("model = \"new\"\n"), nil)
+	if got, want := read(t, path), "model = \"new\"\r\n# footer\n"; len(s.Problems) != 0 || got != want {
+		t.Fatalf("got %v:\n%q\nwant:\n%q", s.Problems, got, want)
 	}
 }

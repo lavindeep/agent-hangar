@@ -291,19 +291,19 @@ func scanTOML(lines []string) []tomlStatement {
 	return out
 }
 
-// tomlLines splits text at each \n. A line of a file that uses \r\n keeps its \r, so the
-// endings inside multi-line strings survive. eol is "\r" when the first line ends in \r\n,
-// and the last line gets it too, because the file will end with a newline.
+// tomlLines splits text at each \n. A line of a file that uses \r\n keeps its \r, so each
+// existing ending survives, inside multi-line strings too. eol is "\r" when the first line
+// ends in \r\n. A last line with no newline gets eol, because the file will end with one.
 func tomlLines(text string) (lines []string, eol string) {
+	if first, _, found := strings.Cut(text, "\n"); found && strings.HasSuffix(first, "\r") {
+		eol = "\r"
+	}
 	if strings.TrimSpace(text) == "" {
-		return nil, ""
+		return nil, eol
 	}
 	lines = strings.Split(strings.TrimRight(text, "\n"), "\n")
-	if strings.HasSuffix(lines[0], "\r") {
-		eol = "\r"
-		if last := len(lines) - 1; !strings.HasSuffix(lines[last], "\r") {
-			lines[last] += eol
-		}
+	if !strings.HasSuffix(text, "\n") {
+		lines[len(lines)-1] += eol
 	}
 	return lines, eol
 }

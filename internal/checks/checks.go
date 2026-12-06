@@ -40,7 +40,7 @@ var secretPatterns = []secretPattern{
 // shows only the first line passes. The line breaks may be escaped, as in a JSON string, and
 // headers such as Proc-Type may come before the material.
 var privateKey = regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----(?:\s|\\[nr])*` +
-	`(?:[A-Za-z-]+: [^\n\\]*(?:\s|\\[nr])+)*[A-Za-z0-9+/=]{40,}`)
+	`(?:[A-Za-z-]+: [^\n\\]*(?:\r?\n|\\[nr])(?:\s|\\[nr])*)*[A-Za-z0-9+/]{40,}`)
 
 // Secret returns a sentence naming the first thing in files that looks like a secret,
 // or "" when nothing does. The sentence never quotes the secret.

@@ -40,6 +40,8 @@ func TestSecretLeavesOrdinarySkillTextAlone(t *testing.T) {
 	ordinary := []string{
 		"A key file starts with this line:\n\n-----BEGIN OPENSSH PRIVATE KEY-----\n\nNever paste the rest.",
 		"-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----",
+		"-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("=", 40),
+		"-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: SHA1 " + strings.Repeat("a1", 20),
 		"Set ANTHROPIC_API_KEY in your environment before running.",
 		"commit 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432 fixed it",
 		"token: ${{ secrets.GITHUB_TOKEN }}",

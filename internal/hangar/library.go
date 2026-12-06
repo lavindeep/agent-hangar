@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -142,46 +144,94 @@ func (d *Hangar) localEdits() ([]statusEntry, error) {
 }
 
 // advance moves the clone to a newer accepted commit. A path this machine has edited keeps
-// its edit; every other path takes the new content.
-func (d *Hangar) advance(to string) error {
+// its edit; every other path takes the new content. Edits are noticed against the old
+// commit first, so an edit made before the move is known to be stale.
+func (d *Hangar) advance(to string, l *local) error {
 	from := d.head()
 	if from == to {
 		return nil
 	}
+	d.notice(l)
 	edits, err := d.localEdits()
 	if err != nil {
 		return err
 	}
-	edited := map[string]bool{}
+	superseded := d.superseded(edits, from, to)
+	// An item this machine added keeps its own files whole when the library gains one by
+	// the same name from elsewhere, until the library takes this machine's. Accepting it
+	// then replaces that one instead of mixing the two.
+	_, offers := d.taken(d.id.ID, from, to)
+	taken := map[string]bool{}
+	for offer := range offers {
+		if at := strings.LastIndex(offer, "@"); at > 0 {
+			taken[offer[:at]] = true
+		}
+	}
+	edited, deleted, added := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	// kept holds the edits with content that stay, and the items they belong to.
+	kept, keptItems := map[string]bool{}, map[string]bool{}
 	for _, entry := range edits {
-		edited[entry.Path] = true
+		edited[entry.Path], deleted[entry.Path] = true, entry.Status == "deleted"
+		item := itemOf(entry.Path)
+		if first, known := l.Seen[item]; known && first.Base == "" && !taken[item] {
+			added[item] = true
+		}
+		if entry.Status != "deleted" && !slices.Contains(superseded, entry.Path) {
+			kept[entry.Path], keptItems[item] = true, true
+		}
 	}
 	out, err := d.repo.Raw(gitx.Cmd{}, "diff", "--name-status", "-z", "--no-renames", from, to)
 	if err != nil {
 		return err
 	}
 	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
-	var checkout bytes.Buffer
-	var remove []string
-	for _, path := range d.superseded(edits, from, to) {
-		if d.rev(to+":"+path) == "" {
-			remove = append(remove, path)
+	var checkout, remove []string
+	for _, path := range superseded {
+		// The library never took an item added here, so none of its files follow it.
+		if added[itemOf(path)] {
 			continue
 		}
-		checkout.WriteString(path)
-		checkout.WriteByte(0)
+		// A superseded file that is now a folder goes, and the diff brings the folder's files.
+		// A followed deletion that is already gone here needs nothing, and whatever now
+		// sits at that path is a newer edit.
+		switch kind, _ := d.repo.Run("cat-file", "-t", to+":"+path); {
+		case kind == "blob":
+			checkout = append(checkout, path)
+		case !deleted[path]:
+			remove = append(remove, path)
+		}
 	}
 	for index := 0; index+1 < len(fields); index += 2 {
 		status, path := string(fields[index]), string(fields[index+1])
-		if edited[path] {
-			continue
-		}
-		if status == "D" {
+		switch {
+		case edited[path] || added[itemOf(path)]:
+		case status == "D":
 			remove = append(remove, path)
-			continue
+		default:
+			checkout = append(checkout, path)
 		}
-		checkout.WriteString(path)
-		checkout.WriteByte(0)
+	}
+	// An item the library deleted keeps all of its files while one of them has an edit
+	// here, so the edit waits as the whole item and not as a broken part of it.
+	remove = slices.DeleteFunc(remove, func(path string) bool {
+		item := itemOf(path)
+		return keptItems[item] && d.rev(to+":"+item) == ""
+	})
+	var paths bytes.Buffer
+	for _, path := range checkout {
+		// A file can't land where an edit here is a file or a folder in its way.
+		for dir := pathpkg.Dir(path); dir != "."; dir = pathpkg.Dir(dir) {
+			if kept[dir] {
+				return fmt.Errorf("%s has an edit on this machine, and the library now has a folder there. Accept or discard the edit, then sync again", dir)
+			}
+		}
+		for edit := range kept {
+			if strings.HasPrefix(edit, path+"/") {
+				return fmt.Errorf("%s has an edit on this machine, and the library now has a file at %s. Accept or discard the edit, then sync again", edit, path)
+			}
+		}
+		paths.WriteString(path)
+		paths.WriteByte(0)
 	}
 	if _, err := d.repo.Run("read-tree", to); err != nil {
 		return err
@@ -200,13 +250,14 @@ func (d *Hangar) advance(to string) error {
 			return undo(err)
 		}
 		for dir := filepath.Dir(full); dir != d.repo.Dir; dir = filepath.Dir(dir) {
-			if os.Remove(dir) != nil {
+			// Only an empty folder goes. A file here is an edit.
+			if info, err := os.Lstat(dir); err != nil || !info.IsDir() || os.Remove(dir) != nil {
 				break
 			}
 		}
 	}
-	if checkout.Len() > 0 {
-		if _, err := d.repo.RunWith(gitx.Cmd{Stdin: checkout.Bytes()}, "checkout-index", "-f", "-z", "--stdin"); err != nil {
+	if paths.Len() > 0 {
+		if _, err := d.repo.RunWith(gitx.Cmd{Stdin: paths.Bytes()}, "checkout-index", "-f", "-z", "--stdin"); err != nil {
 			return undo(err)
 		}
 	}
@@ -476,8 +527,8 @@ var errMoved = errors.New("the library changed while Agent Hangar was working")
 
 // publish builds a commit on top of the newest accepted commit and pushes it to main.
 // When another machine pushed first, it fetches and builds again. build returns "" when
-// there is nothing to commit.
-func (d *Hangar) publish(build func(base string) (string, error)) error {
+// there is nothing to commit. The caller saves l, which notes the edits the move found.
+func (d *Hangar) publish(l *local, build func(base string) (string, error)) error {
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := d.fetch(); err != nil {
 			return fmt.Errorf("couldn't reach the repository, so nothing was changed: %w", err)
@@ -495,7 +546,10 @@ func (d *Hangar) publish(build func(base string) (string, error)) error {
 			if _, err := d.repo.Run("update-ref", originRef, commit); err != nil {
 				return err
 			}
-			return d.advance(commit)
+			if err := d.advance(commit, l); err != nil {
+				return fmt.Errorf("the library took it, but this machine couldn't catch up yet: %w", err)
+			}
+			return nil
 		}
 		if !strings.Contains(err.Error(), "rejected") && !strings.Contains(err.Error(), "fetch first") && !strings.Contains(err.Error(), "non-fast-forward") {
 			return fmt.Errorf("couldn't push to the repository, so nothing was changed: %w", err)

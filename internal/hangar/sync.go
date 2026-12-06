@@ -60,6 +60,9 @@ type machineState struct {
 	Problems  []string      `json:"problems"`
 	Pending   []pendingItem `json:"pending"`
 	Kept      []string      `json:"kept,omitempty"`
+	// Snapshot is the survey's commit of the waiting changes. Only this machine's state.json
+	// keeps it, beside the list it belongs to, so a diff can be read without a new survey.
+	Snapshot string `json:"snapshot,omitempty"`
 }
 
 // survey is one look at this machine: what it links, what it found, what waits.
@@ -195,7 +198,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 	state := machineState{
 		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
-		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal,
+		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal, Snapshot: snapshot,
 	}
 	for _, p := range applied.Placements {
 		t := api.Target{
@@ -536,7 +539,7 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 	if len(changed) == 0 {
 		return ""
 	}
-	sizes := map[string]int{}
+	sizes, modes := map[string]int{}, map[string]string{}
 	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-l", "-z", commit, "--", item)
 	if err != nil {
 		return item + unreadable
@@ -545,6 +548,7 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		meta, path, found := strings.Cut(string(record), "\t")
 		if fields := strings.Fields(meta); found && len(fields) == 4 {
 			sizes[path], _ = strconv.Atoi(fields[3])
+			modes[path] = fields[0]
 		}
 	}
 	for _, file := range changed {
@@ -554,6 +558,9 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		size, listed := sizes[file.Path]
 		if !listed {
 			return file.Path + unreadable
+		}
+		if modes[file.Path] == "120000" {
+			return file.Path + " is a link, so what it shows on each machine can't be checked"
 		}
 		if size > scanLimit {
 			return file.Path + " is too large to check for secrets"
@@ -594,7 +601,7 @@ func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {
 // can tell this one is awake.
 func (d *Hangar) report(s survey, l *local) error {
 	state := s.State
-	state.SeenAt = time.Time{}
+	state.SeenAt, state.Snapshot = time.Time{}, ""
 	body, _ := json.Marshal(state)
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:8])

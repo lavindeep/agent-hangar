@@ -53,6 +53,8 @@ An edit to a linked file is live at once on the machine where it was made, in ev
 | Send a change to every machine | **Accept change** | `hangar accept 1` |
 | Undo an edit | **Discard edit** | `hangar discard 1` |
 | Keep a machine's own file on that machine only | **Keep on** *machine* **only** | `hangar keep 1` |
+| Offer a kept file again | **Machines**, then **Offer again** | Dashboard only |
+| Add a machine's own instructions as a separate file | **Add as a separate file** | Dashboard only |
 | Undo an accepted change everywhere | **History**, then **Roll back** | `hangar history`, then `hangar rollback <commit>` |
 
 The number is the change's place in the `hangar changes` list. You can give the path that `hangar changes` prints instead, such as `skills/review`, when that path appears only once in the list.
@@ -80,14 +82,14 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 ## Agents cannot accept
 
-`hangar accept`, `hangar rollback`, and `hangar mode auto` or `hangar mode review` need a person at a terminal. Agent Hangar also installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. An agent runs as you, so a determined agent can get around both. The hook and the terminal check stop an agent that follows instructions.
+`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. An agent runs as you, so a determined agent can get around both. The hook and the terminal check stop an agent that follows instructions.
 
 ## Give one tool or machine something different
 
 Every target starts with the same instructions file and every skill. A target is one tool's config folder on one machine.
 
-- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick.
-- **A skill for some targets only.** On the **Library** page, limit a skill to tools, machines, or targets.
+- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. There is no command for this. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick.
+- **A skill for some targets only.** On the **Library** page, limit a skill to tools, machines, or targets. There is no command for this.
 - **A second install of the same tool.** Register its config folder, then give it its own instructions or skills. The folder must exist.
 
 	```sh
@@ -106,7 +108,7 @@ hangar import https://github.com/anthropics/skills/tree/main/skills/pdf
 
 Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
 
-In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer.
+In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer. In auto mode, Agent Hangar accepts these like your own edits, once they pass every check and have not changed for 30 seconds.
 
 Either way, Agent Hangar leaves out the skill's `.gitignore` files, so their rules can't hide files from your review.
 
@@ -144,7 +146,7 @@ tailscale serve --bg 4747
 hangar allow <machine>.<tailnet>.ts.net
 ```
 
-Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone.
+Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone. `hangar allow` needs a person at a terminal, and `hangar disallow <name>` takes a name off the list.
 
 ## Stop using Agent Hangar
 

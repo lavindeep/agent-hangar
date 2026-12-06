@@ -179,6 +179,7 @@ type applyResult struct {
 	Placements []placement
 	Found      []found
 	Problems   []string
+	LeftAlone  []string
 }
 
 func (d *Hangar) libraryPath(item string) string {
@@ -219,10 +220,13 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		result.Found = append(result.Found, found{Item: item, Source: source, InLibrary: inLibrary, Targets: []string{t.ID}})
 	}
 	// A link the owner made to somewhere else, such as a dotfiles folder, is theirs. It is
-	// named, so a fresh library doesn't look like it took nothing.
+	// listed, so a fresh library doesn't look like it took nothing. It isn't a problem: an
+	// owner may keep links on purpose, and agent sessions shouldn't hear about it each time.
 	skipped := func(path string) {
-		problem("%s links to %s, outside Agent Hangar, so Agent Hangar left it alone. To offer it to the library, replace the link with a real copy.",
-			d.placer.Show(path), place.LinkTarget(path))
+		note := fmt.Sprintf("%s links to %s", d.placer.Show(path), place.LinkTarget(path))
+		if !slices.Contains(result.LeftAlone, note) {
+			result.LeftAlone = append(result.LeftAlone, note)
+		}
 	}
 	// Two targets can read the same physical folder. Then they can't be given different things.
 	claimed := map[string]string{}

@@ -30,6 +30,8 @@ type Machine struct {
 	Problems []string  `json:"problems"`
 	// Kept lists library paths of files this machine keeps to itself.
 	Kept []string `json:"kept"`
+	// LeftAlone names files a tool reads through a link to a folder outside Agent Hangar.
+	LeftAlone []string `json:"leftAlone"`
 }
 
 type Target struct {

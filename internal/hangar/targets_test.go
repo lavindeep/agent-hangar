@@ -3,7 +3,7 @@ package hangar
 import (
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/lavindeep/agent-hangar/internal/place"
@@ -31,13 +31,12 @@ func TestLinksToADotfilesFolderAreNamedAndLeftAlone(t *testing.T) {
 	}
 	m := w.machine("stow", nil)
 	report := m.sync()
+	if len(report.Problems) != 0 {
+		t.Errorf("links the owner keeps on purpose aren't problems, so agent sessions shouldn't hear of them: %q", report.Problems)
+	}
 	for link, target := range links {
-		named := false
-		for _, problem := range report.Problems {
-			named = named || strings.HasPrefix(problem, "~/"+link+" links to "+filepath.Join(dotfiles, target))
-		}
-		if !named {
-			t.Errorf("%s was skipped without a word: %q", link, report.Problems)
+		if !slices.Contains(report.LeftAlone, "~/"+link+" links to "+filepath.Join(dotfiles, target)) {
+			t.Errorf("%s was skipped without a word: %q", link, report.LeftAlone)
 		}
 		if got := place.LinkTarget(m.path(link)); got != filepath.Join(dotfiles, target) {
 			t.Errorf("%s isn't the owner's link anymore: it points to %q", link, got)

@@ -43,6 +43,8 @@ export interface Machine {
   problems: string[];
   /** Library paths of files this machine keeps to itself, such as "skills/review". */
   kept: string[];
+  /** Files a tool reads through a link to a folder outside Agent Hangar, such as "~/.claude/skills/review links to ~/dotfiles/review". */
+  leftAlone: string[];
 }
 
 /** One agent tool's config folder on one machine. */

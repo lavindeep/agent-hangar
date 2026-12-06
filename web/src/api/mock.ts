@@ -63,6 +63,7 @@ function initialState(now: number) {
       ],
       problems: [],
       kept: [],
+      leftAlone: [],
     },
     {
       id: STUDIO,
@@ -77,6 +78,7 @@ function initialState(now: number) {
       targets: [target(STUDIO, "claude"), target(STUDIO, "codex"), target(STUDIO, "antigravity")],
       problems: [],
       kept: [],
+      leftAlone: [],
     },
     {
       id: GAMING,
@@ -93,6 +95,7 @@ function initialState(now: number) {
         "Codex is running, so its settings file is locked. Close Codex on gaming-pc and it catches up.",
       ],
       kept: ["skills/unity"],
+      leftAlone: ["~/.claude/skills/blender links to ~/dotfiles/skills/blender"],
     },
     {
       id: THINKPAD,
@@ -107,6 +110,7 @@ function initialState(now: number) {
       targets: [target(THINKPAD, "claude"), target(THINKPAD, "codex")],
       problems: [],
       kept: [],
+      leftAlone: [],
     },
   ];
 

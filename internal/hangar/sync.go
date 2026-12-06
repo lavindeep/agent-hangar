@@ -60,6 +60,7 @@ type machineState struct {
 	Problems  []string      `json:"problems"`
 	Pending   []pendingItem `json:"pending"`
 	Kept      []string      `json:"kept,omitempty"`
+	LeftAlone []string      `json:"leftAlone,omitempty"`
 }
 
 // survey is one look at this machine: what it links, what it found, what waits.
@@ -72,8 +73,10 @@ type survey struct {
 // Report is what one sync did, for the command line.
 type Report struct {
 	Problems []string
-	Waiting  int
-	Online   bool
+	// LeftAlone names the links to folders outside Agent Hangar that it doesn't touch.
+	LeftAlone []string
+	Waiting   int
+	Online    bool
 	// Recheck is when an edit that auto mode can't accept yet becomes old enough. Zero
 	// when there is none.
 	Recheck time.Time
@@ -146,7 +149,7 @@ func (d *Hangar) sync() (Report, error) {
 	if err := d.saveLocal(l); err != nil {
 		return Report{}, err
 	}
-	return Report{Problems: s.State.Problems, Waiting: len(s.State.Pending), Online: online, Recheck: recheck}, nil
+	return Report{Problems: s.State.Problems, LeftAlone: s.State.LeftAlone, Waiting: len(s.State.Pending), Online: online, Recheck: recheck}, nil
 }
 
 // notice records when each edited item was first seen and what its accepted version was.
@@ -196,6 +199,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
 		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal,
+		LeftAlone: applied.LeftAlone,
 	}
 	for _, p := range applied.Placements {
 		t := api.Target{

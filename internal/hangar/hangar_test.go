@@ -471,6 +471,70 @@ func TestAnEditToASkillDeletedElsewhereKeepsTheWholeSkill(t *testing.T) {
 	}
 }
 
+// The next three start from an edit the library took from beta while beta was off. Beta
+// follows the library for that edit, and the checks above still hold for the rest.
+func TestAFollowedEditDoesNotOverwriteAnotherEdit(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, a.path(".claude/skills/review/notes/guide"), "Guide.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	b.must(os.RemoveAll(b.path(".claude/skills/review/notes")))
+	b.sync()
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+	write(t, a.path(".claude/skills/review/notes/guide"), "Guide again.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+
+	write(t, filepath.Join(b.Folder(), "skills", "review", "notes"), "Beta's notes.\n")
+	b.sync()
+	if got := b.read(".claude/skills/review/notes"); got != "Beta's notes.\n" {
+		t.Fatalf("beta's edit was replaced: %q", got)
+	}
+}
+
+func TestAFollowedEditInADeletedSkillStaysWithTheSkill(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	write(t, b.path(".claude/skills/review/SKILL.md"), skill+"From beta.\n")
+	b.sync()
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+	write(t, b.path(".claude/skills/review/notes.md"), "Made offline.\n")
+	a.must(os.RemoveAll(filepath.Join(a.Folder(), "skills", "review")))
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+
+	b.sync()
+	if _, err := os.Stat(filepath.Join(b.Folder(), "skills", "review", "SKILL.md")); err != nil {
+		t.Fatalf("beta's edited skill lost its SKILL.md: %v", err)
+	}
+}
+
+func TestAFollowedFileThatBecameAFolderArrives(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	write(t, b.path(".claude/skills/review/notes"), "From beta.\n")
+	b.sync()
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+	a.must(os.Remove(a.path(".claude/skills/review/notes")))
+	write(t, a.path(".claude/skills/review/notes/overview"), "A folder now.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+
+	if report := b.sync(); len(report.Problems) != 0 {
+		t.Fatalf("beta couldn't follow the library: %v", report.Problems)
+	}
+	if got := b.read(".claude/skills/review/notes/overview"); got != "A folder now.\n" {
+		t.Fatalf("beta didn't get the folder: %q", got)
+	}
+}
+
 func TestAutoModeDoesNotTakeAnEditMadeBeforeTheLibraryMoved(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

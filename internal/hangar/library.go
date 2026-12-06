@@ -171,33 +171,36 @@ func (d *Hangar) advance(to string, l *local) error {
 		return err
 	}
 	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
-	var checkout bytes.Buffer
-	var remove []string
+	var checkout, remove []string
 	for _, path := range superseded {
-		if d.rev(to+":"+path) == "" {
+		// A superseded file that is now a folder goes, and the diff brings the folder's files.
+		if kind, _ := d.repo.Run("cat-file", "-t", to+":"+path); kind == "blob" {
+			checkout = append(checkout, path)
+		} else {
 			remove = append(remove, path)
-			continue
 		}
-		checkout.WriteString(path)
-		checkout.WriteByte(0)
 	}
 	for index := 0; index+1 < len(fields); index += 2 {
 		status, path := string(fields[index]), string(fields[index+1])
-		if edited[path] {
-			continue
-		}
-		if status == "D" {
-			// An item the library deleted keeps all of its files while one of them has an
-			// edit here, so the edit waits as the whole item and not as a broken part of it.
-			if item := itemOf(path); keptItems[item] && d.rev(to+":"+item) == "" {
-				continue
-			}
+		switch {
+		case edited[path]:
+		case status == "D":
 			remove = append(remove, path)
-			continue
+		default:
+			checkout = append(checkout, path)
 		}
-		// A new file can't land where an edit here is a file or a folder in its way.
-		for dir := path; dir != "."; dir = pathpkg.Dir(dir) {
-			if kept[dir] && dir != path {
+	}
+	// An item the library deleted keeps all of its files while one of them has an edit
+	// here, so the edit waits as the whole item and not as a broken part of it.
+	remove = slices.DeleteFunc(remove, func(path string) bool {
+		item := itemOf(path)
+		return keptItems[item] && d.rev(to+":"+item) == ""
+	})
+	var paths bytes.Buffer
+	for _, path := range checkout {
+		// A file can't land where an edit here is a file or a folder in its way.
+		for dir := pathpkg.Dir(path); dir != "."; dir = pathpkg.Dir(dir) {
+			if kept[dir] {
 				return fmt.Errorf("%s has an edit on this machine, and the library now has a folder there. Accept or discard the edit, then sync again", dir)
 			}
 		}
@@ -206,8 +209,8 @@ func (d *Hangar) advance(to string, l *local) error {
 				return fmt.Errorf("%s has an edit on this machine, and the library now has a file at %s. Accept or discard the edit, then sync again", edit, path)
 			}
 		}
-		checkout.WriteString(path)
-		checkout.WriteByte(0)
+		paths.WriteString(path)
+		paths.WriteByte(0)
 	}
 	if _, err := d.repo.Run("read-tree", to); err != nil {
 		return err
@@ -231,8 +234,8 @@ func (d *Hangar) advance(to string, l *local) error {
 			}
 		}
 	}
-	if checkout.Len() > 0 {
-		if _, err := d.repo.RunWith(gitx.Cmd{Stdin: checkout.Bytes()}, "checkout-index", "-f", "-z", "--stdin"); err != nil {
+	if paths.Len() > 0 {
+		if _, err := d.repo.RunWith(gitx.Cmd{Stdin: paths.Bytes()}, "checkout-index", "-f", "-z", "--stdin"); err != nil {
 			return undo(err)
 		}
 	}

@@ -231,7 +231,7 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 	for rel, content := range out {
 		full := d.libraryPath(rel)
 		if err = os.MkdirAll(filepath.Dir(full), 0o755); err == nil {
-			err = createFile(full, content, 0o644)
+			err = createFile(full, content, dropMode(content))
 		}
 		claimed = claimed || err == nil
 		if errors.Is(err, fs.ErrExist) {
@@ -430,6 +430,15 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	}
 	_, err = d.sync()
 	return name, err
+}
+
+// dropMode picks a dropped file's mode. A browser doesn't pass the executable bit on, so a
+// file that starts with #! is taken to be a script and kept runnable.
+func dropMode(content []byte) os.FileMode {
+	if bytes.HasPrefix(content, []byte("#!")) {
+		return 0o755
+	}
+	return 0o644
 }
 
 // createFile writes a new file and fails if the name already holds one. On some disks two

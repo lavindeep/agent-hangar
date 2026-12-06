@@ -25,7 +25,7 @@ type Cmd struct {
 	Stdin []byte
 }
 
-// ExitError carries git's exit code and the last line it printed to stderr.
+// ExitError carries git's exit code and what it printed to stderr.
 type ExitError struct {
 	Args   []string
 	Code   int
@@ -33,7 +33,7 @@ type ExitError struct {
 }
 
 func (e *ExitError) Error() string {
-	return fmt.Sprintf("git %s: %s", e.Args[0], lastLine(e.Stderr))
+	return fmt.Sprintf("git %s: %s", e.Args[0], summary(e.Stderr))
 }
 
 // Code returns git's exit code, or -1 when err is not a git failure.
@@ -45,10 +45,37 @@ func Code(err error) int {
 	return -1
 }
 
-func lastLine(text string) string {
-	lines := strings.Split(strings.TrimSpace(text), "\n")
-	if last := strings.TrimSpace(lines[len(lines)-1]); last != "" {
-		return last
+// Lines git adds to many failures that name no cause.
+var boilerplate = map[string]bool{
+	"fatal: Could not read from remote repository.":       true,
+	"Please make sure you have the correct access rights": true,
+	"and the repository exists.":                          true,
+}
+
+// summary picks the line of git's stderr that says what went wrong: its first error, or
+// else its first line, such as ssh's reason for not connecting.
+func summary(text string) string {
+	first, generic := "", ""
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		lower := strings.ToLower(line)
+		switch {
+		case line == "" || strings.HasPrefix(lower, "hint:"):
+		case boilerplate[line]:
+			if generic == "" {
+				generic = line
+			}
+		case strings.HasPrefix(lower, "fatal:") || strings.HasPrefix(lower, "error:"):
+			return line
+		case first == "":
+			first = line
+		}
+	}
+	switch {
+	case first != "":
+		return first
+	case generic != "":
+		return generic
 	}
 	return "no details"
 }

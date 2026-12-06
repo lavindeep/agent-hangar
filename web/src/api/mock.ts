@@ -883,11 +883,12 @@ export function createMockApi({ down = false } = {}): Api {
         items: [change.item],
         machine: change.machine,
       },
-      { files: files.map((each) => ({ ...each, path: pathInLibrary(change.item, each.path) })) },
+      { files: files.map((each) => ({ ...each, path: pathInLibrary(change, each.path) })) },
     );
   };
 
-  const pathInLibrary = (item: string, path: string) => (item.endsWith(".md") ? item : `${item}/${path}`);
+  // A skill is a folder. Every other kind is one file.
+  const pathInLibrary = ({ kind, item }: Change, path: string) => (kind === "skill" ? `${item}/${path}` : item);
 
   return {
     overview: () =>

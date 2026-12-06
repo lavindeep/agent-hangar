@@ -628,7 +628,11 @@ func linkTo(repoURL string, page bool, commit, dir string) string {
 	if !page || err != nil {
 		return repoURL + "#" + dir + "/"
 	}
-	link.Path += "/tree/" + commit + "/" + dir
+	if link.Host == "github.com" {
+		link.Path += "/tree/" + commit + "/" + dir
+	} else {
+		link.Path += "/-/tree/" + commit + "/" + dir
+	}
 	return link.String()
 }
 

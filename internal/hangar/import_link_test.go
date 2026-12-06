@@ -1,7 +1,9 @@
 package hangar
 
 import (
+	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -63,5 +65,24 @@ func TestAGitLabPageLinkCanNameASHA256Repository(t *testing.T) {
 
 	if name, err := a.ImportLink(site + "/-/tree/main/skills/pdf"); err != nil || name != "pdf" {
 		t.Errorf("a GitLab page link to a SHA-256 repository imported %q, %v, want pdf", name, err)
+	}
+}
+
+func TestAGitLabPageLinkSuggestsAGitLabPageLink(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	repo := w.sourceRepo(map[string]string{
+		"skills/pdf/SKILL.md":  "---\nname: pdf\ndescription: Read PDFs.\n---\n",
+		"skills/docx/SKILL.md": "---\nname: docx\ndescription: Read Word files.\n---\n",
+	})
+	site := fakeSite(t, repo, "https://gitlab.com/hangar-test/")
+
+	_, err := a.ImportLink(site + "/-/tree/main/skills")
+	next := regexp.MustCompile(`such as (\S+) imports one of them$`).FindStringSubmatch(fmt.Sprint(err))
+	if next == nil || !strings.HasPrefix(next[1], site+"/-/tree/") {
+		t.Fatalf("a GitLab page link to two skills should suggest a GitLab page link, got %v", err)
+	}
+	if name, err := a.ImportLink(next[1]); err != nil || name != "docx" {
+		t.Errorf("the suggested %s imported %q, %v, want docx", next[1], name, err)
 	}
 }

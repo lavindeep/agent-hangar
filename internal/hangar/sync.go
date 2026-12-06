@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -235,7 +236,12 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 		if d.env.Exe == "" {
 			return nil
 		}
-		exe := `"` + filepath.ToSlash(d.env.Exe) + `"`
+		path := filepath.ToSlash(d.env.Exe)
+		if runtime.GOOS != "windows" {
+			// A POSIX shell still reads $, `, " and \ inside double quotes.
+			path = strings.NewReplacer(`\`, `\\`, `$`, `\$`, "`", "\\`", `"`, `\"`).Replace(path)
+		}
+		exe := `"` + path + `"`
 		return []place.Hook{
 			{Event: "SessionStart", Command: exe + " hook session-start --tool " + string(tool), Timeout: 15},
 			{Event: "PreToolUse", Matcher: "Bash|PowerShell", Command: exe + " hook guard --tool " + string(tool), Timeout: 10},

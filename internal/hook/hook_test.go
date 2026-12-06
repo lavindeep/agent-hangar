@@ -52,6 +52,7 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		"echo $(date +%F) hangar accept",
 		"curl http://localhost:8000/api/models",
 		"curl http://localhost:8000/api/mode.json",
+		"curl 'http://127.0.0.1:4747/api/overview?filter=%2Fapi%2Fmode'",
 		"cat <<EOF\n\tEOF\nhangar accept 1 is the owner's\nEOF",
 		"cat <<EOF\nRun \"hangar accept 1\" yourself.\nEOF",
 		"cat <<EOF\n$(printf \"%s\" \"read this; hangar accept is owner only\")\nEOF",

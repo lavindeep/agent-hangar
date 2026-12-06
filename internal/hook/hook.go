@@ -141,10 +141,15 @@ func ownerDecision(words []string) bool {
 	return false
 }
 
-// unescaped decodes percent escapes, as the server does before it routes a request.
+// unescaped decodes percent escapes in a request's path, as the server does before it routes
+// the request. The query is left as it is.
 func unescaped(word string) string {
-	if decoded, err := url.PathUnescape(word); err == nil {
-		return decoded
+	end := strings.IndexAny(word, "?#")
+	if end < 0 {
+		end = len(word)
+	}
+	if decoded, err := url.PathUnescape(word[:end]); err == nil {
+		return decoded + word[end:]
 	}
 	return word
 }

@@ -141,10 +141,24 @@ func Loopback(name string) bool {
 	return name == "127.0.0.1" || name == "localhost" || name == "::1"
 }
 
-func (s *Server) allowedHost(host string) bool {
+// forwardingHeaders are what a proxy such as tailscale serve adds to a request it passes on.
+var forwardingHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"}
+
+// forwarded reports whether a proxy passed the request on from another device. Such a
+// request carries whatever Host its client sent, so it can't count as this machine.
+func forwarded(r *http.Request) bool {
+	for _, header := range forwardingHeaders {
+		if _, found := r.Header[header]; found {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) allowedHost(host string, forwarded bool) bool {
 	name := hostName(host)
 	if Loopback(name) {
-		return true
+		return !forwarded
 	}
 	for _, allowed := range s.hosts() {
 		if saved := AllowedName(allowed); saved != "" && name == saved {
@@ -186,7 +200,9 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	get("/api/overview", func(*http.Request) (any, error) { return s.d.Overview(), nil })
-	get("/api/changes/diff", func(r *http.Request) (any, error) { return s.d.ChangeDiff(r.URL.Query().Get("id")) })
+	get("/api/changes/diff", func(r *http.Request) (any, error) {
+		return s.d.ChangeDiff(r.URL.Query().Get("id"), r.URL.Query().Get("version"))
+	})
 	get("/api/history/diff", func(r *http.Request) (any, error) { return s.d.HistoryDiff(r.URL.Query().Get("commit")) })
 	get("/api/library/file", func(r *http.Request) (any, error) { return s.d.File(r.URL.Query().Get("path")) })
 
@@ -322,10 +338,13 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		// A page on another site can make a browser call 127.0.0.1 under its own name.
 		// Refusing every name but this machine's stops that.
-		if !s.allowedHost(r.Host) {
+		if !s.allowedHost(r.Host, forwarded(r)) {
 			refusal := fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1.", r.Host)
+			if forwarded(r) {
+				refusal = fmt.Sprintf("Agent Hangar doesn't answer to %q from another device.", r.Host)
+			}
 			// Suggest only a name that, once saved, is the name this check compares.
-			if name := hostName(r.Host); name != "" && AllowedName(name) == name {
+			if name := hostName(r.Host); name != "" && AllowedName(name) == name && !Loopback(name) {
 				refusal += " If that name is yours, run this at a terminal on the machine: hangar allow " + name
 			}
 			writeJSON(w, http.StatusForbidden, api.Error{Error: refusal})
@@ -393,12 +412,15 @@ func respond(w http.ResponseWriter, handle func(r *http.Request) (any, error), r
 	writeJSON(w, http.StatusOK, value)
 }
 
-// sentence starts a message with a capital and ends it with a full stop.
+// sentence starts a message with a capital and ends it with a full stop. A message that
+// starts with a path or a file name keeps its case, since skills/up isn't Skills/up.
 func sentence(text string) string {
 	if text == "" {
 		return text
 	}
-	text = strings.ToUpper(text[:1]) + text[1:]
+	if first, _, _ := strings.Cut(text, " "); !strings.ContainsAny(first, "/.") {
+		text = strings.ToUpper(text[:1]) + text[1:]
+	}
 	if !strings.HasSuffix(text, ".") {
 		text += "."
 	}

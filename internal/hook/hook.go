@@ -75,8 +75,11 @@ var (
 	// request, like python -c "urlopen('http://localhost:4747/api/mode')", is caught too.
 	ownerURL    = regexp.MustCompile(`(?i)(?:://|localhost|127\.0\.0\.1|::1)[^\s'"]*` + ownerPath)
 	shellScript = regexp.MustCompile(`^(?:-[a-zA-Z]*c|/[cC]|-[cC]ommand)$`)
-	wrappers    = set("sudo", "env", "command", "exec", "nohup", "time")
-	shells      = set("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
+	wrappers    = set("sudo", "env", "command", "builtin", "exec", "nohup", "time", "noglob", "nocorrect")
+	// keywords open a command without being its program, like the do in a for loop. and, or,
+	// not and begin are fish's.
+	keywords = set("if", "then", "else", "elif", "while", "until", "do", "{", "!", "coproc", "and", "or", "not", "begin")
+	shells   = set("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
 	// Windows shells read the rest of the line as the script. POSIX shells read one argument.
 	restIsScript = set("pwsh", "powershell", "cmd")
 	requestTools = set("curl", "wget", "http", "https", "xh", "invoke-webrequest", "iwr", "invoke-restmethod", "irm")
@@ -108,7 +111,7 @@ func ownerDecision(words []string) bool {
 			return true
 		}
 	}
-	for len(words) > 0 && (wrappers[program(words[0])] || strings.HasPrefix(words[0], "-") || strings.Contains(words[0], "=")) {
+	for len(words) > 0 && (wrappers[program(words[0])] || keywords[words[0]] || strings.HasPrefix(words[0], "-") || strings.Contains(words[0], "=")) {
 		words = words[1:]
 	}
 	if len(words) == 0 {
@@ -116,13 +119,8 @@ func ownerDecision(words []string) bool {
 	}
 	name, args := program(words[0]), words[1:]
 	switch {
-	case name == "hangar" && len(args) > 0:
-		switch strings.ToLower(args[0]) {
-		case "accept", "rollback", "allow", "uninstall":
-			return true
-		case "mode":
-			return len(args) > 1 && (strings.EqualFold(args[1], "auto") || strings.EqualFold(args[1], "review"))
-		}
+	case name == "hangar":
+		return hangarDecision(args)
 	case shells[name]:
 		for i, arg := range args {
 			if shellScript.MatchString(arg) && i+1 < len(args) {
@@ -132,12 +130,35 @@ func ownerDecision(words []string) bool {
 				return Blocked(args[i+1]) != ""
 			}
 		}
+	case name == "eval":
+		return Blocked(strings.Join(args, " ")) != ""
+	case name == "xargs":
+		// Any later word may be the program xargs runs, so hangar anywhere after it counts.
+		for i, arg := range args {
+			if program(arg) == "hangar" && hangarDecision(args[i+1:]) {
+				return true
+			}
+		}
 	case requestTools[name]:
 		for _, arg := range args {
 			if ownerRoute.MatchString(unescaped(arg)) {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// hangarDecision reports whether hangar's arguments make an owner's decision.
+func hangarDecision(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch strings.ToLower(args[0]) {
+	case "accept", "rollback", "allow", "uninstall":
+		return true
+	case "mode":
+		return len(args) > 1 && (strings.EqualFold(args[1], "auto") || strings.EqualFold(args[1], "review"))
 	}
 	return false
 }

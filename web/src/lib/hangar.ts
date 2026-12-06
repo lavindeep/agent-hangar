@@ -177,9 +177,27 @@ export function transition(update: () => void, type?: string) {
 export const rowName = (id: string) => `row-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
 export function useRoute(): { tab: Tab; item: string | null } {
-  const hash = useSyncExternalStore(subscribeToHash, () => location.hash);
+  return routeOf(useSyncExternalStore(subscribeToHash, () => location.hash));
+}
+
+/** The address as it is now. The route a view renders from trails it while a view transition runs. */
+export const currentRoute = () => routeOf(location.hash);
+
+function routeOf(hash: string): { tab: Tab; item: string | null } {
   const [tab = "", item] = hash.replace(/^#\/?/, "").split("/");
   return { tab: isTab(tab) ? tab : "changes", item: item ? decode(item) : null };
+}
+
+/** Whether a media query matches, kept up to date. */
+export function useMedia(query: string) {
+  return useSyncExternalStore(
+    (changed) => {
+      const list = window.matchMedia(query);
+      list.addEventListener("change", changed);
+      return () => list.removeEventListener("change", changed);
+    },
+    () => window.matchMedia(query).matches,
+  );
 }
 
 function decode(part: string): string | null {
@@ -195,6 +213,26 @@ let decided = false;
 /** Notes that a decision ran, so focus on the body afterwards means its button went away. */
 export function noteDecision() {
   decided = true;
+}
+
+let movedTo: string | null = null;
+
+/**
+ * Replaces the address without a history entry, when the page moves on from a decided change or
+ * names the change it already shows. The owner opened nothing, so the notice stays.
+ */
+export function moveOn(to: string) {
+  if (location.hash === to) return;
+  movedTo = to;
+  history.replaceState(history.state, "", to);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+
+/** Whether the address is still the one moveOn last set, so the notice stays. Reading it clears it. */
+export function tookMoveOn() {
+  const was = movedTo === location.hash;
+  movedTo = null;
+  return was;
 }
 
 let followed = false;

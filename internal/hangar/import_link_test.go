@@ -17,6 +17,7 @@ func TestALinkCanBeAnyPageAddressPeopleCopy(t *testing.T) {
 		"https://git.example/team/-/repo.git":                                {"https://git.example/team/-/repo.git", ""},
 		"https://gitlab.com/g/repo/-/blob/main/examples/-/tree/pdf/SKILL.md": {"https://gitlab.com/g/repo", "main/examples/-/tree/pdf"},
 		"https://alice@git.example/team/repo/-/tree/main/skills/pdf":         {"https://alice@git.example/team/repo", "main/skills/pdf"},
+		"https://gitlab.com/g/repo/-/tree/main/skills/pdf?ref_type=heads":    {"https://gitlab.com/g/repo", "main/skills/pdf"},
 		"https://gitlab.com/g/repo/-/tree/main/two%0Alines/pdf":              {"https://gitlab.com/g/repo", "main/two\nlines/pdf"},
 	} {
 		repoURL, tree, _, err := parseLink(link)

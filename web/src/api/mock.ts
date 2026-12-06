@@ -26,9 +26,11 @@ function readLink(url: string) {
   // Only the first # counts, so a folder can hold one.
   const [address = "", fragment = ""] = url.trim().split(/#(.*)/s);
   if (!address || /\s/.test(address) || !/[:/@]/.test(address)) return null;
+  // A page address's ?query, such as GitLab's ?ref_type=heads, isn't part of the folder.
+  const [pagePath = ""] = address.split("?");
   const page =
-    /^https?:\/\/(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+(?:\/(.*))?)?\/?$/.exec(address) ??
-    /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/.exec(address);
+    /^https?:\/\/(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+(?:\/(.*))?)?\/?$/.exec(pagePath) ??
+    /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/.exec(pagePath);
   const parts = (page?.[3] ?? "").split("/").filter(Boolean);
   const inPage = (page?.[2] === "blob" ? parts.slice(0, -1) : parts).join("/");
   return {

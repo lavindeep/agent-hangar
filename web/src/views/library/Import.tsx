@@ -71,7 +71,8 @@ function stage(name: string, files: UploadFile[]): Staged {
 function fromPicker(picked: FileList): Staged {
   const files = [...picked];
   const top = files[0]?.webkitRelativePath.split("/")[0];
-  if (!top) return stage(files[0]?.name.replace(/\.[^.]+$/, "") ?? "", files.map((file) => ({ path: file.name, file })));
+  // Loose files don't say what the item is called. One Markdown file is named by stage.
+  if (!top) return stage("", files.map((file) => ({ path: file.name, file })));
   return stage(top, files.map((file) => ({ path: file.webkitRelativePath.slice(top.length + 1), file })));
 }
 
@@ -82,7 +83,7 @@ async function fromDrop(entries: FileSystemEntry[]): Promise<Staged> {
     return stage(first.name, nested.flat());
   }
   const files = (await Promise.all(entries.map((entry) => walk(entry, "")))).flat();
-  return stage(files[0]?.path.replace(/\.[^.]+$/, "") ?? "", files);
+  return stage("", files);
 }
 
 export function Import() {
@@ -251,7 +252,11 @@ function FromLink() {
         </span>
         <span className="text-sm text-muted">Agent Hangar copies it once, at its current commit, and never fetches updates from that repository.</span>
         <input
-          type="url"
+          // Not type="url": a browser refuses an address like git@host:owner/repo.git.
+          type="text"
+          inputMode="url"
+          autoCapitalize="off"
+          spellCheck={false}
           required
           value={url}
           onChange={(event) => setUrl(event.target.value)}

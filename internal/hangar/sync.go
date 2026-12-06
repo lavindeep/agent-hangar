@@ -251,21 +251,11 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 		hooks := hookFor(t.Layout.Tool)
 		switch t.Layout.Tool {
 		case tools.Claude:
-			path := filepath.Join(t.Dir, "settings.json")
-			if data, found := readSettings("claude.json"); found {
-				settings.MergeJSONFile(path, data, "settings/claude.json")
-			}
-			if hooks != nil {
-				settings.ClaudeHooks(path, hooks)
-			}
+			shared, _ := readSettings("claude.json")
+			settings.Claude(filepath.Join(t.Dir, "settings.json"), shared, hooks)
 		case tools.Codex:
-			config := filepath.Join(t.Dir, "config.toml")
-			if data, found := readSettings("codex.toml"); found {
-				settings.MergeTOMLFile(config, data, "settings/codex.toml")
-			}
-			if hooks != nil {
-				settings.CodexHooks(filepath.Join(t.Dir, "hooks.json"), config, hooks)
-			}
+			shared, _ := readSettings("codex.toml")
+			settings.Codex(filepath.Join(t.Dir, "hooks.json"), filepath.Join(t.Dir, "config.toml"), shared, hooks)
 		case tools.Antigravity:
 			path := filepath.Join(t.Dir, "config", "hooks.json")
 			if blocked := d.placer.ForeignParent(t.Dir, path); blocked != "" {

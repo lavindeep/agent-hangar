@@ -3,6 +3,7 @@ package hangar
 import (
 	"archive/zip"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -657,6 +658,9 @@ func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	}
 	if _, err := os.Stat(b.env.Dir + "/machine.json"); err == nil {
 		t.Fatal("beta still has its identity, so hangar init would refuse to run there again")
+	}
+	if _, err := os.Stat(b.env.lockPath()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the uninstall left the lock file: %v", err)
 	}
 	// A run that opened beta before the uninstall and waited for the lock finds nothing to do.
 	if _, err := b.lock(); !errors.Is(err, ErrNotSetUp) {

@@ -495,6 +495,25 @@ func TestAFollowedEditDoesNotOverwriteAnotherEdit(t *testing.T) {
 	}
 }
 
+func TestAFollowedDeletionLeavesANewFileInItsPlace(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, a.path(".claude/skills/review/notes/guide"), "Guide.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	b.must(os.RemoveAll(b.path(".claude/skills/review/notes")))
+	b.sync()
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+
+	write(t, filepath.Join(b.Folder(), "skills", "review", "notes"), "Beta's notes.\n")
+	b.sync()
+	if got := b.read(".claude/skills/review/notes"); got != "Beta's notes.\n" {
+		t.Fatalf("beta's edit was removed: %q", got)
+	}
+}
+
 func TestAFollowedEditInADeletedSkillStaysWithTheSkill(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

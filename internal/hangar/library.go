@@ -157,11 +157,11 @@ func (d *Hangar) advance(to string, l *local) error {
 		return err
 	}
 	superseded := d.superseded(edits, from, to)
-	edited := map[string]bool{}
+	edited, deleted := map[string]bool{}, map[string]bool{}
 	// kept holds the edits with content that stay, and the items they belong to.
 	kept, keptItems := map[string]bool{}, map[string]bool{}
 	for _, entry := range edits {
-		edited[entry.Path] = true
+		edited[entry.Path], deleted[entry.Path] = true, entry.Status == "deleted"
 		if entry.Status != "deleted" && !slices.Contains(superseded, entry.Path) {
 			kept[entry.Path], keptItems[itemOf(entry.Path)] = true, true
 		}
@@ -174,9 +174,12 @@ func (d *Hangar) advance(to string, l *local) error {
 	var checkout, remove []string
 	for _, path := range superseded {
 		// A superseded file that is now a folder goes, and the diff brings the folder's files.
-		if kind, _ := d.repo.Run("cat-file", "-t", to+":"+path); kind == "blob" {
+		// A followed deletion that is already gone here needs nothing, and whatever now
+		// sits at that path is a newer edit.
+		switch kind, _ := d.repo.Run("cat-file", "-t", to+":"+path); {
+		case kind == "blob":
 			checkout = append(checkout, path)
-		} else {
+		case !deleted[path]:
 			remove = append(remove, path)
 		}
 	}
@@ -229,7 +232,8 @@ func (d *Hangar) advance(to string, l *local) error {
 			return undo(err)
 		}
 		for dir := filepath.Dir(full); dir != d.repo.Dir; dir = filepath.Dir(dir) {
-			if os.Remove(dir) != nil {
+			// Only an empty folder goes. A file here is an edit.
+			if info, err := os.Lstat(dir); err != nil || !info.IsDir() || os.Remove(dir) != nil {
 				break
 			}
 		}

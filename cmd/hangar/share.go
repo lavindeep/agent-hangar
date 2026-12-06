@@ -168,36 +168,38 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 	if c.Share != nil && !mine {
 		return fmt.Errorf("the dashboard is already shared at %s. To share it somewhere else, first run: hangar share --off", c.Share.address())
 	}
-	config, err := served()
+	routes, err := served()
 	if err != nil {
 		return err
 	}
 	// share --off removes the forward, so share doesn't take over one the owner made.
-	if !mine && config.root(want) == want.target() {
+	if !mine && routes.root(want) == want.target() {
 		return fmt.Errorf("Tailscale already forwards %s to the dashboard, and hangar share didn't set that up. Nothing was changed. To let hangar share take over, first run: tailscale %s", want.address(), strings.Join(want.off(), " "))
 	}
-	if reason := config.taken(want); reason != "" {
+	if reason := routes.taken(want); reason != "" {
 		free := 8443
 		for ; ; free++ {
-			if _, used := config.TCP[strconv.Itoa(free)]; !used && free != *https {
+			if _, used := routes.TCP[strconv.Itoa(free)]; !used && free != *https {
 				break
 			}
 		}
 		return fmt.Errorf("%s. Nothing was changed. To share the dashboard on another port, run: hangar share --https %d", reason, free)
 	}
-	if mine {
-		want.Devices = c.Share.Devices
-	}
 	code, waiting := server.NewCode()
 	want.Code = waiting
 	// The record is saved before Tailscale forwards anything, so share --off can always find
-	// what share set up.
-	next := c
-	next.Share = &want
-	if err := saveConfig(env, next); err != nil {
+	// what share set up. A second share keeps the devices paired by then.
+	err = updateConfig(env, func(c *config) error {
+		if mine && c.Share != nil {
+			want.Devices = c.Share.Devices
+		}
+		c.Share = &want
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	if config.root(want) != want.target() {
+	if routes.root(want) != want.target() {
 		printed, problems, err := tailscale("serve", "--bg", fmt.Sprintf("--https=%d", want.HTTPS), want.target())
 		// Tailscale exits 0 when it only prints where to turn Serve on, so look at what it serves now.
 		now, readErr := served()
@@ -210,7 +212,14 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 				err = errors.New("it gave no reason")
 			}
 			reason := said(printed+problems, err)
-			if err := saveConfig(env, c); err != nil {
+			// A first share takes its record back. A second one leaves it, with only a new code.
+			err := updateConfig(env, func(c *config) error {
+				if !mine {
+					c.Share = nil
+				}
+				return nil
+			})
+			if err != nil {
 				return fmt.Errorf("Tailscale didn't start serving the dashboard, and the dashboard's settings couldn't be put back: %v. Run: hangar share --off. Tailscale said: %s", err, reason)
 			}
 			return fmt.Errorf("Tailscale didn't start serving the dashboard, and nothing was changed. Tailscale said: %s", reason)
@@ -232,30 +241,37 @@ func printCode(out io.Writer, s shared, code string) {
 // nothing gets in even when Tailscale can't be reached. The record stays until Tailscale no
 // longer forwards, so share --off can be run again.
 func stopSharing(env hangar.Env, out io.Writer) error {
-	c := loadConfig(env)
-	if c.Share == nil {
+	var s shared
+	err := updateConfig(env, func(c *config) error {
+		if c.Share != nil {
+			c.Share.Pairing = server.Pairing{}
+			s = *c.Share
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if s.Name == "" {
 		fmt.Fprintln(out, "The dashboard isn't shared from this machine.")
 		return nil
 	}
-	c.Share.Pairing = server.Pairing{}
-	if err := saveConfig(env, c); err != nil {
-		return err
-	}
-	s := *c.Share
 	fmt.Fprintf(out, "No device can use the dashboard at %s anymore.\n", s.address())
 	byHand := "tailscale " + strings.Join(s.off(), " ")
-	config, err := served()
+	routes, err := served()
 	if err != nil {
 		return fmt.Errorf("%w. If Tailscale still forwards %s to this machine, stop it with: %s", err, s.address(), byHand)
 	}
-	if config.root(s) == s.target() {
+	if routes.root(s) == s.target() {
 		if printed, problems, err := tailscale(s.off()...); err != nil {
 			return fmt.Errorf("Tailscale still forwards %s to this machine: %s. Stop it with: %s", s.address(), said(printed+problems, err), byHand)
 		}
 		fmt.Fprintf(out, "Tailscale no longer forwards %s to this machine.\n", s.address())
 	}
-	c.Share = nil
-	return saveConfig(env, c)
+	return updateConfig(env, func(c *config) error {
+		c.Share = nil
+		return nil
+	})
 }
 
 // pair prints a code that pairs one more device. It replaces a code that still waits.
@@ -265,7 +281,7 @@ func pair(env hangar.Env, out io.Writer) error {
 		return errNotShared
 	}
 	code, waiting := server.NewCode()
-	if err := changePairing(env, func(pairing *server.Pairing) { pairing.Code = waiting }); err != nil {
+	if err := changePairing(env, func(pairing *server.Pairing) error { pairing.Code = waiting; return nil }); err != nil {
 		return err
 	}
 	printCode(out, *c.Share, code)
@@ -303,8 +319,9 @@ func unpair(env hangar.Env, given string, out io.Writer) error {
 	if gone == nil {
 		return fmt.Errorf("no paired device matches %q. Run hangar devices to list them", given)
 	}
-	err = changePairing(env, func(pairing *server.Pairing) {
+	err = changePairing(env, func(pairing *server.Pairing) error {
 		pairing.Devices = slices.DeleteFunc(pairing.Devices, func(device server.Device) bool { return device.Hash == gone.Hash })
+		return nil
 	})
 	if err != nil {
 		return err

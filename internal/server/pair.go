@@ -21,10 +21,11 @@ type Pairing struct {
 	Devices []Device `json:"devices,omitempty"`
 }
 
-// Code is a one-time code as config.json keeps it.
+// Code is a one-time code as config.json keeps it, with the wrong codes heard while it waits.
 type Code struct {
 	Hash    string    `json:"hash"`
 	Expires time.Time `json:"expires"`
+	Wrong   int       `json:"wrong,omitempty"`
 }
 
 // Device is a paired device. Its cookie is on the device, and only the hash is kept here.
@@ -123,45 +124,38 @@ func deviceName(agent string, taken []Device) string {
 }
 
 // pair answers a device that isn't paired yet and sends a code. The right code, while it
-// waits, pairs the device: the cookie goes to the device and its hash to config.json. Every
-// refusal reads the same, so a guess learns nothing from it.
+// waits, pairs the device: the cookie goes to the device and its hash to config.json. The code
+// is checked and used up in one change to config.json, so the same code can't pair two devices
+// and a wrong try is counted even across a restart. Every refusal reads the same, so a guess
+// learns nothing from it.
 func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Code string `json:"code"`
 	}
 	_ = decode(r, &body)
-	refuse := func() {
-		writeJSON(w, http.StatusForbidden, api.Error{Error: "That code didn't work. A code works once, for 10 minutes. For a new one, run this at a terminal on the machine: hangar pair"})
-	}
-	s.pairOnce.Lock()
-	defer s.pairOnce.Unlock()
-	pairing := s.pairing()
-	if pairing == nil || pairing.Code == nil || time.Now().After(pairing.Code.Expires) {
-		refuse()
-		return
-	}
-	waiting := pairing.Code.Hash
-	if subtle.ConstantTimeCompare([]byte(hashed(typed(body.Code))), []byte(waiting)) != 1 {
-		if s.guessed != waiting {
-			s.guessed, s.guesses = waiting, 0
-		}
-		if s.guesses++; s.guesses >= codeTries {
-			_ = s.change(func(pairing *Pairing) {
-				if pairing.Code != nil && pairing.Code.Hash == waiting {
-					pairing.Code = nil
-				}
-			})
-		}
-		refuse()
-		return
-	}
 	secret := hex.EncodeToString(random(32))
-	err := s.change(func(pairing *Pairing) {
-		pairing.Code = nil
+	paired := false
+	err := s.change(func(pairing *Pairing) error {
+		code := pairing.Code
+		if code == nil || time.Now().After(code.Expires) {
+			return nil
+		}
+		if subtle.ConstantTimeCompare([]byte(hashed(typed(body.Code))), []byte(code.Hash)) != 1 {
+			if code.Wrong++; code.Wrong >= codeTries {
+				pairing.Code = nil
+			}
+			return nil
+		}
+		pairing.Code, paired = nil, true
 		pairing.Devices = append(pairing.Devices, Device{Name: deviceName(r.UserAgent(), pairing.Devices), Hash: hashed(secret), Paired: time.Now().UTC().Truncate(time.Second)})
+		return nil
 	})
-	if err != nil {
+	if err != nil && paired {
 		writeJSON(w, http.StatusInternalServerError, api.Error{Error: sentence("this device couldn't be paired: " + err.Error())})
+		return
+	}
+	if !paired {
+		writeJSON(w, http.StatusForbidden, api.Error{Error: "That code didn't work. A code works once, for 10 minutes. For a new one, run this at a terminal on the machine: hangar pair"})
 		return
 	}
 	// Browsers keep a cookie for 400 days at most, so a device pairs again after that.

@@ -155,7 +155,7 @@ A code works once, for 10 minutes, and five wrong tries use it up. For the next 
 
 The idea comes from [T3 Code](https://github.com/pingdotgg/t3code), which pairs each device with a one-time code instead of trusting the name it was opened under.
 
-When Tailscale already serves something at that address, `hangar share` changes nothing and names a free port. `hangar share --https 8443` then shares the dashboard at `https://<machine>.<tailnet>.ts.net:8443`. It never uses an address that Tailscale Funnel puts on the internet.
+When Tailscale already serves something at that address, `hangar share` changes nothing and names a free port. `hangar share --https 8443` then shares the dashboard at `https://<machine>.<tailnet>.ts.net:8443`. It never uses an address that Tailscale Funnel puts on the internet. A browser sends a paired device's cookie to every port of that name, so every other app Tailscale serves there can read it and act as that device. Share the dashboard on another port only when you trust those apps with it.
 
 Tailscale keeps serving the address after a restart. `hangar share --off` unpairs every device and stops Tailscale serving the address. It leaves everything else Tailscale serves as it is. `hangar uninstall` does the same.
 

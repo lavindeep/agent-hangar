@@ -33,19 +33,15 @@ type Server struct {
 	// and change saves a change to that. Both go to config.json on every call, so the owner's
 	// commands take effect without a restart.
 	pairing func() *Pairing
-	change  func(func(*Pairing)) error
+	change  func(func(*Pairing) error) error
 	token   string
 	// One change or sync at a time. The engine also holds a file lock against other processes.
 	// Other reads take neither, so the dashboard answers while a sync waits on the network.
 	// The engine replaces each file whole, so a read sees it before or after a change.
 	mu sync.Mutex
-	// One pairing at a time. guesses counts the wrong codes heard while the code guessed waits.
-	pairOnce sync.Mutex
-	guessed  string
-	guesses  int
 }
 
-func New(d *hangar.Hangar, assets fs.FS, pairing func() *Pairing, change func(func(*Pairing)) error) *Server {
+func New(d *hangar.Hangar, assets fs.FS, pairing func() *Pairing, change func(func(*Pairing) error) error) *Server {
 	return &Server{d: d, assets: assets, pairing: pairing, change: change, token: hex.EncodeToString(random(24))}
 }
 

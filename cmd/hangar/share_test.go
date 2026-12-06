@@ -12,8 +12,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
+	"github.com/lavindeep/agent-hangar/internal/server"
 )
 
 // standIn is a tailscale that answers from files in $TAILSCALE_STANDIN and lists each call in
@@ -308,4 +310,33 @@ func TestShareChangesNothingWhenTailscaleCannotServe(t *testing.T) {
 
 	write(t, servePortPath(env), "1")
 	refused("the dashboard isn't running", "hangar service install")
+}
+
+// A device pairs while hangar unpair runs. The change that waits for config.lock must start from
+// what the other saved, or the unpaired device comes back.
+func TestAChangeToPairingsWaitsForTheOtherAndKeepsIt(t *testing.T) {
+	env, _, _, _ := sharingWorld(t)
+	write(t, configPath(env), `{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 1, "devices": [{"name": "iPhone", "hash": "a"}]}}`)
+	unlock, err := lockConfig(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paired := make(chan error)
+	go func() {
+		paired <- changePairing(env, func(pairing *server.Pairing) error {
+			pairing.Devices = append(pairing.Devices, server.Device{Name: "Mac", Hash: "b"})
+			return nil
+		})
+	}()
+	// While the lock is held, hangar unpair saves its change.
+	time.Sleep(50 * time.Millisecond)
+	write(t, configPath(env), `{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 1}}`)
+	unlock()
+	if err := <-paired; err != nil {
+		t.Fatal(err)
+	}
+	devices := loadConfig(env).Share.Devices
+	if len(devices) != 1 || devices[0].Name != "Mac" {
+		t.Errorf("the pairing should keep the unpair it waited for and add only itself: %+v", devices)
+	}
 }

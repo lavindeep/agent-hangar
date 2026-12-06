@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,9 +21,11 @@ type sharedDashboard struct {
 func newSharedDashboard(pairing *Pairing) *sharedDashboard {
 	d := &sharedDashboard{pairing: pairing}
 	assets := fstest.MapFS{"index.html": {Data: []byte(`<html><head><meta name="hangar-token" content=""></head></html>`)}}
-	s := New(nil, assets, func() *Pairing { return d.pairing }, func(change func(*Pairing)) error {
-		change(d.pairing)
-		return nil
+	s := New(nil, assets, func() *Pairing { return d.pairing }, func(change func(*Pairing) error) error {
+		if d.pairing == nil {
+			return errors.New("not shared")
+		}
+		return change(d.pairing)
 	})
 	d.handler, d.token = s.Handler(), s.token
 	return d
@@ -128,7 +131,18 @@ func TestACodeStopsWorkingAfterFiveWrongTriesAndAfterTenMinutes(t *testing.T) {
 		t.Errorf("after five wrong tries the right code should no longer pair, got %d %+v", w.Code, d.pairing)
 	}
 
-	// A new code starts a new count.
+	// A new code starts a new count, and config.json keeps it, so a restart doesn't reset it.
+	code = d.code()
+	for try := 1; try <= 4; try++ {
+		d.pairWith("AAAA-AAAA")
+	}
+	if d.pairing.Code == nil || d.pairing.Code.Wrong != 4 {
+		t.Fatalf("config.json should count four wrong tries: %+v", d.pairing.Code)
+	}
+	restarted := newSharedDashboard(d.pairing)
+	if w := restarted.pairWith("AAAA-AAAA"); w.Code != http.StatusForbidden || d.pairing.Code != nil {
+		t.Errorf("the fifth wrong try after a restart should use the code up: %+v", d.pairing.Code)
+	}
 	code = d.code()
 	for try := 1; try <= 4; try++ {
 		d.pairWith("AAAA-AAAA")

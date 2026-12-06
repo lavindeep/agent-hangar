@@ -101,8 +101,49 @@ func loadConfig(env hangar.Env) config {
 	return c
 }
 
+// updateConfig changes config.json while it holds config.lock, so a change one program makes,
+// such as hangar unpair, isn't lost to another, such as a device pairing at the same moment.
+// When change fails, nothing is saved.
+func updateConfig(env hangar.Env, change func(*config) error) error {
+	unlock, err := lockConfig(env)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	c := loadConfig(env)
+	if err := change(&c); err != nil {
+		return err
+	}
+	return saveConfig(env, c)
+}
+
+// lockConfig holds config.lock. A change takes milliseconds, so a lock older than 10 seconds
+// belonged to a run that died.
+func lockConfig(env hangar.Env) (func(), error) {
+	path := filepath.Join(env.Dir, "config.lock")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			file.Close()
+			return func() { os.Remove(path) }, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+		if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > 10*time.Second {
+			os.Remove(path)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("another Agent Hangar run on this machine is changing its settings. Try again in a moment")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // saveConfig replaces config.json whole, because the background program reads it on every
-// request from another device and saves it when a device pairs.
+// request from another device.
 func saveConfig(env hangar.Env, c config) error {
 	data, _ := json.MarshalIndent(c, "", "  ")
 	temporary := configPath(env) + ".tmp"
@@ -126,18 +167,17 @@ func newServer(env hangar.Env, d *hangar.Hangar, assets fs.FS) *server.Server {
 			return &share.Pairing
 		}
 		return nil
-	}, func(change func(*server.Pairing)) error { return changePairing(env, change) })
+	}, func(change func(*server.Pairing) error) error { return changePairing(env, change) })
 }
 
-// changePairing saves a change to who may use the shared dashboard. It reads config.json first,
-// so a change the other program just saved isn't lost.
-func changePairing(env hangar.Env, change func(*server.Pairing)) error {
-	c := loadConfig(env)
-	if c.Share == nil {
-		return errNotShared
-	}
-	change(&c.Share.Pairing)
-	return saveConfig(env, c)
+// changePairing changes who may use the shared dashboard, as updateConfig does.
+func changePairing(env hangar.Env, change func(*server.Pairing) error) error {
+	return updateConfig(env, func(c *config) error {
+		if c.Share == nil {
+			return errNotShared
+		}
+		return change(&c.Share.Pairing)
+	})
 }
 
 var errNotShared = errors.New("the dashboard isn't shared from this machine. To share it, run: hangar share")

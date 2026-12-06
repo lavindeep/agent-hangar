@@ -257,7 +257,7 @@ func run(args []string) error {
 		}
 		name := server.AllowedName(rest[0])
 		if name == "" {
-			return fmt.Errorf("%s has no machine name in it. Give one name, like laptop.example.ts.net", rest[0])
+			return fmt.Errorf("%q isn't a machine name. Give one name, like laptop.example.ts.net, with a port or https:// if you like", rest[0])
 		}
 		if server.Loopback(name) {
 			return fmt.Errorf("the dashboard always answers to %s on this machine, so there is nothing to %s", name, command)

@@ -82,7 +82,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 ## Agents cannot accept
 
-`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
+`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
 
 ## Give one tool or machine something different
 
@@ -146,7 +146,7 @@ tailscale serve --bg 4747
 hangar allow <machine>.<tailnet>.ts.net
 ```
 
-Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone.
+Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone. `hangar allow` needs a person at a terminal, and `hangar disallow <name>` takes a name off the list.
 
 ## Stop using Agent Hangar
 

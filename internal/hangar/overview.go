@@ -372,6 +372,10 @@ func (d *Hangar) diff(from, to, path string) (api.Diff, error) {
 				file.Status = "added"
 			case strings.HasPrefix(line, "deleted file mode"):
 				file.Status = "deleted"
+			case line == "new mode 100755":
+				file.Mode = "+x"
+			case line == "new mode 100644":
+				file.Mode = "-x"
 			case strings.HasPrefix(line, "Binary files"), strings.HasPrefix(line, "GIT binary patch"):
 				file.Binary = true
 			case strings.HasPrefix(line, "+++ b/"):

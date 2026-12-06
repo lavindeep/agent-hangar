@@ -32,7 +32,7 @@ const target = (machine: string, tool: Tool): Target => ({
 });
 
 function file(path: string, status: DiffFile["status"], patch: string): DiffFile {
-  return { path, status, binary: false, patch: patch.trim() };
+  return { path, status, binary: false, patch: patch.trim(), mode: "" };
 }
 
 function initialState(now: number) {
@@ -653,7 +653,7 @@ function initialState(now: number) {
 +Ground every design in its subject before you choose a colour or a typeface.
 `,
         ),
-        { path: "skills/frontend-design/examples/cover.png", status: "added", binary: true, patch: "" },
+        { path: "skills/frontend-design/examples/cover.png", status: "added", binary: true, patch: "", mode: "" },
       ],
     },
     "2e7b310": {

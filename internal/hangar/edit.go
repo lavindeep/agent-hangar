@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path"
@@ -155,8 +156,8 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 		return errors.New("nothing was dropped")
 	}
 	name = strings.TrimSuffix(strings.TrimSpace(name), ".md")
-	if !safeName.MatchString(name) {
-		return fmt.Errorf("%q can't be a name. Use letters, digits, dots, dashes and underscores", name)
+	if problem := nameProblem(name); problem != "" {
+		return errors.New(problem)
 	}
 	release, err := d.lock()
 	if err != nil {
@@ -209,9 +210,43 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 	return err
 }
 
+// nameProblem says why name can't name a library item on every system, or returns "".
+func nameProblem(name string) string {
+	stem, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	device := len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && stem[3] >= '0' && stem[3] <= '9'
+	switch {
+	case !safeName.MatchString(name):
+		return fmt.Sprintf("%q can't be a name. Use letters, digits, dots, dashes and underscores", name)
+	case strings.HasSuffix(name, "."):
+		return fmt.Sprintf("%q ends with a dot, which Windows drops from a name. Pick a name without one", name)
+	case device || stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL":
+		return fmt.Sprintf("%q is reserved on Windows. Pick another name", name)
+	}
+	return ""
+}
+
 func (d *Hangar) mustBeNew(item string) error {
 	if d.rev(d.head()+":"+item) != "" {
 		return fmt.Errorf("%s is already in the library. Edit it in place, and the edit will wait here for you", item)
+	}
+	// macOS and Windows read two names that differ only in letter case as one name.
+	dir, base := path.Split(item)
+	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "--name-only", "-z", d.head(), "--", dir)
+	if err != nil {
+		return err
+	}
+	others := strings.Split(string(listing), "\x00")
+	entries, err := os.ReadDir(d.libraryPath(dir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, entry := range entries {
+		others = append(others, dir+entry.Name())
+	}
+	for _, other := range others {
+		if name := path.Base(other); name != base && strings.EqualFold(name, base) {
+			return fmt.Errorf("%s differs from %s only in letter case, which macOS and Windows read as the same name. Pick another name", item, dir+name)
+		}
 	}
 	if _, err := os.Lstat(d.libraryPath(item)); err == nil {
 		return fmt.Errorf("%s is already waiting for your review on this machine", item)
@@ -327,11 +362,14 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		return "", fmt.Errorf("couldn't read %s: %w", repoURL, err)
 	}
 	name := path.Base(folder)
-	if folder == "" || !safeName.MatchString(name) {
+	if folder == "" || nameProblem(name) != "" {
 		name = checks.Frontmatter(skillFile)["name"]
 	}
 	if !safeName.MatchString(name) {
 		return "", fmt.Errorf("couldn't work out the skill's name from %s", link)
+	}
+	if problem := nameProblem(name); problem != "" {
+		return "", errors.New(problem)
 	}
 	release, err := d.lock()
 	if err != nil {

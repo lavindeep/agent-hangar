@@ -309,7 +309,8 @@ func (s *Server) Handler() http.Handler {
 		// Refusing every name but this machine's stops that.
 		if !s.allowedHost(r.Host) {
 			refusal := fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1.", r.Host)
-			if name := AllowedName(hostName(r.Host)); name != "" {
+			// Suggest only a name that, once saved, is the name this check compares.
+			if name := hostName(r.Host); name != "" && AllowedName(name) == name {
 				refusal += " If that name is yours, run this at a terminal on the machine: hangar allow " + name
 			}
 			writeJSON(w, http.StatusForbidden, api.Error{Error: refusal})

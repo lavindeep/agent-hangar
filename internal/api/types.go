@@ -133,6 +133,8 @@ type HistoryEntry struct {
 	Items      []string  `json:"items"`
 	Kind       string    `json:"kind"`
 	RolledBack bool      `json:"rolledBack"`
+	// First is the commit that started the library. It can't be rolled back.
+	First bool `json:"first"`
 }
 
 type Diff struct {

@@ -102,7 +102,7 @@ export interface Change {
 }
 
 interface Check {
-  name: "secrets" | "skill-format" | "stale";
+  name: "secrets" | "skill-format" | "stale" | "settings" | "import";
   ok: boolean;
   /** One plain sentence. */
   detail: string;
@@ -169,9 +169,11 @@ export interface HistoryEntry {
   /** Machine the change came from, when it came from one. */
   machine: string | null;
   items: string[];
-  kind: "accept" | "rollback" | "assign" | "import" | "other";
+  kind: "accept" | "rollback" | "assign" | "other";
   /** True once a later entry rolled this one back. */
   rolledBack: boolean;
+  /** The commit that started the library. It can't be rolled back. */
+  first: boolean;
 }
 
 /** From GET /api/changes/diff and GET /api/history/diff. */

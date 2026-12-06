@@ -45,7 +45,7 @@ func TestSettingsPolish(t *testing.T) {
 		t.Fatalf("a settings file no tool reads should be reported, got %v", report.Problems)
 	}
 
-	if _, err := b.Uninstall(); err != nil {
+	if _, err := b.Uninstall(false); err != nil {
 		t.Fatal(err)
 	}
 	if got := b.read(".codex/config.toml"); got != bom+"[features]\nmemories = true\n" {

@@ -292,21 +292,10 @@ func (d *Hangar) ChangeDiff(id string) (api.Diff, error) {
 	if err != nil {
 		return api.Diff{}, err
 	}
-	var source string
-	if machine == d.id.ID {
-		// This machine's own snapshot is rebuilt at every sync, and the ref holds the last one pushed.
-		release, err := d.lock()
-		if err != nil {
-			return api.Diff{}, err
-		}
-		l := d.loadLocal()
-		s, err := d.survey(&l)
-		release()
-		if err != nil {
-			return api.Diff{}, err
-		}
-		source = s.Snapshot
-	} else {
+	// A read changes nothing, so this machine's diff comes from its last sync, as the list of
+	// changes does.
+	source := d.loadLocal().Snapshot
+	if machine != d.id.ID {
 		source = d.rev(pendingRef(machine))
 	}
 	if source == "" {

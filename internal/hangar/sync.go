@@ -133,6 +133,7 @@ func (d *Hangar) sync() (Report, error) {
 		}
 	}
 	s.State.Problems = orEmpty(append(problems, s.State.Problems...))
+	l.Snapshot = s.Snapshot
 	if err := writeJSON(d.statePath(), s.State); err != nil {
 		return Report{}, err
 	}

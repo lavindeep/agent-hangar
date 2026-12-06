@@ -268,6 +268,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", s.page)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A page on another site could frame the dashboard and trick the owner into clicking.
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		// A page on another site can make a browser call 127.0.0.1 under its own name.
 		// Refusing every name but this machine's stops that.
 		if !s.allowedHost(r.Host) {

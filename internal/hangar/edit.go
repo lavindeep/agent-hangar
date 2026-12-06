@@ -385,7 +385,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		rev = "FETCH_HEAD"
 	}
 	if err != nil {
-		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+		return "", fetchFailed(repoURL, err)
 	}
 	commit, err := src.Run("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
@@ -418,8 +418,8 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		if !found || !under || len(fields) != 4 || (fields[0] != "100644" && fields[0] != "100755") {
 			continue
 		}
-		if dir, base, nested := strings.Cut(rel, "/"); nested && base == "SKILL.md" {
-			inside = append(inside, dir)
+		if rel != "SKILL.md" && path.Base(rel) == "SKILL.md" {
+			inside = append(inside, prefix+path.Dir(rel))
 		}
 		local, copied := importPath(rel)
 		if !copied {
@@ -433,10 +433,15 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		}
 	}
 	if skillBlob == "" {
-		if len(inside) > 0 {
-			return "", fmt.Errorf("that folder holds %d skills: %s. Paste a link to one of them", len(inside), strings.Join(inside, ", "))
+		switch {
+		case len(inside) == 1:
+			return "", fmt.Errorf("there is no SKILL.md at that link. The one below it is in %s. Import %s instead", inside[0], linkTo(repoURL, tree != "", commit, inside[0]))
+		case len(inside) > 10:
+			return "", fmt.Errorf("that folder holds %d skills: %s and %d more. A link such as %s imports one of them", len(inside), strings.Join(inside[:10], ", "), len(inside)-10, linkTo(repoURL, tree != "", commit, inside[0]))
+		case len(inside) > 1:
+			return "", fmt.Errorf("that folder holds %d skills: %s. A link such as %s imports one of them", len(inside), strings.Join(inside, ", "), linkTo(repoURL, tree != "", commit, inside[0]))
 		}
-		return "", errors.New("there is no SKILL.md at that link, so it isn't a skill")
+		return "", errors.New("there is no SKILL.md at that link or in any folder under it, so it holds no skill. Paste a link to the folder that holds the skill's SKILL.md")
 	}
 	if total > scanLimit {
 		return "", fmt.Errorf("that skill holds more than %d MiB of files, the most Agent Hangar copies", scanLimit>>20)
@@ -450,10 +455,18 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		name = checks.Frontmatter(skillFile)["name"]
 	}
 	if !safeName.MatchString(name) {
-		return "", fmt.Errorf("couldn't work out the skill's name from %s", link)
+		given := fmt.Sprintf("its SKILL.md names it %q", name)
+		if name == "" {
+			given = "its SKILL.md gives no name"
+		}
+		if folder != "" {
+			given = fmt.Sprintf("its folder is %q and %s", path.Base(folder), given)
+		}
+		return "", fmt.Errorf("the skill has no name the library can use: %s. A name starts with an ASCII letter or digit, then may also hold dots, dashes and underscores. In a copy of the repository, put such a name on the name: line of its SKILL.md, commit it, and import from the copy", given)
 	}
+	// A folder name that fails here was swapped for the SKILL.md name above, so SKILL.md is what to fix.
 	if problem := nameProblem(name); problem != "" {
-		return "", errors.New(problem)
+		return "", fmt.Errorf("%s. In a copy of the repository, put that name on the name: line of its SKILL.md, commit it, and import from the copy", problem)
 	}
 	release, err := d.lock()
 	if err != nil {
@@ -539,6 +552,11 @@ func within(target, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// fetchFailed says what to check when git couldn't reach a repository.
+func fetchFailed(repoURL string, err error) error {
+	return fmt.Errorf("couldn't fetch %s. Check the address. For a private repository, Agent Hangar uses git's own login, so make sure git on this machine can clone it: %w", repoURL, err)
+}
+
 // parseLink splits a link into a repository address, the "ref/folder" part of a GitHub
 // page address like github.com/owner/repo/tree/main/skills/pdf, and a folder given as
 // "address#folder", which works for any git host.
@@ -570,6 +588,18 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 	return link, "", strings.Trim(folder, "/"), nil
 }
 
+// linkTo is a link to dir in the repository. A page link names the commit that was read,
+// since a branch name followed by a folder can read as a longer tag. The closing slash
+// keeps a space at the end of dir.
+func linkTo(repoURL string, page bool, commit, dir string) string {
+	link, err := url.Parse(repoURL)
+	if !page || err != nil {
+		return repoURL + "#" + dir + "/"
+	}
+	link.Path += "/tree/" + commit + "/" + dir
+	return link.String()
+}
+
 // findRef splits "ref/folder" from a GitHub page address into a ref to fetch and a folder.
 // A branch or tag name can hold slashes, so the longest one the repository has that starts
 // tree wins, and a branch beats a tag of the same name, as in git clone --branch. Otherwise
@@ -580,7 +610,7 @@ func findRef(repoURL, tree string) (ref, folder string, err error) {
 	}
 	refs, err := (gitx.Repo{}).Run("ls-remote", "--refs", "--", repoURL)
 	if err != nil {
-		return "", "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+		return "", "", fetchFailed(repoURL, err)
 	}
 	ref, folder, _ = strings.Cut(tree, "/")
 	best, bestIsBranch := "", false

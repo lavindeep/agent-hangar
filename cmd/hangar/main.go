@@ -91,26 +91,41 @@ type config struct {
 func configPath(env hangar.Env) string { return filepath.Join(env.Dir, "config.json") }
 
 func loadConfig(env hangar.Env) config {
+	c, _ := readConfig(env)
+	return c
+}
+
+// readConfig is loadConfig that also says when config.json is there but can't be read whole.
+func readConfig(env hangar.Env) (config, error) {
 	c := config{}
-	if data, err := os.ReadFile(configPath(env)); err == nil {
-		_ = json.Unmarshal(data, &c)
+	data, err := os.ReadFile(configPath(env))
+	if err == nil {
+		err = json.Unmarshal(data, &c)
+	} else if errors.Is(err, fs.ErrNotExist) {
+		err = nil
 	}
 	if c.Port == 0 {
 		c.Port = 4747
 	}
-	return c
+	if err != nil {
+		return c, fmt.Errorf("Agent Hangar couldn't read %s: %w. Fix the file, then try again", configPath(env), err)
+	}
+	return c, nil
 }
 
 // updateConfig changes config.json while it holds config.lock, so a change one program makes,
 // such as hangar unpair, isn't lost to another, such as a device pairing at the same moment.
-// When change fails, nothing is saved.
+// When config.json can't be read or change fails, nothing is saved.
 func updateConfig(env hangar.Env, change func(*config) error) error {
 	unlock, err := lockConfig(env)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	c := loadConfig(env)
+	c, err := readConfig(env)
+	if err != nil {
+		return err
+	}
 	if err := change(&c); err != nil {
 		return err
 	}

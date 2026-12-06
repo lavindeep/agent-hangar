@@ -342,18 +342,25 @@ func TestAChangeToPairingsWaitsForTheOtherAndKeepsIt(t *testing.T) {
 	}
 }
 
-// The owner left a typo in config.json. share --off must not replace it, or the record of what
+// The owner left a typo in config.json. No change may replace it, or the record of what
 // Tailscale forwards is lost before the owner can fix the typo and try again.
-func TestShareOffKeepsAConfigItCannotRead(t *testing.T) {
-	env := hangar.Env{Dir: t.TempDir()}
-	broken := `{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 4747},}`
-	if err := os.WriteFile(configPath(env), []byte(broken), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := stopSharing(env, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if got := read(t, configPath(env)); got != broken {
-		t.Errorf("config.json is now %s", got)
+func TestNoChangeReplacesAConfigItCannotRead(t *testing.T) {
+	for _, broken := range []string{
+		`{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 4747},}`,
+		`{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": "8443", "port": 4747}}`,
+	} {
+		env := hangar.Env{Dir: t.TempDir()}
+		if err := os.WriteFile(configPath(env), []byte(broken), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := stopSharing(env, io.Discard); err == nil {
+			t.Error("share --off went ahead with a config.json it couldn't read")
+		}
+		if err := changePairing(env, func(*server.Pairing) error { return nil }); err == nil {
+			t.Error("a pairing change went ahead with a config.json it couldn't read")
+		}
+		if got := read(t, configPath(env)); got != broken {
+			t.Errorf("config.json is now %s", got)
+		}
 	}
 }

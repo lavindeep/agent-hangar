@@ -31,11 +31,11 @@ func (s *Settings) problem(format string, args ...any) {
 	s.Problems = append(s.Problems, fmt.Sprintf(format, args...))
 }
 
-func (s *Settings) write(path string, content []byte, existed bool) {
+func (s *Settings) write(path string, content []byte, existed bool) bool {
 	if existed {
 		if err := s.Placer.Save(path); err != nil {
 			s.problem("couldn't back up %s, so Agent Hangar left it alone: %v", s.Placer.Show(path), err)
-			return
+			return false
 		}
 	}
 	mode := os.FileMode(0o600)
@@ -44,19 +44,20 @@ func (s *Settings) write(path string, content []byte, existed bool) {
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		s.problem("couldn't create %s: %v", s.Placer.Show(filepath.Dir(path)), err)
-		return
+		return false
 	}
 	temporary := path + ".hangar-tmp"
 	if err := os.WriteFile(temporary, content, mode); err != nil {
 		s.problem("couldn't write %s: %v", s.Placer.Show(path), err)
-		return
+		return false
 	}
 	if err := os.Rename(temporary, path); err != nil {
 		os.Remove(temporary)
 		s.problem("couldn't write %s: %v", s.Placer.Show(path), err)
-		return
+		return false
 	}
 	s.Changed = append(s.Changed, s.Placer.Show(path))
+	return true
 }
 
 // read returns a settings file's content and whether it exists. A file that exists but
@@ -71,40 +72,44 @@ func (s *Settings) read(path string) (content []byte, existed, ok bool) {
 }
 
 // JSON applies edit to the object in a JSON file and writes it back when the edit changed it.
-func (s *Settings) JSON(path string, edit func(root *Object)) {
+// It reports whether the file now holds the edit.
+func (s *Settings) JSON(path string, edit func(root *Object)) bool {
 	if IsLink(path) {
 		s.problem("%s is a link, so Agent Hangar won't write through it.", s.Placer.Show(path))
-		return
+		return false
 	}
 	original, existed, ok := s.read(path)
 	if !ok {
-		return
+		return false
 	}
 	root := NewObject()
 	if existed && len(bytes.TrimSpace(original)) > 0 {
 		decoded, err := Decode(original)
 		if err != nil {
 			s.problem("%s isn't valid JSON, so Agent Hangar left it alone. Fix it by hand.", s.Placer.Show(path))
-			return
+			return false
 		}
 		object, isObject := decoded.(*Object)
 		if !isObject {
 			s.problem("%s isn't a JSON object, so Agent Hangar left it alone.", s.Placer.Show(path))
-			return
+			return false
 		}
 		root = object
 	}
 	before, _ := marshal(root)
 	edit(root)
 	after, err := marshal(root)
-	if err != nil || bytes.Equal(before, after) {
-		return
+	if err != nil {
+		return false
+	}
+	if bytes.Equal(before, after) {
+		return true
 	}
 	content, err := indent(after)
 	if err != nil {
-		return
+		return false
 	}
-	s.write(path, content, existed)
+	return s.write(path, content, existed)
 }
 
 // TOMLEntry is one `key = value` under a table. An empty Table means the top of the file.
@@ -150,11 +155,13 @@ func tomlPart(part string) string {
 	return string(quoted)
 }
 
+// tomlValue writes a value as it goes after `key = ` on one line. A list that holds tables
+// can't be written that way.
 func tomlValue(value any) (string, bool) {
 	switch typed := value.(type) {
-	case bool, int64, float64, string:
-		out, _ := marshal(typed)
-		return string(out), true
+	case string:
+		out, _ := marshal(typed) // a JSON string is a TOML basic string, once DEL is escaped
+		return strings.ReplaceAll(string(out), "\x7f", `\u007F`), true
 	case []any:
 		parts := make([]string, 0, len(typed))
 		for _, item := range typed {
@@ -165,8 +172,49 @@ func tomlValue(value any) (string, bool) {
 			parts = append(parts, part)
 		}
 		return "[" + strings.Join(parts, ", ") + "]", true
+	case map[string]any:
+		return "", false
 	}
-	return "", false
+	// Numbers, booleans, dates and times, written so 1.0 stays a float.
+	out, err := toml.Marshal(map[string]any{"v": value})
+	line, found := strings.CutPrefix(strings.TrimSuffix(string(out), "\n"), "v = ")
+	if err != nil || !found || strings.Contains(line, "\n") {
+		return "", false
+	}
+	return line, true
+}
+
+func sameEntries(a, b []TOMLEntry) bool {
+	return slices.EqualFunc(a, b, func(x, y TOMLEntry) bool {
+		return slices.Equal(x.Table, y.Table) && x.Key == y.Key && sameTOML(x.Value, y.Value)
+	})
+}
+
+// sameTOML compares two parsed values as TOML writes them, so 1 and 1.0 differ and nan
+// equals nan.
+func sameTOML(a, b any) bool {
+	switch typedA := a.(type) {
+	case []any:
+		typedB, isList := b.([]any)
+		return isList && slices.EqualFunc(typedA, typedB, sameTOML)
+	case map[string]any:
+		typedB, isTable := b.(map[string]any)
+		if !isTable || len(typedA) != len(typedB) {
+			return false
+		}
+		for key, value := range typedA {
+			if other, found := typedB[key]; !found || !sameTOML(value, other) {
+				return false
+			}
+		}
+		return true
+	}
+	textA, plainA := tomlValue(a)
+	textB, plainB := tomlValue(b)
+	if plainA && plainB {
+		return textA == textB
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 func isTOMLHeader(line string) bool { return strings.HasPrefix(strings.TrimLeft(line, " \t"), "[") }
@@ -318,10 +366,16 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 	text := string(original)
 	var done []TOMLEntry
 	for _, edit := range edits {
-		next, after, held, failed := editTOML(text, current, done, edit)
+		next, after, held, unwritable, failed := editTOML(text, current, done, edit)
+		if len(unwritable) > 0 {
+			s.problem("Agent Hangar can't write %s in %s, because it holds tables inside a list, so it applied none of %s to %s.",
+				strings.Join(unwritable, ", "), edit.Name, edit.Name, s.Placer.Show(path))
+		}
 		if len(failed) > 0 {
 			s.problem("couldn't change %s in %s without breaking it, so Agent Hangar applied none of %s. Check how those keys are written there, then try again.",
 				strings.Join(failed, ", "), s.Placer.Show(path), edit.Name)
+		}
+		if len(unwritable) > 0 || len(failed) > 0 {
 			continue
 		}
 		text, current, done = next, after, held
@@ -333,12 +387,12 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 
 // editTOML makes one edit to text, whose parsed form is current. Every step is checked by
 // parsing the result, and the entries in done, set by earlier edits, must keep their values.
-// It returns the keys it couldn't change.
-func editTOML(text string, current map[string]any, done []TOMLEntry, edit TOMLEdit) (string, map[string]any, []TOMLEntry, []string) {
-	var failed []string
+// It returns the keys whose values it can't write and the keys it couldn't change.
+func editTOML(text string, current map[string]any, done []TOMLEntry, edit TOMLEdit) (string, map[string]any, []TOMLEntry, []string, []string) {
+	var unwritable, failed []string
 	holds := func(data map[string]any, entries []TOMLEntry) bool {
 		for _, entry := range entries {
-			if value, found := tomlLookup(data, entry); !found || !reflect.DeepEqual(value, entry.Value) {
+			if value, found := tomlLookup(data, entry); !found || !sameTOML(value, entry.Value) {
 				return false
 			}
 		}
@@ -357,7 +411,7 @@ func editTOML(text string, current map[string]any, done []TOMLEntry, edit TOMLEd
 		}
 		attempt := dropTOML(text, table)
 		result := map[string]any{}
-		if toml.Unmarshal([]byte(attempt), &result) == nil && reflect.DeepEqual(FlattenTOML(result), rest) {
+		if toml.Unmarshal([]byte(attempt), &result) == nil && sameEntries(FlattenTOML(result), rest) {
 			text, current = attempt, result
 		} else {
 			failed = append(failed, self.name())
@@ -370,7 +424,7 @@ func editTOML(text string, current map[string]any, done []TOMLEntry, edit TOMLEd
 		}
 		value, plain := tomlValue(entry.Value)
 		if !plain {
-			failed = append(failed, entry.name())
+			unwritable = append(unwritable, entry.name())
 			continue
 		}
 		attempt := setTOML(text, entry, value)
@@ -381,7 +435,7 @@ func editTOML(text string, current map[string]any, done []TOMLEntry, edit TOMLEd
 			failed = append(failed, entry.name())
 		}
 	}
-	return text, current, done, failed
+	return text, current, done, unwritable, failed
 }
 
 // ---------------------------------------------------------------- Agent Hangar's own hooks
@@ -733,14 +787,14 @@ func (s *Settings) codexHooks(hooksPath string, hooks []Hook) []TOMLEntry {
 		hooks = wrapped
 	}
 	var positions map[string]int
-	s.JSON(hooksPath, func(root *Object) {
+	placed := s.JSON(hooksPath, func(root *Object) {
 		current, _ := root.Get("hooks")
 		var merged *Object
 		merged, positions = withHooks(current, hooks)
 		root.Set("hooks", merged)
 	})
-	if positions == nil {
-		return nil // Editing stopped before the hooks could be placed.
+	if !placed {
+		return nil
 	}
 	var trust []TOMLEntry
 	for _, hook := range hooks {

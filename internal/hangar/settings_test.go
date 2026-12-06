@@ -136,3 +136,29 @@ func TestSharedCodexSettingsApplyWholeAndKeepComments(t *testing.T) {
 		t.Fatalf("the key that blocks settings/codex.toml should be reported, got %v", report.Problems)
 	}
 }
+
+func TestSharedCodexSettingsKeepTheirTypes(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".codex/config.toml": ""})
+	shared := "temperature = 1.0\ntop_p = 0.0\nweights = [1.0, 0.5]\nrelease_date = 2026-01-01\nlimit = inf\n"
+	write(t, filepath.Join(a.Folder(), "settings", "codex.toml"), shared)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "settings/codex.toml")}, nil))
+	report := b.sync()
+	got := b.read(".codex/config.toml")
+	for _, want := range strings.Split(strings.TrimSpace(shared), "\n") {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in config.toml, problems %v:\n%s", want, report.Problems, got)
+		}
+	}
+
+	// A value Agent Hangar can't write is blamed on the library's file.
+	write(t, filepath.Join(a.Folder(), "settings", "codex.toml"), "[[workers]]\nname = \"new\"\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "settings/codex.toml")}, nil))
+	report = b.sync()
+	if problems := strings.Join(report.Problems, "\n"); !strings.Contains(problems, "workers in settings/codex.toml") {
+		t.Fatalf("the value Agent Hangar can't write should be named in settings/codex.toml, got %v", report.Problems)
+	}
+}

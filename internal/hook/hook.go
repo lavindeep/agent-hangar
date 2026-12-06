@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
@@ -20,7 +21,7 @@ func SessionStart(d *hangar.Hangar) []string {
 	return notice(d.Sync())
 }
 
-const ownerRule = "Agent Hangar: accepting or rolling back a change, switching the mode, and uninstalling Agent Hangar are the owner's decisions. " +
+const ownerRule = "Agent Hangar: accepting or rolling back a change, switching the mode, letting the dashboard answer to another name, and uninstalling Agent Hangar are the owner's decisions. " +
 	"Do not make them yourself or look for another way to do them. Tell the owner when something waits for them."
 
 func notice(report hangar.Report, err error) []string {
@@ -58,17 +59,18 @@ func WriteSessionStart(out io.Writer, tool string, lines []string) {
 	}
 }
 
-// Accepting, rolling back, switching modes and uninstalling are the owner's decisions. The
-// command line also refuses them without a terminal, so this guard is the second of two
-// checks, and its message is the instruction an agent needs.
-const refusal = "Agent Hangar guard: accepting or rolling back a change, switching the mode, and uninstalling Agent Hangar are the owner's decisions, and an agent must not make them. " +
-	"Tell the owner what is waiting and that they can review it in the Agent Hangar dashboard. Do not look for another way to do it."
+// Accepting, rolling back, switching modes, allowing a dashboard name and uninstalling are the
+// owner's decisions. The command line also refuses them without a terminal, so this guard is
+// the second of two checks, and its message is the instruction an agent needs.
+const refusal = "Agent Hangar guard: accepting or rolling back a change, switching the mode, letting the dashboard answer to another name, and uninstalling Agent Hangar are the owner's decisions, and an agent must not make them. " +
+	"Tell the owner what you tried to do and ask them to decide. Do not look for another way to do it."
 
 // ownerPath is a dashboard route that makes an owner's decision.
 const ownerPath = `/api/(?:changes/accept|changes/accept-separate|history/rollback|mode|assign/instructions|assign/only|import/files|import/link)(?:$|[^\w/.-])`
 
 var (
-	ownerRoute = regexp.MustCompile(ownerPath)
+	ownerRoute    = regexp.MustCompile(ownerPath)
+	percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 	// ownerURL is an owner route with a host or scheme before it, so a script that builds a
 	// request, like python -c "urlopen('http://localhost:4747/api/mode')", is caught too.
 	ownerURL    = regexp.MustCompile(`(?i)(?:://|localhost|127\.0\.0\.1|::1)[^\s'"]*` + ownerPath)
@@ -102,7 +104,7 @@ func Blocked(command string) string {
 
 func ownerDecision(words []string) bool {
 	for _, word := range words {
-		if ownerURL.MatchString(word) {
+		if ownerURL.MatchString(unescaped(word)) {
 			return true
 		}
 	}
@@ -116,7 +118,7 @@ func ownerDecision(words []string) bool {
 	switch {
 	case name == "hangar" && len(args) > 0:
 		switch strings.ToLower(args[0]) {
-		case "accept", "rollback", "uninstall":
+		case "accept", "rollback", "allow", "uninstall":
 			return true
 		case "mode":
 			return len(args) > 1 && (strings.EqualFold(args[1], "auto") || strings.EqualFold(args[1], "review"))
@@ -132,12 +134,25 @@ func ownerDecision(words []string) bool {
 		}
 	case requestTools[name]:
 		for _, arg := range args {
-			if ownerRoute.MatchString(arg) {
+			if ownerRoute.MatchString(unescaped(arg)) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// unescaped decodes the percent escapes of letters, digits and -._~, which the server decodes
+// before it routes a request, so /api/%6dode reads as /api/mode. An escaped / stays escaped,
+// because the server doesn't route it as a separator.
+func unescaped(word string) string {
+	return percentEscape.ReplaceAllStringFunc(word, func(escape string) string {
+		value, _ := strconv.ParseUint(escape[1:], 16, 8)
+		if c := byte(value); c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-._~", c) >= 0 {
+			return string(c)
+		}
+		return escape
+	})
 }
 
 // program is the name a command runs, without its folder or .exe.

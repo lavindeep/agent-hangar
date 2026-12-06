@@ -585,6 +585,38 @@ func TestAToolAndAMachineChoiceThatDisagreeAskTheOwner(t *testing.T) {
 	}
 }
 
+func TestALongRunKeepsTheLock(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	release, err := a.lock()
+	a.must(err)
+	// The first run has held the lock for longer than any timeout and is still working.
+	old := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(filepath.Join(a.env.Dir, "hangar.lock"), old, old)
+	second := make(chan func())
+	go func() {
+		next, err := a.lock()
+		if err != nil {
+			t.Error(err)
+		}
+		second <- next
+	}()
+	select {
+	case next := <-second:
+		next()
+		release()
+		t.Fatal("a second run took the lock while the first still held it")
+	case <-time.After(time.Second):
+	}
+	release()
+	select {
+	case next := <-second:
+		next()
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second run didn't get the lock after the first let go")
+	}
+}
+
 func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
@@ -624,6 +656,9 @@ func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	}
 	if _, err := os.Stat(b.env.Dir + "/machine.json"); err == nil {
 		t.Fatal("beta still has its identity, so hangar init would refuse to run there again")
+	}
+	if _, err := os.Stat(b.env.lockPath()); err == nil {
+		t.Fatal("the lock file stayed, so Agent Hangar's folder can't be removed")
 	}
 	if got := b.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
 		t.Fatalf("the instructions didn't survive deleting Agent Hangar's folder: %q", got)

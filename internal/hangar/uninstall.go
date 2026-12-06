@@ -23,7 +23,13 @@ func (d *Hangar) Uninstall() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer func() {
+		release()
+		// Once this machine's identity is gone, there is nothing left for the lock to guard.
+		if _, err := os.Stat(d.env.identityPath()); errors.Is(err, fs.ErrNotExist) {
+			os.Remove(d.env.lockPath())
+		}
+	}()
 	var problems []string
 	settings := place.Settings{Placer: d.placer}
 	for _, t := range d.targets(d.loadLocal()) {

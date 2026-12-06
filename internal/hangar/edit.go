@@ -464,8 +464,9 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		}
 		return "", fmt.Errorf("the skill has no name the library can use: %s. A name starts with an ASCII letter or digit, then may also hold dots, dashes and underscores. In a copy of the repository, put such a name on the name: line of its SKILL.md, commit it, and import from the copy", given)
 	}
+	// A folder name that fails here was swapped for the SKILL.md name above, so SKILL.md is what to fix.
 	if problem := nameProblem(name); problem != "" {
-		return "", errors.New(problem)
+		return "", fmt.Errorf("%s. In a copy of the repository, put that name on the name: line of its SKILL.md, commit it, and import from the copy", problem)
 	}
 	release, err := d.lock()
 	if err != nil {

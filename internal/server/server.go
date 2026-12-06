@@ -117,9 +117,9 @@ func hostName(host string) string {
 // differently.
 var savedAddress = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:([a-zA-Z0-9._-]+)|\[([^\]]*)\])(?::[0-9]+)?/?$`)
 
-// savedName is the machine name in what hangar allow saved, or "" when it isn't one. An IPv6
-// address must be one a browser accepts, and is written the way hostName writes it.
-func savedName(saved string) string {
+// AllowedName is the machine name in a name given to hangar allow, or "" when it isn't one. An
+// IPv6 address must be one a browser accepts, and is written the way hostName writes it.
+func AllowedName(saved string) string {
 	address := strings.TrimSpace(saved)
 	if match := savedAddress.FindStringSubmatch(address); match != nil {
 		if match[1] != "" {
@@ -134,13 +134,18 @@ func savedName(saved string) string {
 	return ip.String()
 }
 
+// Loopback reports whether name reaches only this machine. The dashboard always answers to it.
+func Loopback(name string) bool {
+	return name == "127.0.0.1" || name == "localhost" || name == "::1"
+}
+
 func (s *Server) allowedHost(host string) bool {
 	name := hostName(host)
-	if name == "127.0.0.1" || name == "localhost" || name == "::1" {
+	if Loopback(name) {
 		return true
 	}
 	for _, allowed := range s.hosts() {
-		if saved := savedName(allowed); saved != "" && name == saved {
+		if saved := AllowedName(allowed); saved != "" && name == saved {
 			return true
 		}
 	}
@@ -316,12 +321,10 @@ func (s *Server) Handler() http.Handler {
 		// A page on another site can make a browser call 127.0.0.1 under its own name.
 		// Refusing every name but this machine's stops that.
 		if !s.allowedHost(r.Host) {
-			refusal := fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1", r.Host)
+			refusal := fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1.", r.Host)
 			// Suggest only a name that, once saved, is the name this check compares.
-			if name := hostName(r.Host); name != "" && savedName(name) == name {
-				refusal += ", or run: hangar allow " + name
-			} else {
-				refusal += "."
+			if name := hostName(r.Host); name != "" && AllowedName(name) == name {
+				refusal += " If that name is yours, run this at a terminal on the machine: hangar allow " + name
 			}
 			writeJSON(w, http.StatusForbidden, api.Error{Error: refusal})
 			return

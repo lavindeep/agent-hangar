@@ -125,7 +125,7 @@ func TestJSONSetsItsKeysAndKeepsTheRestInOrder(t *testing.T) {
 	path := write(t, filepath.Join(p.Home, ".claude", "settings.json"),
 		"{\n  \"zebra\": 1,\n  \"theme\": \"light\",\n  \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n  \"apple\": \"<b>&\"\n}\n")
 	s := Settings{Placer: p}
-	s.MergeJSONFile(path, []byte(`{"theme": "dark", "permissions": {"defaultMode": "plan"}}`), "settings/claude.json")
+	s.Claude(path, []byte(`{"theme": "dark", "permissions": {"defaultMode": "plan"}}`), nil)
 	if len(s.Problems) != 0 {
 		t.Fatal(s.Problems)
 	}
@@ -137,13 +137,13 @@ func TestJSONSetsItsKeysAndKeepsTheRestInOrder(t *testing.T) {
 
 	// A second run changes nothing and writes nothing.
 	s = Settings{Placer: p}
-	s.MergeJSONFile(path, []byte(`{"theme": "dark"}`), "settings/claude.json")
+	s.Claude(path, []byte(`{"theme": "dark"}`), nil)
 	if len(s.Changed) != 0 {
 		t.Fatal("an unchanged settings file was written again")
 	}
 
 	broken := write(t, filepath.Join(p.Home, ".claude", "broken.json"), "{not json")
-	s.MergeJSONFile(broken, []byte(`{"theme": "dark"}`), "settings/claude.json")
+	s.Claude(broken, []byte(`{"theme": "dark"}`), nil)
 	if len(s.Problems) != 1 || read(t, broken) != "{not json" {
 		t.Fatal("a settings file that isn't valid JSON should be reported and left alone")
 	}
@@ -154,7 +154,7 @@ func TestTOMLSetsKeysAndKeepsCommentsAndOtherTables(t *testing.T) {
 	path := write(t, filepath.Join(p.Home, ".codex", "config.toml"),
 		"model = \"gpt\" # mine\n\n[features]\nmemories = true\nweb = true\n\n[projects.'C:\\Users\\me']\ntrust_level = \"trusted\"\n")
 	s := Settings{Placer: p}
-	s.MergeTOMLFile(path, []byte("approval = \"never\"\n[features]\nmemories = false\n[memories]\nuse_memories = false\n"), "settings/codex.toml")
+	s.Codex(filepath.Join(p.Home, ".codex", "hooks.json"), path, []byte("approval = \"never\"\n[features]\nmemories = false\n[memories]\nuse_memories = false\n"), nil)
 	if len(s.Problems) != 0 {
 		t.Fatal(s.Problems)
 	}
@@ -186,7 +186,7 @@ func TestHooksKeepTheOwnersHooksAndReplaceOutdatedHangarOnes(t *testing.T) {
 			{"type": "command", "command": "echo also mine"}]}],
 		"Stop": [{"hooks": [{"type": "command", "command": "echo done"}]}]}}`)
 	s := Settings{Placer: p}
-	s.ClaudeHooks(path, hooks("/new/hangar"))
+	s.Claude(path, nil, hooks("/new/hangar"))
 	got := read(t, path)
 	for _, want := range []string{"echo mine", "echo also mine", "echo done", `/new/hangar\" hook guard`, `/new/hangar\" hook session-start`} {
 		if !strings.Contains(got, want) {
@@ -198,7 +198,7 @@ func TestHooksKeepTheOwnersHooksAndReplaceOutdatedHangarOnes(t *testing.T) {
 	}
 
 	s = Settings{Placer: p}
-	s.ClaudeHooks(path, hooks("/new/hangar"))
+	s.Claude(path, nil, hooks("/new/hangar"))
 	if len(s.Changed) != 0 {
 		t.Fatal("installing the same hooks twice rewrote the file")
 	}
@@ -210,7 +210,7 @@ func TestCodexHooksAreRecordedAsTrustedAtTheirPositions(t *testing.T) {
 		`{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}`)
 	configPath := filepath.Join(p.Home, ".codex", "config.toml")
 	s := Settings{Placer: p}
-	s.CodexHooks(hooksPath, configPath, hooks("/bin/hangar"))
+	s.Codex(hooksPath, configPath, nil, hooks("/bin/hangar"))
 	if len(s.Problems) != 0 {
 		t.Fatal(s.Problems)
 	}
@@ -274,5 +274,25 @@ func TestRemovingCodexHooksCarriesTheOwnersTrustToItsNewPosition(t *testing.T) {
 	}
 	if got := config.Hooks.State[key+"0:0"].TrustedHash; got != "sha256:mine" {
 		t.Fatalf("the owner's hook moved to position 0 and should keep its trust there, got %q", got)
+	}
+}
+
+func TestRemovingCodexHooksLeavesHooksAloneWhenConfigCantBeRead(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs a file this user can't read")
+	}
+	p := placer(t)
+	original := `{"hooks": {"SessionStart": [
+		{"hooks": [{"type": "command", "command": "\"/bin/hangar\" hook session-start --tool codex", "timeout": 15}]},
+		{"hooks": [{"type": "command", "command": "echo mine"}]}]}}`
+	hooksPath := write(t, filepath.Join(p.Home, ".codex", "hooks.json"), original)
+	configPath := write(t, filepath.Join(p.Home, ".codex", "config.toml"), "")
+	if err := os.Chmod(configPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	s := Settings{Placer: p}
+	s.RemoveCodexHooks(hooksPath, configPath)
+	if len(s.Problems) != 1 || read(t, hooksPath) != original {
+		t.Fatalf("hooks.json should stay as it was until config.toml can be read, got %v", s.Problems)
 	}
 }

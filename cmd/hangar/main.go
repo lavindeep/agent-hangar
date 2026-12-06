@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -60,6 +61,8 @@ Other
   hangar sync                 Sync this machine now.
   hangar serve                Run the background program in this terminal.
   hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
+                              Needs a person at a terminal.
+  hangar disallow <name>      Stop the dashboard answering to a name you allowed.
   hangar service uninstall    Stop running in the background until hangar service install.
   hangar uninstall            Take Agent Hangar off this machine. Each tool keeps its files.
                               Needs a person at a terminal.
@@ -227,6 +230,9 @@ func run(args []string) error {
 		if err := ownerOnly("rollback"); err != nil {
 			return err
 		}
+		if err := d.CanRollBack(rest[0]); err != nil {
+			return err
+		}
 		diff, err := d.HistoryDiff(rest[0])
 		if err != nil {
 			return err
@@ -274,18 +280,42 @@ func run(args []string) error {
 	case "serve":
 		return serve(env, d, rest)
 	case "open":
-		return open(env)
-	case "allow":
+		return open(env, d)
+	case "allow", "disallow":
 		if len(rest) != 1 {
 			return errors.New("give one name, like laptop.example.ts.net")
 		}
+		name := server.AllowedName(rest[0])
+		if name == "" {
+			return fmt.Errorf("%q isn't a machine name. Give one name, like laptop.example.ts.net, with a port or https:// if you like", rest[0])
+		}
+		if server.Loopback(name) {
+			return fmt.Errorf("the dashboard always answers to %s on this machine, so there is nothing to %s", name, command)
+		}
+		// Anyone who can open an allowed name can accept changes, so only the owner adds one.
+		if command == "allow" {
+			if err := ownerOnly("allow"); err != nil {
+				return err
+			}
+		}
 		c := loadConfig(env)
-		c.Hosts = append(c.Hosts, strings.ToLower(rest[0]))
+		before := len(c.Hosts)
+		c.Hosts = slices.DeleteFunc(c.Hosts, func(host string) bool { return server.AllowedName(host) == name })
+		if command == "disallow" && len(c.Hosts) == before {
+			return fmt.Errorf("the dashboard doesn't answer to %s. The names it answers to are in %s", rest[0], configPath(env))
+		}
+		if command == "allow" {
+			c.Hosts = append(c.Hosts, name)
+		}
 		data, _ := json.MarshalIndent(c, "", "  ")
 		if err := os.WriteFile(configPath(env), append(data, '\n'), 0o600); err != nil {
 			return err
 		}
-		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d\n", rest[0], c.Port)
+		if command == "disallow" {
+			fmt.Printf("The dashboard no longer answers to %s.\n", name)
+			return nil
+		}
+		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d. To undo this: hangar disallow %[1]s\n", name, c.Port)
 		return nil
 	case "uninstall":
 		return uninstall(env, d)
@@ -526,6 +556,9 @@ func changes(d *hangar.Hangar) error {
 	}
 	for index, change := range overview.Changes {
 		what := "edited on " + names[change.Machine]
+		if change.Version == "deleted" {
+			what = "deleted on " + names[change.Machine]
+		}
 		if change.Origin == "found" {
 			what = "found on " + names[change.Machine] + ", not from the library"
 			if change.InLibrary {
@@ -703,7 +736,12 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 		defer cancel()
 		_ = httpServer.Shutdown(shutdown)
 	}()
-	fmt.Printf("Agent Hangar is running. Dashboard: http://127.0.0.1:%d\n", *port)
+	// hangar open reads the port from here, since --port may differ from config.json. The file
+	// stays after serve stops, because a newer serve may have written it, and open checks the
+	// port before it trusts it.
+	listening := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	_ = os.WriteFile(servePortPath(env), []byte(listening), 0o600)
+	fmt.Printf("Agent Hangar is running. Dashboard: http://127.0.0.1:%s\n", listening)
 	if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -711,14 +749,38 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 	return nil
 }
 
-func open(env hangar.Env) error {
-	address := fmt.Sprintf("http://127.0.0.1:%d", loadConfig(env).Port)
-	client := http.Client{Timeout: 2 * time.Second}
-	response, err := client.Get(address + "/api/overview")
-	if err != nil {
-		return errors.New("Agent Hangar isn't running in the background on this machine. Start it with: hangar service install")
+func servePortPath(env hangar.Env) string { return filepath.Join(env.Dir, "serve.port") }
+
+// open opens the dashboard of this machine's running hangar serve, after it checks that the
+// program on the port is Agent Hangar for this machine and not another web server.
+func open(env hangar.Env, d *hangar.Hangar) error {
+	ports := []int{loadConfig(env).Port}
+	if data, err := os.ReadFile(servePortPath(env)); err == nil {
+		if served, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && served != ports[0] {
+			ports = append([]int{served}, ports...)
+		}
 	}
-	response.Body.Close()
+	client := http.Client{
+		Timeout:       2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	address := ""
+	for _, port := range ports {
+		candidate := fmt.Sprintf("http://127.0.0.1:%d", port)
+		var overview api.Overview
+		response, err := client.Get(candidate + "/api/overview")
+		if err == nil {
+			err = json.NewDecoder(response.Body).Decode(&overview)
+			response.Body.Close()
+		}
+		if err == nil && response.StatusCode == http.StatusOK && overview.Self == d.MachineID() {
+			address = candidate
+			break
+		}
+	}
+	if address == "" {
+		return fmt.Errorf("Agent Hangar isn't running on this machine at 127.0.0.1:%d. Start it in the background with: hangar service install", ports[len(ports)-1])
+	}
 	var command *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":

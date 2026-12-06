@@ -378,7 +378,7 @@ func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bo
 
 func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) error {
 	l := d.loadLocal()
-	err := d.publish(func(base string) (string, error) {
+	err := d.publish(&l, func(base string) (string, error) {
 		var p pendingItem
 		var source, from string
 		var targets []api.Target

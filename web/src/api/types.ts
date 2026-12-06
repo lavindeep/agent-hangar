@@ -43,6 +43,8 @@ export interface Machine {
   problems: string[];
   /** Library paths of files this machine keeps to itself, such as "skills/review". */
   kept: string[];
+  /** The kept files an offer was sent for. Each leaves `kept` at the machine's next sync. */
+  offered: string[];
 }
 
 /** One agent tool's config folder on one machine. */
@@ -80,7 +82,7 @@ export interface Change {
   files: { path: string; status: FileStatus }[];
   /** When the machine first noticed it. */
   since: string;
-  /** The accepted version changed after this edit was made. Accepting replaces it. */
+  /** The accepted version changed after this edit was made. Accepting replaces it, or deletes it for a deletion. */
   stale: boolean;
   /** Not uploaded because it looks like it holds a secret. There is no diff to show. */
   held: boolean;
@@ -93,13 +95,14 @@ export interface Change {
   request: "discard" | "keep-local" | null;
   /**
    * Identifies the content this change holds right now. Send it back with a decision, as
-   * `versions: {[id]: version}`, so the decision lands on what the owner looked at.
+   * `versions: {[id]: version}`, so the decision lands on what the owner looked at. It is
+   * "deleted" when the machine removed the item.
    */
   version: string;
 }
 
 interface Check {
-  name: "secrets" | "skill-format" | "stale";
+  name: "secrets" | "skill-format" | "stale" | "settings" | "import";
   ok: boolean;
   /** One plain sentence. */
   detail: string;
@@ -113,7 +116,7 @@ interface Library {
   assignment: Assignment;
 }
 
-/** Which instructions file a target reads. The most specific entry wins. */
+/** Which instructions file a target reads. A target entry wins; a tool and a machine that disagree leave the target without a library file. */
 interface Assignment {
   default: string;
   tool: Partial<Record<Tool, string>>;
@@ -165,9 +168,11 @@ export interface HistoryEntry {
   /** Machine the change came from, when it came from one. */
   machine: string | null;
   items: string[];
-  kind: "accept" | "rollback" | "assign" | "import" | "other";
+  kind: "accept" | "rollback" | "assign" | "other";
   /** True once a later entry rolled this one back. */
   rolledBack: boolean;
+  /** The commit that started the library. It can't be rolled back. */
+  first: boolean;
 }
 
 /** From GET /api/changes/diff and GET /api/history/diff. */

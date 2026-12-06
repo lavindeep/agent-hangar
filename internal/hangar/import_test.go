@@ -3,6 +3,7 @@ package hangar
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -20,18 +21,6 @@ func (w *world) sourceRepo(files map[string]string) string {
 	return dir
 }
 
-// age makes every file under root old enough to pass auto mode's quiet period.
-func (m *machine) age(root string) {
-	m.t.Helper()
-	old := m.env.Now().Add(-time.Hour)
-	m.must(filepath.Walk(root, func(path string, _ os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		return os.Chtimes(path, old, old)
-	}))
-}
-
 func TestAnImportedSkillWaitsEvenWhenItHidesItsSource(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
@@ -45,7 +34,9 @@ func TestAnImportedSkillWaitsEvenWhenItHidesItsSource(t *testing.T) {
 	if _, err := a.ImportLink(repo + "#skills/pdf"); err != nil {
 		t.Fatal(err)
 	}
-	a.age(filepath.Join(a.Folder(), "skills", "pdf"))
+	// Auto mode's wait starts when a change is first seen, so the clock moves past it.
+	later := a.env.Now().Add(a.env.Quiet + time.Second)
+	a.env.Now = func() time.Time { return later }
 	a.sync()
 	if a.rev("origin/main:skills/pdf") != "" {
 		t.Fatal("auto mode accepted an imported skill without a person")
@@ -83,5 +74,59 @@ func TestADroppedSkillCantHideFilesFromReview(t *testing.T) {
 
 	if a.rev(pendingRef(a.MachineID())+":skills/tool/dist/cli.js") == "" {
 		t.Fatal("a file the dropped skill's .gitignore names was hidden from review")
+	}
+}
+
+func TestAnImportReadsOnlyTheRepositorysOwnFiles(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	// Files elsewhere on this machine that a link in the repository points at.
+	outside := t.TempDir()
+	write(t, filepath.Join(outside, "notes", "SKILL.md"), "---\nname: notes\ndescription: Notes.\n---\n")
+	write(t, filepath.Join(outside, "notes", "private.txt"), "not for the repository\n")
+	repo := w.sourceRepo(map[string]string{"target": outside})
+	// Committed through plumbing, so the link exists in the repository on every system.
+	blob := run(t, repo, "git", "hash-object", "-w", "target")
+	run(t, repo, "git", "update-index", "--add", "--cacheinfo", "120000,"+blob+",skills")
+	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Link")
+
+	if _, err := a.ImportLink(repo + "#skills/notes"); err == nil {
+		t.Fatal("an import followed a link out of the repository")
+	}
+	if _, err := os.Lstat(filepath.Join(a.Folder(), "skills", "notes")); !os.IsNotExist(err) {
+		t.Fatalf("files from outside the repository reached the library clone: %v", err)
+	}
+}
+
+func TestAnImportOverTheSizeBudgetIsRefused(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	repo := w.sourceRepo(map[string]string{
+		"skills/big/SKILL.md": "---\nname: big\ndescription: Big.\n---\n",
+		// Each file fits. Together they don't.
+		"skills/big/one.bin": strings.Repeat("x", scanLimit/2+1),
+		"skills/big/two.bin": strings.Repeat("x", scanLimit/2+1),
+	})
+
+	if _, err := a.ImportLink(repo + "#skills/big"); err == nil || !strings.Contains(err.Error(), "MiB") {
+		t.Fatalf("an import over the size budget should be refused, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(a.Folder(), "skills", "big")); !os.IsNotExist(err) {
+		t.Fatalf("a refused import left files in the library clone: %v", err)
+	}
+}
+
+func TestAnImportLeavesOutNamesThatCouldHideFilesFromReview(t *testing.T) {
+	for rel, copied := range map[string]bool{
+		"scripts/run.sh":      true,
+		".gitignore":          false,
+		"docs/.GitIgnore":     false,
+		"docs/.gitignore.":    false, // Windows reads it as .gitignore
+		".git /config":        false,
+		".HANGAR-SOURCE.JSON": false,
+	} {
+		if _, got := importPath(rel); got != copied {
+			t.Errorf("importPath(%q) copied it: %v, want %v", rel, got, copied)
+		}
 	}
 }

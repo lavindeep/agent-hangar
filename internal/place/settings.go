@@ -155,8 +155,8 @@ func tomlPart(part string) string {
 func tomlValue(value any) (string, bool) {
 	switch typed := value.(type) {
 	case string:
-		out, _ := marshal(typed) // a JSON string is a TOML basic string
-		return string(out), true
+		out, _ := marshal(typed) // a JSON string is a TOML basic string, once DEL is escaped
+		return strings.ReplaceAll(string(out), "\x7f", `\u007F`), true
 	case []any:
 		parts := make([]string, 0, len(typed))
 		for _, item := range typed {

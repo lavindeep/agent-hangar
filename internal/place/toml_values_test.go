@@ -18,3 +18,13 @@ func TestRemovingCodexTrustKeepsANanValue(t *testing.T) {
 		t.Fatalf("the trust record should go and nan should stay, got %v:\n%s", s.Problems, got)
 	}
 }
+
+func TestASharedStringWithDELIsWritten(t *testing.T) {
+	p := placer(t)
+	path := filepath.Join(p.Home, ".codex", "config.toml")
+	s := Settings{Placer: p}
+	s.Codex(filepath.Join(p.Home, ".codex", "hooks.json"), path, []byte("key = \"a\\u007Fb\"\n"), nil)
+	if got := read(t, path); len(s.Problems) != 0 || got != "key = \"a\\u007Fb\"\n" {
+		t.Fatalf("got %v:\n%q", s.Problems, got)
+	}
+}

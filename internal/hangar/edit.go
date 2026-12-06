@@ -579,7 +579,7 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 		return "", "", "", fmt.Errorf("%q isn't a repository address", link)
 	}
 	link, folder, _ = strings.Cut(link, "#")
-	repoURL, page := link, ""
+	repoURL, page, refType := link, "", ""
 	parsed, parseErr := url.Parse(link)
 	if parseErr == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") {
 		host := strings.TrimPrefix(strings.ToLower(parsed.Host), "www.")
@@ -596,7 +596,7 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 		}
 		if match := gitlabPage.FindStringSubmatch(urlPath); match != nil && host != "github.com" {
 			repoURL = (&url.URL{Scheme: parsed.Scheme, User: parsed.User, Host: parsed.Host, Path: "/" + match[1]}).String()
-			page = match[2]
+			page, refType = match[2], parsed.Query().Get("ref_type")
 		}
 	}
 	if kind, rest, found := strings.Cut(page, "/"); found && (kind == "tree" || kind == "blob") {
@@ -605,6 +605,10 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 			parts = parts[:len(parts)-1] // a link to SKILL.md itself
 		}
 		tree = strings.Join(parts, "/")
+	}
+	// GitLab's ?ref_type=heads or tags says which of a branch and a tag of one name it shows.
+	if tree != "" && (refType == "heads" || refType == "tags") {
+		tree = "refs/" + refType + "/" + tree
 	}
 	return repoURL, tree, folder, nil
 }
@@ -641,7 +645,8 @@ func linkTo(repoURL string, page bool, commit, dir string) string {
 // A branch or tag name can hold slashes, so the longest one the repository has that starts
 // tree wins, and a branch beats a tag of the same name, as in git clone --branch. Otherwise
 // the first part is the ref, which can be a commit. An empty tree means the default branch.
-// format is the repository's object format, read from the length of the ids it lists.
+// A tree that starts with refs/ names a full ref. format is the repository's object format,
+// read from the length of the ids it lists.
 func findRef(repoURL, tree string) (ref, folder, format string, err error) {
 	if tree == "" {
 		return "", "", "", nil
@@ -662,6 +667,9 @@ func findRef(repoURL, tree string) (ref, folder, format string, err error) {
 		tag := false
 		if !branch {
 			name, tag = strings.CutPrefix(full, "refs/tags/")
+		}
+		if strings.HasPrefix(tree, "refs/") {
+			name = full
 		}
 		if !(branch || tag) || !strings.HasPrefix(tree+"/", name+"/") {
 			continue

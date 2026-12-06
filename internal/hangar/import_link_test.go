@@ -2,6 +2,7 @@ package hangar
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -17,7 +18,7 @@ func TestALinkCanBeAnyPageAddressPeopleCopy(t *testing.T) {
 		"https://git.example/team/-/repo.git":                                {"https://git.example/team/-/repo.git", ""},
 		"https://gitlab.com/g/repo/-/blob/main/examples/-/tree/pdf/SKILL.md": {"https://gitlab.com/g/repo", "main/examples/-/tree/pdf"},
 		"https://alice@git.example/team/repo/-/tree/main/skills/pdf":         {"https://alice@git.example/team/repo", "main/skills/pdf"},
-		"https://gitlab.com/g/repo/-/tree/main/skills/pdf?ref_type=heads":    {"https://gitlab.com/g/repo", "main/skills/pdf"},
+		"https://gitlab.com/g/repo/-/tree/main/skills/pdf?ref_type=heads":    {"https://gitlab.com/g/repo", "refs/heads/main/skills/pdf"},
 		"https://gitlab.com/g/repo/-/tree/main/two%0Alines/pdf":              {"https://gitlab.com/g/repo", "main/two\nlines/pdf"},
 	} {
 		repoURL, tree, _, err := parseLink(link)
@@ -87,5 +88,28 @@ func TestAGitLabPageLinkSuggestsAGitLabPageLink(t *testing.T) {
 	}
 	if name, err := a.ImportLink(next[1]); err != nil || name != "docx" {
 		t.Errorf("the suggested %s imported %q, %v, want docx", next[1], name, err)
+	}
+}
+
+func TestAGitLabLinkToATagReadsTheTag(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	repo := w.sourceRepo(map[string]string{"skills/pdf/SKILL.md": "---\nname: pdf\ndescription: From the branch.\n---\n"})
+	run(t, repo, "git", "branch", "v1")
+	write(t, filepath.Join(repo, "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: From the tag.\n---\n")
+	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-am", "Tag")
+	run(t, repo, "git", "tag", "v1")
+	site := fakeSite(t, repo, "https://gitlab.com/hangar-test/")
+
+	// GitLab marks which one a page shows. Without the mark, the branch wins.
+	for query, want := range map[string]string{"?ref_type=tags": "From the tag.", "?ref_type=heads": "From the branch.", "": "From the branch."} {
+		if _, err := a.ImportLink(site + "/-/tree/v1/skills/pdf" + query); err != nil {
+			t.Fatalf("importing with %q: %v", query, err)
+		}
+		got, err := os.ReadFile(filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"))
+		if err != nil || !strings.Contains(string(got), want) {
+			t.Errorf("importing with %q copied %q, %v, want it to say %q", query, got, err, want)
+		}
+		a.must(a.Discard([]string{ChangeID(a.MachineID(), "skills/pdf")}, nil))
 	}
 }

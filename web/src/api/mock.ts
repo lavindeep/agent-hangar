@@ -33,10 +33,17 @@ function readLink(url: string) {
     /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/.exec(pagePath);
   const parts = (page?.[3] ?? "").split("/").filter(Boolean);
   const inPage = (page?.[2] === "blob" ? parts.slice(0, -1) : parts).join("/");
+  // A page address names its own folder, even the top. "." is the top too.
+  const named = page?.[2] ? inPage : fragment;
+  const folder: string[] = [];
+  for (const part of named.split("/")) {
+    if (part === ".." && !folder.pop()) throw new Error(`${named} is outside the repository. Name a folder inside it, like #skills/pdf.`);
+    if (part && part !== "." && part !== "..") folder.push(part);
+  }
   return {
     repo: page?.[1] ?? address.replace(/^[a-z+]+:\/\/|^[^@/]+@/, "").replace(/\.git$/, ""),
-    // A page address names its own folder, even the top. "." is the top too.
-    path: (page?.[2] ? inPage : fragment).split("/").filter((part) => part && part !== ".").join("/"),
+    url: page ? `https://${page[1]}` : address,
+    path: folder.join("/"),
   };
 }
 
@@ -1038,14 +1045,14 @@ export function createMockApi({ down = false } = {}): Api {
       respond(() => {
         const link = readLink(url);
         if (!link) throw new Error("That is not a link to a git repository. Paste the address of a skill's folder, like https://github.com/owner/repo/tree/main/skills/name.");
-        const { repo, path } = link;
+        const { repo, url: repoURL, path } = link;
         const name = path.split("/").filter(Boolean).at(-1) ?? repo.split("/").at(-1) ?? "skill";
         return waitHere({
           kind: "skill",
           item: `skills/${name}`,
           name,
           paths: ["SKILL.md", ".hangar-source.json"],
-          source: { url: `https://${repo}`, path, commit: commitId() },
+          source: { url: repoURL, path, commit: commitId() },
         });
       }),
 

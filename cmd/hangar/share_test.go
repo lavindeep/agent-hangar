@@ -345,6 +345,7 @@ func TestAChangeToPairingsWaitsForTheOtherAndKeepsIt(t *testing.T) {
 // The owner left a typo in config.json. No change may replace it, or the record of what
 // Tailscale forwards is lost before the owner can fix the typo and try again.
 func TestNoChangeReplacesAConfigItCannotRead(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	for _, broken := range []string{
 		`{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 4747},}`,
 		`{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": "8443", "port": 4747}}`,

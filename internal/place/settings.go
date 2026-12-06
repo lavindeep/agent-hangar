@@ -593,16 +593,25 @@ func groupObject(hook Hook) *Object {
 
 // withHooks returns the hooks object with Agent Hangar's groups in it and the position of each.
 // Agent Hangar's group is set where it already is, so the trust keys Codex derives from
-// positions don't move. A new one goes last.
-func withHooks(current any, hooks []Hook) (*Object, map[string]int) {
+// positions don't move. A new one goes last. Entries that aren't lists of groups stay as they
+// are. It reports false when current is set to something other than an object or null, or an
+// event it needs isn't a list.
+func withHooks(current any, hooks []Hook) (*Object, map[string]int, bool) {
 	out, isObject := current.(*Object)
-	if !isObject {
+	if current == nil {
 		out = NewObject()
+	} else if !isObject {
+		return nil, nil, false
 	}
 	positions := map[string]int{}
 	wanted := map[string]Hook{}
 	for _, hook := range hooks {
 		wanted[hook.Event] = hook
+		if value, found := out.Get(hook.Event); found {
+			if _, isList := value.([]any); !isList {
+				return nil, nil, false
+			}
+		}
 	}
 	events := out.Keys()
 	for _, hook := range hooks {
@@ -611,9 +620,12 @@ func withHooks(current any, hooks []Hook) (*Object, map[string]int) {
 		}
 	}
 	for _, event := range events {
-		value, _ := out.Get(event)
-		existing, _ := value.([]any)
+		value, found := out.Get(event)
+		existing, isList := value.([]any)
 		hook, ours := wanted[event]
+		if found && !isList {
+			continue
+		}
 		var groups []any
 		placed := false
 		for _, item := range existing {
@@ -651,11 +663,15 @@ func withHooks(current any, hooks []Hook) (*Object, map[string]int) {
 		}
 		if len(groups) > 0 {
 			out.Set(event, groups)
-		} else {
+		} else if len(existing) > 0 {
 			out.Delete(event)
 		}
 	}
-	return out, positions
+	return out, positions, true
+}
+
+func (s *Settings) hooksProblem(path string) {
+	s.problem("the hooks in %s aren't laid out as an object of lists, so Agent Hangar didn't add its own. Fix them by hand, then run hangar sync.", s.Placer.Show(path))
 }
 
 // Claude sets the library's shared keys, when shared isn't nil, and Agent Hangar's hooks in a
@@ -679,8 +695,11 @@ func (s *Settings) Claude(path string, shared []byte, hooks []Hook) {
 		}
 		if hooks != nil {
 			current, _ := root.Get("hooks")
-			merged, _ := withHooks(current, hooks)
-			root.Set("hooks", merged)
+			if merged, _, ok := withHooks(current, hooks); ok {
+				root.Set("hooks", merged)
+			} else {
+				s.hooksProblem(path)
+			}
 		}
 	})
 }
@@ -696,7 +715,9 @@ func (s *Settings) RemoveHooks(path string) {
 		if !found {
 			return
 		}
-		if rest, _ := withHooks(current, nil); len(rest.Keys()) > 0 {
+		if rest, _, ok := withHooks(current, nil); !ok {
+			return
+		} else if len(rest.Keys()) > 0 {
 			root.Set("hooks", rest)
 		} else {
 			root.Delete("hooks")
@@ -785,7 +806,9 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 		if !found {
 			return
 		}
-		if rest, _ := withHooks(current, nil); len(rest.Keys()) > 0 {
+		if rest, _, ok := withHooks(current, nil); !ok {
+			return
+		} else if len(rest.Keys()) > 0 {
 			root.Set("hooks", rest)
 		} else {
 			root.Delete("hooks")
@@ -898,13 +921,18 @@ func (s *Settings) codexHooks(hooksPath string, hooks []Hook) []TOMLEntry {
 		hooks = wrapped
 	}
 	var positions map[string]int
+	laidOut := true
 	placed := s.JSON(hooksPath, func(root *Object) {
 		current, _ := root.Get("hooks")
 		var merged *Object
-		merged, positions = withHooks(current, hooks)
-		root.Set("hooks", merged)
+		if merged, positions, laidOut = withHooks(current, hooks); laidOut {
+			root.Set("hooks", merged)
+		}
 	})
-	if !placed {
+	if !laidOut {
+		s.hooksProblem(hooksPath)
+	}
+	if !placed || !laidOut {
 		return nil
 	}
 	var trust []TOMLEntry

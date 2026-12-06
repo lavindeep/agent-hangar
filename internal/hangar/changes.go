@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -191,6 +192,15 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 	if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
 		return err
 	}
+	// git clean leaves a source record that an ignore rule hides. It goes too, so the
+	// import can be tried again.
+	if d.rev(d.head()+":"+p.Item) == "" {
+		record := filepath.Join(path, sourceFile)
+		if err := os.Remove(record); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it and its folder before you import the skill again", p.Item, record, err)
+		}
+		os.Remove(path) // only when empty, so other ignored files stay
+	}
 	edits, err := d.localEdits()
 	if err != nil {
 		return err
@@ -211,6 +221,10 @@ func (d *Hangar) keepHere(p pendingItem, l *local) error {
 	if !slices.Contains(l.KeepLocal, p.Item) {
 		l.KeepLocal = append(l.KeepLocal, p.Item)
 	}
+	if l.KeptOn == nil {
+		l.KeptOn = map[string][]string{}
+	}
+	l.KeptOn[p.Item] = append(l.KeptOn[p.Item], p.LiveOn...)
 	return nil
 }
 
@@ -218,6 +232,7 @@ func (d *Hangar) keepHere(p pendingItem, l *local) error {
 func (d *Hangar) offerHere(item string, l *local) bool {
 	before := len(l.KeepLocal)
 	l.KeepLocal = slices.DeleteFunc(l.KeepLocal, func(kept string) bool { return kept == item })
+	delete(l.KeptOn, item)
 	return len(l.KeepLocal) != before
 }
 
@@ -373,7 +388,7 @@ func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bo
 
 func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) error {
 	l := d.loadLocal()
-	err := d.publish(func(base string) (string, error) {
+	err := d.publish(&l, func(base string) (string, error) {
 		var p pendingItem
 		var source, from string
 		var targets []api.Target

@@ -454,7 +454,7 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	if len(problems) > 0 {
 		return errors.New("Agent Hangar is only partly off this machine. Fix what needs you, then run hangar uninstall again")
 	}
-	_ = os.Remove(configPath(env))
+	removeOwnFiles(env)
 	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and your library repository is unchanged.")
 	if unreachable {
 		fmt.Println("The other machines still list this one, because the repository couldn't be reached.")
@@ -744,6 +744,13 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 }
 
 func servePortPath(env hangar.Env) string { return filepath.Join(env.Dir, "serve.port") }
+
+// removeOwnFiles removes the files the command line keeps in Agent Hangar's folder. The
+// engine removes its own.
+func removeOwnFiles(env hangar.Env) {
+	_ = os.Remove(configPath(env))
+	_ = os.Remove(servePortPath(env))
+}
 
 // open opens the dashboard of this machine's running hangar serve, after it checks that the
 // program on the port is Agent Hangar for this machine and not another web server.

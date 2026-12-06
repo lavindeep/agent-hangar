@@ -1,4 +1,4 @@
-import { ChevronRight, CircleAlert, Clock, Cpu, HardDrive, Inbox, Monitor, Moon, RotateCcw, Tag as TagIcon } from "lucide-react";
+import { ChevronRight, CircleAlert, Clock, Cpu, HardDrive, Inbox, Monitor, Moon, RotateCcw, Send, Tag as TagIcon } from "lucide-react";
 import { useLayoutEffect } from "react";
 import type { Change, Machine } from "../api/types";
 import { Tag } from "../components/Tag";
@@ -141,29 +141,33 @@ function MachineSection({ machine }: { machine: Machine }) {
               {machine.kept.map((item) => (
                 <li key={item} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                   <span className="font-mono text-[0.8125rem] [overflow-wrap:anywhere]">{item}</span>
-                  <Button
-                    look="ghost"
-                    size="sm"
-                    icon={RotateCcw}
-                    disabled={busy}
-                    onClick={() =>
-                      act(
-                        (api) => api.offerAgain(machine.id, item),
-                        () =>
-                          machine.self ? (
-                            <>
-                              <strong>{item}</strong> waits in Changes again.
-                            </>
-                          ) : (
-                            <>
-                              Asked. <strong>{item}</strong> shows up in Changes after {machine.name} next checks in.
-                            </>
-                          ),
-                      )
-                    }
-                  >
-                    Offer again
-                  </Button>
+                  {machine.offered.includes(item) ? (
+                    <Chip icon={Send}>Offer sent</Chip>
+                  ) : (
+                    <Button
+                      look="ghost"
+                      size="sm"
+                      icon={RotateCcw}
+                      disabled={busy}
+                      onClick={() =>
+                        act(
+                          (api) => api.offerAgain(machine.id, item),
+                          () =>
+                            machine.self ? (
+                              <>
+                                <strong>{item}</strong> waits in Changes again.
+                              </>
+                            ) : (
+                              <>
+                                Asked. <strong>{item}</strong> shows up in Changes after {machine.name} next checks in.
+                              </>
+                            ),
+                        )
+                      }
+                    >
+                      Offer again
+                    </Button>
+                  )}
                 </li>
               ))}
             </ul>

@@ -406,6 +406,9 @@ func createFile(path string, content []byte, mode os.FileMode) error {
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
+	if err != nil {
+		os.Remove(path)
+	}
 	return err
 }
 

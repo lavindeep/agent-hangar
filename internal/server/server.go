@@ -34,7 +34,9 @@ type Server struct {
 	// `hangar allow` takes effect without a restart.
 	hosts func() []string
 	token string
-	// One request or sync at a time. The engine also holds a file lock against other processes.
+	// One change or sync at a time. The engine also holds a file lock against other processes.
+	// Reads take neither, so the dashboard answers while a sync waits on the network. The
+	// engine replaces each file whole, so a read sees it before or after a change.
 	mu sync.Mutex
 }
 
@@ -119,8 +121,6 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	get := func(pattern string, handle func(r *http.Request) (any, error)) {
 		mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
-			s.mu.Lock()
-			defer s.mu.Unlock()
 			respond(w, handle, r)
 		})
 	}

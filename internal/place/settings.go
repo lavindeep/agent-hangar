@@ -299,7 +299,7 @@ func tomlLines(text string) (lines []string, eol string) {
 		return nil, ""
 	}
 	lines = strings.Split(strings.TrimRight(text, "\n"), "\n")
-	if len(lines) > 1 && strings.HasSuffix(lines[0], "\r") {
+	if strings.HasSuffix(lines[0], "\r") {
 		eol = "\r"
 		if last := len(lines) - 1; !strings.HasSuffix(lines[last], "\r") {
 			lines[last] += eol

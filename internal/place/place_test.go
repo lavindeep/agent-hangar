@@ -380,11 +380,16 @@ func TestTOMLKeepsTheLineEndingsInsideMultiLineStrings(t *testing.T) {
 }
 
 func TestTOMLAddsLinesWithTheFilesEndings(t *testing.T) {
-	p := placer(t)
-	path := write(t, filepath.Join(p.Home, ".codex", "config.toml"), "x = 1\r\ny = 2")
-	s := Settings{Placer: p}
-	s.Codex(filepath.Join(p.Home, ".codex", "hooks.json"), path, []byte("z = 3\n[t]\nk = 4\n"), nil)
-	if got, want := read(t, path), "x = 1\r\ny = 2\r\nz = 3\r\n\r\n[t]\r\nk = 4\r\n"; len(s.Problems) != 0 || got != want {
-		t.Fatalf("got %v:\n%q\nwant:\n%q", s.Problems, got, want)
+	for file, want := range map[string]string{
+		"x = 1\r\ny = 2": "x = 1\r\ny = 2\r\nz = 3\r\n\r\n[t]\r\nk = 4\r\n",
+		"x = 1\r\n":      "x = 1\r\nz = 3\r\n\r\n[t]\r\nk = 4\r\n",
+	} {
+		p := placer(t)
+		path := write(t, filepath.Join(p.Home, ".codex", "config.toml"), file)
+		s := Settings{Placer: p}
+		s.Codex(filepath.Join(p.Home, ".codex", "hooks.json"), path, []byte("z = 3\n[t]\nk = 4\n"), nil)
+		if got := read(t, path); len(s.Problems) != 0 || got != want {
+			t.Fatalf("from %q got %v:\n%q\nwant:\n%q", file, s.Problems, got, want)
+		}
 	}
 }

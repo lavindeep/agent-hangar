@@ -108,9 +108,9 @@ To copy a skill from someone else's repository, paste a link in the **Import** s
 hangar import https://github.com/anthropics/skills/tree/main/skills/pdf
 ```
 
-The link can point at any branch, tag or commit, so a GitHub permalink works too. Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
+The link can point at any branch, tag or commit, so a GitHub permalink works too. A GitLab page link works the same way. For any other git address, add the skill's folder after `#`, like `git@example.com:owner/repo.git#skills/pdf`. Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
 
-In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer. In auto mode, Agent Hangar accepts these like your own edits, once they pass every check and have not changed for 30 seconds.
+In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer. A browser doesn't say which files are runnable, so on Linux and macOS a dropped file that starts with `#!` is made runnable. In auto mode, Agent Hangar accepts these like your own edits, once they pass every check and have not changed for 30 seconds.
 
 Either way, Agent Hangar leaves out the skill's `.gitignore` files, so their rules can't hide files from your review.
 

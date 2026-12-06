@@ -80,7 +80,11 @@ func TestTheLinkAnImportErrorSuggestsWorks(t *testing.T) {
 }
 
 func TestASuggestedLinkKeepsASpaceAtTheEndOfAFolder(t *testing.T) {
-	if _, _, folder, err := parseLink(linkTo("/tmp/source", false, "", "skills/pdf ")); err != nil || folder != "skills/pdf " {
+	_, _, _, folder, err := parseLink(linkTo("/tmp/source", false, "", "skills/pdf "))
+	if err == nil {
+		folder, err = insideRepository(folder)
+	}
+	if err != nil || folder != "skills/pdf " {
 		t.Errorf("the suggested link read back as folder %q, %v, want %q", folder, err, "skills/pdf ")
 	}
 }

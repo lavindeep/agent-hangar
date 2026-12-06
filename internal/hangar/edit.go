@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path"
@@ -218,12 +219,28 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 	if err := d.mustBeNew(item); err != nil {
 		return err
 	}
-	for rel, content := range out {
-		full := d.libraryPath(rel)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	// The item is claimed before anything is written, so a failure removes only what this
+	// drop made. A skill's folder is claimed with Mkdir, a single file by creating it.
+	claimed := false
+	if kind == "skill" {
+		if err := os.Mkdir(d.libraryPath(item), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(full, content, 0o644); err != nil {
+		claimed = true
+	}
+	for rel, content := range out {
+		full := d.libraryPath(rel)
+		if err = os.MkdirAll(filepath.Dir(full), 0o755); err == nil {
+			err = createFile(full, content, 0o644)
+		}
+		claimed = claimed || err == nil
+		if errors.Is(err, fs.ErrExist) {
+			err = fmt.Errorf("%s names a file already written from this drop, as names that differ only in letter case do on this computer. Rename one of them and drop it again", path.Base(rel))
+		}
+		if err != nil {
+			if claimed {
+				os.RemoveAll(d.libraryPath(item))
+			}
 			return err
 		}
 	}
@@ -382,9 +399,11 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	dest := d.libraryPath(item)
 	// The source record goes in first, so a skill copied only in part still waits for a person.
 	record, _ := json.MarshalIndent(map[string]string{"url": cleanURL(repoURL), "path": folder, "commit": commit}, "", "  ")
-	if err = os.MkdirAll(dest, 0o755); err == nil {
-		err = os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644)
+	// Mkdir claims the folder, so the cleanup below removes only what this import made.
+	if err = os.Mkdir(dest, 0o755); err != nil {
+		return "", err
 	}
+	err = os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644)
 	for _, file := range files {
 		if err != nil {
 			break
@@ -399,7 +418,10 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		}
 		target := filepath.Join(dest, file.local)
 		if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-			err = os.WriteFile(target, content, mode)
+			err = createFile(target, content, mode)
+		}
+		if errors.Is(err, fs.ErrExist) {
+			err = fmt.Errorf("%s names a file the import already wrote, as names that differ only in letter case do on this computer. Ask the skill's author to rename it", file.local)
 		}
 	}
 	if err != nil {
@@ -408,6 +430,23 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	}
 	_, err = d.sync()
 	return name, err
+}
+
+// createFile writes a new file and fails if the name already holds one. On some disks two
+// names reach the same file, and an import must not overwrite its own source record.
+func createFile(path string, content []byte, mode os.FileMode) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(content)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
 }
 
 // importPath turns a path inside an imported skill into one to write, or reports false for

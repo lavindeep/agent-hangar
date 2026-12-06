@@ -410,12 +410,15 @@ func respond(w http.ResponseWriter, handle func(r *http.Request) (any, error), r
 	writeJSON(w, http.StatusOK, value)
 }
 
-// sentence starts a message with a capital and ends it with a full stop.
+// sentence starts a message with a capital and ends it with a full stop. A message that
+// starts with a path or a file name keeps its case, since skills/up isn't Skills/up.
 func sentence(text string) string {
 	if text == "" {
 		return text
 	}
-	text = strings.ToUpper(text[:1]) + text[1:]
+	if first, _, _ := strings.Cut(text, " "); !strings.ContainsAny(first, "/.") {
+		text = strings.ToUpper(text[:1]) + text[1:]
+	}
 	if !strings.HasSuffix(text, ".") {
 		text += "."
 	}

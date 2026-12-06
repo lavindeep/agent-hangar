@@ -429,6 +429,68 @@ func TestAnEditMadeBeforeTheLibraryChangedIsMarkedStale(t *testing.T) {
 	}
 }
 
+func TestAnEditInTheWayOfANewFolderStaysAndIsNamed(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, a.path(".claude/skills/review/notes"), "Original.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	write(t, b.path(".claude/skills/review/notes"), "Beta's draft.\n")
+
+	// Alpha turns the file into a folder, and the owner accepts that first.
+	a.must(os.Remove(a.path(".claude/skills/review/notes")))
+	write(t, a.path(".claude/skills/review/notes/overview"), "A folder now.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+
+	report := b.sync()
+	if got := b.read(".claude/skills/review/notes"); got != "Beta's draft.\n" {
+		t.Fatalf("beta's unaccepted edit was replaced: %q", got)
+	}
+	if !strings.Contains(strings.Join(report.Problems, " "), "skills/review/notes") {
+		t.Fatalf("beta should name the file in the way, got %v", report.Problems)
+	}
+}
+
+func TestAnEditToASkillDeletedElsewhereKeepsTheWholeSkill(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	write(t, b.path(".claude/skills/review/notes.md"), "Made offline.\n")
+
+	a.must(os.RemoveAll(filepath.Join(a.Folder(), "skills", "review")))
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+
+	b.sync()
+	id := ChangeID(b.MachineID(), "skills/review")
+	b.must(b.Accept([]string{id}, map[string]string{id: b.changes()[id].Version}))
+	if out := run(t, w.remote, "git", "ls-tree", "-r", "--name-only", "main", "--", "skills/review"); !strings.Contains(out, "SKILL.md") {
+		t.Fatalf("accepting beta's edit should bring back a whole skill, got %q", out)
+	}
+}
+
+func TestAutoModeDoesNotTakeAnEditMadeBeforeTheLibraryMoved(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	b.env.Quiet = time.Minute
+	write(t, b.path(".claude/CLAUDE.md"), "Be brief.\nFrom beta, offline.\n")
+	old := b.env.Now().Add(-time.Hour)
+	b.must(os.Chtimes(b.path(".claude/CLAUDE.md"), old, old))
+
+	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nFrom alpha.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
+
+	// Switching the mode moves beta's clone forward before beta ever synced its edit.
+	b.must(b.SetMode("auto"))
+	if got := run(t, w.remote, "git", "show", "main:instructions/default.md"); !strings.Contains(got, "From alpha.") {
+		t.Fatalf("auto mode replaced the newer accepted version with beta's older edit: %q", got)
+	}
+}
+
 func TestRollbackUndoesOneChangeAndKeepsLaterOnes(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

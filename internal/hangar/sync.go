@@ -102,11 +102,8 @@ func (d *Hangar) sync() (Report, error) {
 			l.RemoteDigest = digest
 		}
 	}
-	// Edits are noticed against the accepted version they were made on, before the clone
-	// moves to a newer one. That is how an edit made offline is known to be stale.
-	d.notice(&l)
 	if origin := d.rev(originRef); origin != "" {
-		if err := d.advance(origin); err != nil {
+		if err := d.advance(origin, &l); err != nil {
 			problems = append(problems, fmt.Sprintf("couldn't apply the newest accepted changes: %v.", err))
 		}
 	}

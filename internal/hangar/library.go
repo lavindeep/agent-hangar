@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -142,19 +144,27 @@ func (d *Hangar) localEdits() ([]statusEntry, error) {
 }
 
 // advance moves the clone to a newer accepted commit. A path this machine has edited keeps
-// its edit; every other path takes the new content.
-func (d *Hangar) advance(to string) error {
+// its edit; every other path takes the new content. Edits are noticed against the old
+// commit first, so an edit made before the move is known to be stale.
+func (d *Hangar) advance(to string, l *local) error {
 	from := d.head()
 	if from == to {
 		return nil
 	}
+	d.notice(l)
 	edits, err := d.localEdits()
 	if err != nil {
 		return err
 	}
+	superseded := d.superseded(edits, from, to)
 	edited := map[string]bool{}
+	// kept holds the edits with content that stay, and the items they belong to.
+	kept, keptItems := map[string]bool{}, map[string]bool{}
 	for _, entry := range edits {
 		edited[entry.Path] = true
+		if entry.Status != "deleted" && !slices.Contains(superseded, entry.Path) {
+			kept[entry.Path], keptItems[itemOf(entry.Path)] = true, true
+		}
 	}
 	out, err := d.repo.Raw(gitx.Cmd{}, "diff", "--name-status", "-z", "--no-renames", from, to)
 	if err != nil {
@@ -163,7 +173,7 @@ func (d *Hangar) advance(to string) error {
 	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
 	var checkout bytes.Buffer
 	var remove []string
-	for _, path := range d.superseded(edits, from, to) {
+	for _, path := range superseded {
 		if d.rev(to+":"+path) == "" {
 			remove = append(remove, path)
 			continue
@@ -177,8 +187,24 @@ func (d *Hangar) advance(to string) error {
 			continue
 		}
 		if status == "D" {
+			// An item the library deleted keeps all of its files while one of them has an
+			// edit here, so the edit waits as the whole item and not as a broken part of it.
+			if item := itemOf(path); keptItems[item] && d.rev(to+":"+item) == "" {
+				continue
+			}
 			remove = append(remove, path)
 			continue
+		}
+		// A new file can't land where an edit here is a file or a folder in its way.
+		for dir := path; dir != "."; dir = pathpkg.Dir(dir) {
+			if kept[dir] && dir != path {
+				return fmt.Errorf("%s has an edit on this machine, and the library now has a folder there. Accept or discard the edit, then sync again", dir)
+			}
+		}
+		for edit := range kept {
+			if strings.HasPrefix(edit, path+"/") {
+				return fmt.Errorf("%s has an edit on this machine, and the library now has a file at %s. Accept or discard the edit, then sync again", edit, path)
+			}
 		}
 		checkout.WriteString(path)
 		checkout.WriteByte(0)
@@ -446,8 +472,8 @@ var errMoved = errors.New("the library changed while Agent Hangar was working")
 
 // publish builds a commit on top of the newest accepted commit and pushes it to main.
 // When another machine pushed first, it fetches and builds again. build returns "" when
-// there is nothing to commit.
-func (d *Hangar) publish(build func(base string) (string, error)) error {
+// there is nothing to commit. The caller saves l, which notes the edits the move found.
+func (d *Hangar) publish(l *local, build func(base string) (string, error)) error {
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := d.fetch(); err != nil {
 			return fmt.Errorf("couldn't reach the repository, so nothing was changed: %w", err)
@@ -465,7 +491,10 @@ func (d *Hangar) publish(build func(base string) (string, error)) error {
 			if _, err := d.repo.Run("update-ref", originRef, commit); err != nil {
 				return err
 			}
-			return d.advance(commit)
+			if err := d.advance(commit, l); err != nil {
+				return fmt.Errorf("the library took it, but this machine couldn't catch up yet: %w", err)
+			}
+			return nil
 		}
 		if !strings.Contains(err.Error(), "rejected") && !strings.Contains(err.Error(), "fetch first") && !strings.Contains(err.Error(), "non-fast-forward") {
 			return fmt.Errorf("couldn't push to the repository, so nothing was changed: %w", err)

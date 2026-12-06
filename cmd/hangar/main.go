@@ -64,6 +64,16 @@ Other
   hangar version
 `
 
+// listed reports whether the help lists command, as in "hangar <command> ...".
+func listed(command string) bool {
+	for _, line := range strings.Split(usage, "\n") {
+		if fields := strings.Fields(line); len(fields) > 1 && fields[0] == "hangar" && fields[1] == command {
+			return true
+		}
+	}
+	return false
+}
+
 type config struct {
 	Port  int      `json:"port"`
 	Hosts []string `json:"hosts,omitempty"`
@@ -94,11 +104,21 @@ func run(args []string) error {
 		fmt.Print(usage)
 		return nil
 	}
+	command, rest := args[0], args[1:]
+	// A command's --help shows this help and changes nothing.
+	for _, arg := range rest {
+		if arg == "--help" || arg == "-h" {
+			fmt.Print(usage)
+			return nil
+		}
+	}
+	if !listed(command) && command != "join" && command != "hook" && command != "--version" {
+		return fmt.Errorf("%q isn't a hangar command. Run hangar help", command)
+	}
 	env, err := hangar.DefaultEnv(version)
 	if err != nil {
 		return err
 	}
-	command, rest := args[0], args[1:]
 	switch command {
 	case "version", "--version":
 		fmt.Println("hangar " + version)

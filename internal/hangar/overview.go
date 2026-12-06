@@ -266,7 +266,7 @@ func onlyOrNil(only []string) []string {
 
 // history lists the newest accepted commits, newest first.
 func (d *Hangar) history(head string) []api.HistoryEntry {
-	format := "%x1e%H%x1f%s%x1f%aI%x1f%an%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f"
+	format := "%x1e%H%x1f%s%x1f%aI%x1f%an%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f%P%x1f"
 	out, err := d.repo.Run("log", "-n", "200", "--name-only", "--no-renames", "--format="+format, head)
 	entries := []api.HistoryEntry{}
 	if err != nil {
@@ -274,14 +274,14 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 	}
 	rolledBack := map[string]bool{}
 	for _, record := range strings.Split(out, "\x1e")[1:] {
-		fields := strings.SplitN(record, "\x1f", 8)
-		if len(fields) < 8 {
+		fields := strings.SplitN(record, "\x1f", 9)
+		if len(fields) < 9 {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339, fields[2])
 		entry := api.HistoryEntry{
 			Commit: fields[0], Subject: fields[1], At: at, By: fields[3],
-			Kind: strings.TrimSpace(fields[4]), Items: []string{},
+			Kind: strings.TrimSpace(fields[4]), First: fields[7] == "", Items: []string{},
 		}
 		if entry.Kind == "" {
 			entry.Kind = "other"
@@ -295,7 +295,7 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 			rolledBack[target] = true
 		}
 		seen := map[string]bool{}
-		for _, path := range strings.Split(strings.TrimSpace(fields[7]), "\n") {
+		for _, path := range strings.Split(strings.TrimSpace(fields[8]), "\n") {
 			if item := itemOf(strings.TrimSpace(path)); item != "" && !seen[item] {
 				seen[item] = true
 				entry.Items = append(entry.Items, item)

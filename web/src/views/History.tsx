@@ -174,7 +174,7 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
         </div>
       </div>
 
-      {!entry.rolledBack && (
+      {!entry.rolledBack && !entry.first && (
         <div
           data-action-bar
           className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 border-t border-line bg-panel/85 px-4 py-3 backdrop-blur-md sm:px-8 lg:rounded-b-xl"

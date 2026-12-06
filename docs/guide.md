@@ -86,7 +86,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 Every target starts with the same instructions file and every skill. A target is one tool's config folder on one machine.
 
-- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick, and that target has no instructions file until you do.
+- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick, and gives that target no instructions file from the library until you do.
 - **A skill for some targets only.** On the **Library** page, limit a skill to tools, machines, or targets.
 - **A second install of the same tool.** Register its config folder, then give it its own instructions or skills. The folder must exist.
 

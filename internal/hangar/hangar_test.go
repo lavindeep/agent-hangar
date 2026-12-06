@@ -88,7 +88,7 @@ func (w *world) machine(name string, files map[string]string) *machine {
 		Home: home, Dir: filepath.Join(w.root, name, "hangar"), Host: name + ".example.net", OS: runtime.GOOS,
 		Version: "test", Now: func() time.Time { return time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC) },
 	}
-	d, err := Init(env, w.remote)
+	d, err := Init(env, w.remote, "")
 	if err != nil {
 		w.t.Fatalf("init %s: %v", name, err)
 	}

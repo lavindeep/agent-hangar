@@ -127,9 +127,9 @@ func (p Placer) Link(dest, source string) error {
 			return err
 		}
 	case Same:
-		// The comparison skips ignored entries such as .git, so the copy can hold things
-		// the library's doesn't. Those are saved before the copy goes.
-		if holdsIgnored(dest) {
+		// The comparison skips ignored entries such as .git, and empty folders, so the copy
+		// can hold things the library's doesn't. Those are saved before the copy goes.
+		if holdsUncounted(dest) {
 			if err := p.Save(dest); err != nil {
 				return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
 			}
@@ -208,38 +208,38 @@ func (p Placer) ForeignParent(root, path string) string {
 	return ""
 }
 
-// SameContent compares two files, or two folders file by file.
-func SameContent(a, b string) bool {
-	infoA, errA := os.Stat(a)
-	infoB, errB := os.Stat(b)
-	if errA != nil || errB != nil || infoA.IsDir() != infoB.IsDir() {
+// SameContent compares two files, or two folders entry by entry, as git sees them: a file's
+// content, a link's target, and inside a folder, whether a file can run. Empty folders and
+// ignored names don't count, because the library can't hold them. Link saves them before
+// it replaces a copy.
+func SameContent(a, b string) bool { return sameEntry(a, b, false) }
+
+func sameEntry(a, b string, inFolder bool) bool {
+	infoA, errA := os.Lstat(a)
+	infoB, errB := os.Lstat(b)
+	if errA != nil || errB != nil || infoA.Mode().Type() != infoB.Mode().Type() {
 		return false
 	}
-	if !infoA.IsDir() {
+	switch {
+	case isLink(infoA):
+		targetA, errA := os.Readlink(a)
+		targetB, errB := os.Readlink(b)
+		return errA == nil && errB == nil && targetA == targetB
+	case !infoA.IsDir():
+		if inFolder && runtime.GOOS != "windows" && (infoA.Mode()&0o111 == 0) != (infoB.Mode()&0o111 == 0) {
+			return false
+		}
 		dataA, errA := os.ReadFile(a)
 		dataB, errB := os.ReadFile(b)
 		return errA == nil && errB == nil && bytes.Equal(dataA, dataB)
 	}
-	names := func(dir string) ([]string, bool) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return nil, false
-		}
-		var out []string
-		for _, entry := range entries {
-			if !Ignored(entry.Name()) {
-				out = append(out, entry.Name())
-			}
-		}
-		return out, true
-	}
-	namesA, okA := names(a)
-	namesB, okB := names(b)
+	namesA, okA := counted(a)
+	namesB, okB := counted(b)
 	if !okA || !okB || len(namesA) != len(namesB) {
 		return false
 	}
 	for index, name := range namesA {
-		if namesB[index] != name || !SameContent(filepath.Join(a, name), filepath.Join(b, name)) {
+		if namesB[index] != name || !sameEntry(filepath.Join(a, name), filepath.Join(b, name), true) {
 			return false
 		}
 	}
@@ -262,11 +262,42 @@ func freeName(name string, saved []string) string {
 	}
 }
 
-func holdsIgnored(root string) bool {
+// counted lists the entries of dir that SameContent compares.
+func counted(dir string) ([]string, bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, false
+	}
+	var out []string
+	for _, entry := range entries {
+		if Ignored(entry.Name()) {
+			continue
+		}
+		if entry.IsDir() {
+			if inside, ok := counted(filepath.Join(dir, entry.Name())); ok && len(inside) == 0 {
+				continue
+			}
+		}
+		out = append(out, entry.Name())
+	}
+	return out, true
+}
+
+// holdsUncounted reports whether root holds an ignored name or an empty folder, which
+// SameContent skips.
+func holdsUncounted(root string) bool {
 	found := false
-	_ = filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
-		if err == nil && Ignored(entry.Name()) {
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if Ignored(entry.Name()) {
 			found = true
+		} else if entry.IsDir() {
+			inside, err := os.ReadDir(path)
+			found = err == nil && len(inside) == 0
+		}
+		if found {
 			return filepath.SkipAll
 		}
 		return nil

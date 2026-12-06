@@ -62,7 +62,7 @@ func WriteSessionStart(out io.Writer, tool string, lines []string) {
 // owner's decisions. The command line also refuses them without a terminal, so this guard is
 // the second of two checks, and its message is the instruction an agent needs.
 const refusal = "Agent Hangar guard: accepting or rolling back a change, switching the mode, letting the dashboard answer to another name, and uninstalling Agent Hangar are the owner's decisions, and an agent must not make them. " +
-	"Tell the owner what is waiting and that they can review it in the Agent Hangar dashboard. Do not look for another way to do it."
+	"Tell the owner what you tried to do and ask them to decide. Do not look for another way to do it."
 
 // ownerPath is a dashboard route that makes an owner's decision.
 const ownerPath = `/api/(?:changes/accept|changes/accept-separate|history/rollback|mode|assign/instructions|assign/only|import/files|import/link)(?:$|[^\w/.-])`

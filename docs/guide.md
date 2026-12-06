@@ -155,7 +155,7 @@ To take Agent Hangar off a machine, run `hangar uninstall`:
 - This machine's reports leave the repository, so the other machines stop listing it and its waiting changes.
 - Settings keys the library set stay.
 - Files Agent Hangar replaced stay in `backup.zip` in Agent Hangar's folder. The command prints where.
-- Edits nobody accepted in this machine's copy of the library, and files a `.gitignore` hides there, go to `backup.zip` too.
+- Edits nobody accepted in this machine's copy of the library, and files a `.gitignore` hides there, go to `backup.zip` too. If you stashed or staged anything there with git, the whole copy is kept instead, and the command prints where.
 
 To join again later, run `hangar init <address>`.
 

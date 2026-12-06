@@ -527,8 +527,32 @@ func TestAModeEditSurvivesAnUnrelatedAccept(t *testing.T) {
 	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nAnd kind.\n")
 	a.sync()
 	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
-	if info, err := os.Stat(script); err != nil || info.Mode()&0o111 == 0 {
-		t.Fatalf("the unaccepted chmod +x was undone: %v %v", info.Mode(), err)
+	info, err := os.Stat(script)
+	a.must(err)
+	if info.Mode()&0o111 == 0 {
+		t.Fatalf("the unaccepted chmod +x was undone: %v", info.Mode())
+	}
+}
+
+func TestARolledBackModeEditDoesNotComeBack(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no executable bit")
+	}
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	script := filepath.Join(b.Folder(), "skills", "review", "SKILL.md")
+	b.must(os.Chmod(script, 0o755))
+	b.sync()
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+	a.must(a.Rollback(a.Overview().History[0].Commit))
+
+	b.sync()
+	info, err := os.Stat(script)
+	b.must(err)
+	if info.Mode()&0o111 != 0 || len(b.changes()) != 0 {
+		t.Fatalf("beta kept the rolled back chmod +x: %v, waiting %+v", info.Mode(), b.changes())
 	}
 }
 

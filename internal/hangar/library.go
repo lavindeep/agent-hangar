@@ -258,20 +258,44 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
 	for _, entry := range edits {
 		local := ""
 		if entry.Status != "deleted" {
-			var err error
-			if local, err = d.repo.Run("hash-object", "--", entry.Path); err != nil {
+			oid, err := d.repo.Run("hash-object", "--", entry.Path)
+			info, statErr := os.Lstat(filepath.Join(d.repo.Dir, filepath.FromSlash(entry.Path)))
+			if err != nil || statErr != nil {
 				continue
+			}
+			local = d.entry("100644", oid)
+			if info.Mode()&0o111 != 0 {
+				local = d.entry("100755", oid)
 			}
 		}
 		for _, commit := range commits {
 			// The commit must have changed the path, or the content came from somewhere else.
-			if d.rev(commit+":"+entry.Path) == local && d.rev(commit+"^:"+entry.Path) != local {
+			if d.entryAt(commit, entry.Path) == local && d.entryAt(commit+"^", entry.Path) != local {
 				out = append(out, entry.Path)
 				break
 			}
 		}
 	}
 	return out
+}
+
+// entry is how a file's mode and content compare. Windows has no executable bit, so git
+// there doesn't see a mode change, and only the content counts.
+func (d *Hangar) entry(mode, oid string) string {
+	if d.env.OS == "windows" {
+		return oid
+	}
+	return mode + " " + oid
+}
+
+// entryAt is a path's entry in a commit, or "" when the commit has no file there.
+func (d *Hangar) entryAt(commit, path string) string {
+	out, err := d.repo.Run("ls-tree", commit, "--", path)
+	fields := strings.Fields(out)
+	if err != nil || len(fields) < 3 || fields[1] != "blob" {
+		return ""
+	}
+	return d.entry(fields[0], fields[2])
 }
 
 // index is a temporary git index for building one commit.

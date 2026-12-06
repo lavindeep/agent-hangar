@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -639,5 +640,26 @@ func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	overview := a.Overview()
 	if len(overview.Machines) != 1 || len(overview.Changes) != 0 {
 		t.Fatalf("alpha should no longer list beta or its edit, got %d machines and %+v", len(overview.Machines), overview.Changes)
+	}
+}
+
+// A change reaches every machine the library sends its item to, including one that hasn't
+// synced since the item arrived and so doesn't report holding it yet.
+func TestAChangeReachesAMachineThatHasntSyncedSinceTheItemArrived(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	g := w.machine("gamma", map[string]string{".claude/x": ""})
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	pencil := "---\nname: pencil\ndescription: Draw.\n---\nPencil.\n"
+	write(t, a.path(".claude/skills/pencil/SKILL.md"), pencil)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/pencil")}, nil))
+	b.sync()
+	write(t, b.path(".claude/skills/pencil/SKILL.md"), pencil+"Sharper.\n")
+	b.sync()
+	a.sync()
+	change, waiting := a.changes()[ChangeID(b.MachineID(), "skills/pencil")]
+	if !waiting || !slices.Contains(change.Reaches, g.MachineID()) || !slices.Contains(change.Reaches, a.MachineID()) {
+		t.Fatalf("beta's edit should reach alpha and gamma: %+v", change.Reaches)
 	}
 }

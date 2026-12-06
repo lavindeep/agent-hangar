@@ -191,6 +191,12 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 	if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
 		return err
 	}
+	// git clean leaves a source record that an ignore rule hides. It goes too, so the
+	// import can be tried again.
+	if d.rev(d.head()+":"+p.Item) == "" {
+		os.Remove(filepath.Join(path, sourceFile))
+		os.Remove(path)
+	}
 	edits, err := d.localEdits()
 	if err != nil {
 		return err

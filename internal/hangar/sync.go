@@ -384,8 +384,9 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		}
 		// An item new to the library with a source record is an import, even when an ignore
 		// rule keeps git from listing the record.
-		_, recorded := os.Lstat(filepath.Join(root, sourceFile))
-		if p.Origin == "edit" && (changed[item+"/"+sourceFile] || (first.Base == "" && recorded == nil)) {
+		record, err := os.Lstat(filepath.Join(root, sourceFile))
+		recorded := err == nil && record.Mode().IsRegular()
+		if p.Origin == "edit" && (changed[item+"/"+sourceFile] || (first.Base == "" && recorded)) {
 			p.Checks = append(p.Checks, api.Check{Name: "import", OK: false, Detail: importNote(filepath.Join(root, sourceFile))})
 		}
 		if p.Origin == "found" && p.Held {

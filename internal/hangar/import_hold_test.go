@@ -7,15 +7,20 @@ import (
 	"time"
 )
 
+// ignoreRecords adds a personal ignore rule for source records, which no import can remove.
+func (m *machine) ignoreRecords() {
+	m.t.Helper()
+	exclude := filepath.Join(m.Folder(), ".git", "info", "exclude")
+	m.must(os.MkdirAll(filepath.Dir(exclude), 0o755))
+	m.must(os.WriteFile(exclude, []byte(".hangar-source.json\n"), 0o644))
+}
+
 func TestAnImportWaitsEvenWhenGitIgnoresItsSourceRecord(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
 	a.must(a.SetMode("auto"))
 	a.env.Quiet = time.Minute
-	// A personal ignore rule on this machine, which no import can remove.
-	exclude := filepath.Join(a.Folder(), ".git", "info", "exclude")
-	a.must(os.MkdirAll(filepath.Dir(exclude), 0o755))
-	a.must(os.WriteFile(exclude, []byte(".hangar-source.json\n"), 0o644))
+	a.ignoreRecords()
 	repo := w.sourceRepo(map[string]string{
 		"skills/pdf/SKILL.md": "---\nname: pdf\ndescription: Read PDFs.\n---\n",
 	})
@@ -44,5 +49,22 @@ func TestAnImportWaitsEvenWhenGitIgnoresItsSourceRecord(t *testing.T) {
 		if check.Name == "import" {
 			t.Fatal("an edit to an accepted import still waits as an import")
 		}
+	}
+}
+
+func TestADiscardedImportCanBeTriedAgainWhenGitIgnoresItsSourceRecord(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	a.ignoreRecords()
+	repo := w.sourceRepo(map[string]string{
+		"skills/pdf/SKILL.md": "---\nname: pdf\ndescription: Read PDFs.\n---\n",
+	})
+
+	if _, err := a.ImportLink(repo + "#skills/pdf"); err != nil {
+		t.Fatal(err)
+	}
+	a.must(a.Discard([]string{ChangeID(a.MachineID(), "skills/pdf")}, nil))
+	if _, err := a.ImportLink(repo + "#skills/pdf"); err != nil {
+		t.Fatalf("importing again after a discard: %v", err)
 	}
 }

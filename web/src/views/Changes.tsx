@@ -22,32 +22,38 @@ import { isMainKey, kindIcons, mainKey } from "../components/icons";
 import { Tag } from "../components/Tag";
 import { PaneHeader, PaneRow, TwoPane } from "../components/TwoPane";
 import { Ago, Button, Callout, Chip, Confirm, Direction } from "../components/ui";
-import { href, useFocusWhenLost, useHangar, useLoaded } from "../lib/hangar";
+import { href, moveOn, useFocusWhenLost, useHangar, useLoaded } from "../lib/hangar";
 import { ago, isAway, kindNames, machineName, plural, whereSentence, type Index } from "../lib/words";
 
 /**
- * The version of each change decided from this page, by id, so an address that names one isn't taken
- * as decided elsewhere. A new edit under the same id has another version, and drops its entry.
+ * After a decision here takes the open change out of the list, the address moves on: to the next
+ * change on a wide screen, or to the list where only one pane fits.
  */
-const decidedHere = new Map<string, string>();
+function moveOnFrom(id: string, next: Overview) {
+  if (next.changes.some((change) => change.id === id)) return;
+  const first = next.changes[0];
+  const wide = window.matchMedia("(width >= 64rem)").matches;
+  moveOn(first && wide ? href("changes", first.id) : href("changes"));
+}
 
 export function Changes({ selected }: { selected: string | null }) {
-  const { overview } = useHangar();
-  const { changes, mode } = overview;
+  const hangar = useHangar();
+  const { changes, mode } = hangar.overview;
   const waiting = changes.filter((change) => !change.request).length;
-  for (const change of changes) {
-    const decided = decidedHere.get(change.id);
-    if (decided !== undefined && decided !== change.version) decidedHere.delete(change.id);
-  }
   const picked = changes.find((change) => change.id === selected);
-  // A change decided here gives way to the next one. One that went from elsewhere leaves no
-  // buttons behind, so another change can't be decided under them unseen.
-  const gone = selected !== null && !picked && !decidedHere.has(selected) ? selected : null;
+  // Decisions made here move the address on, so a change it still names that left the list was
+  // decided elsewhere. It leaves no buttons behind, so nothing is decided under them unseen.
+  const gone = selected !== null && !picked ? goneTitle(selected, hangar) : null;
   const shown = picked ?? (gone ? undefined : changes[0]);
 
   if (changes.length === 0) {
     return (
       <Direction icon={PartyPopper} title="Every machine matches the library">
+        {gone && (
+          <p className="text-fg">
+            {gone}. {goneReason}
+          </p>
+        )}
         <p>
           When you or an agent edit a skill, an instructions file or a subagent on any machine, the
           change waits here until you accept or discard it.
@@ -74,7 +80,16 @@ export function Changes({ selected }: { selected: string | null }) {
                   : "Nothing waits for you"}
             </h1>
           </PaneHeader>
-          <AddAll />
+          {gone && (
+            <div className="border-b border-line px-4 py-3 lg:hidden">
+              <Callout icon={CircleCheck}>
+                <p>
+                  <strong className="font-medium">{gone}.</strong> {goneReason}
+                </p>
+              </Callout>
+            </div>
+          )}
+          <AddAll selected={selected} />
           <ul className="py-1.5">
             {changes.map((change) => (
               <ChangeRow key={change.id} change={change} current={change === shown} />
@@ -82,26 +97,35 @@ export function Changes({ selected }: { selected: string | null }) {
           </ul>
         </>
       }
-      detail={shown ? <ChangeDetail key={shown.id} change={shown} picked={picked !== undefined} /> : gone && <Gone id={gone} />}
+      detail={
+        shown ? (
+          <ChangeDetail key={shown.id} change={shown} picked={picked !== undefined} />
+        ) : (
+          gone && (
+            <Direction icon={CircleCheck} title={gone}>
+              <p>{goneReason} Pick another change from the list.</p>
+            </Direction>
+          )
+        )
+      }
     />
   );
 }
 
-function Gone({ id }: { id: string }) {
-  const hangar = useHangar();
+const goneTitle = (id: string, index: Index) => {
   const [machine = "", item = id] = id.split(":");
-  return (
-    <Direction icon={CircleCheck} title={`${item.split("/").at(-1)} from ${machineName(machine, hangar)} no longer waits`}>
-      <p>It was decided somewhere else, such as another dashboard, a terminal or auto mode. Pick another change from the list.</p>
-    </Direction>
-  );
-}
+  // Named as the list names it: a subagent goes without its .md.
+  const name = item.replace(/^agents\/(.+)\.md$/, "$1").split("/").at(-1);
+  return `${name} from ${machineName(machine, index)} no longer waits`;
+};
+
+const goneReason = "It was decided somewhere else, such as another dashboard, a terminal or auto mode.";
 
 const isNewFile = (change: Change) =>
   change.origin === "found" && !change.inLibrary && !change.held && !change.request;
 
 /** A machine that just joined brings many files of its own. This adds them in one decision. */
-function AddAll() {
+function AddAll({ selected }: { selected: string | null }) {
   const { overview, machines, act, busy } = useHangar();
   const [asking, setAsking] = useState<string | null>(null);
   const groups = [...Map.groupBy(overview.changes.filter(isNewFile), (change) => change.machine)].filter(
@@ -123,13 +147,15 @@ function AddAll() {
           origin={machines.get(asked[0])?.name ?? asked[0]}
           found={asked[1]}
           onCancel={() => setAsking(null)}
-          onConfirm={() => {
-            for (const change of asked[1]) decidedHere.set(change.id, change.version);
+          onConfirm={() =>
             void act(
               (api) => api.accept(asked[1]),
-              () => `Added. ${plural(asked[1].length, "file")} from ${machines.get(asked[0])?.name ?? asked[0]} are in the library.`,
-            ).then(() => setAsking(null));
-          }}
+              (next) => {
+                if (selected && asked[1].some((change) => change.id === selected)) moveOnFrom(selected, next);
+                return `Added. ${plural(asked[1].length, "file")} from ${machines.get(asked[0])?.name ?? asked[0]} are in the library.`;
+              },
+            ).then(() => setAsking(null))
+          }
         />
       )}
     </>
@@ -322,10 +348,11 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   );
   const [asking, setAsking] = useState<Action | null>(null);
   const actions = actionsFor(change, origin);
-  const run = (action: Action) => {
-    decidedHere.set(change.id, change.version);
-    return act(action.run, action.done).then(() => setAsking(null));
-  };
+  const run = (action: Action) =>
+    act(action.run, (next) => {
+      if (picked) moveOnFrom(change.id, next);
+      return action.done(next);
+    }).then(() => setAsking(null));
   // On a wide screen the next change opens under the same buttons, so a double tap would decide it unseen.
   const [opening, setOpening] = useState(true);
   useEffect(() => {

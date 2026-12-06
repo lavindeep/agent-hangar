@@ -197,6 +197,22 @@ export function noteDecision() {
   decided = true;
 }
 
+let movedOn = false;
+
+/** Moves the address without a history entry, as a decision does when the page moves on from its change. */
+export function moveOn(to: string) {
+  movedOn = true;
+  history.replaceState(history.state, "", to);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+
+/** Whether the last address change was a decision moving on, so the notice it left stays. */
+export function tookMoveOn() {
+  const was = movedOn;
+  movedOn = false;
+  return was;
+}
+
 let followed = false;
 
 /** Notes that the owner followed a link to a change from outside the page, so its heading takes focus. */

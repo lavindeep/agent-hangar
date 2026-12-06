@@ -35,6 +35,7 @@ import {
   noteDecision,
   noteFollow,
   tabs,
+  tookMoveOn,
   transition,
   useHangar,
   useNow,
@@ -133,11 +134,13 @@ export function App({ api }: { api: Api }) {
     return () => document.removeEventListener("click", onClick);
   }, []);
 
-  // A done notice is about what was just decided, so it goes when another item opens.
+  // A done notice is about what was just decided, so it goes when another item opens. It stays
+  // when the decision itself moved the page on.
   const shownItem = useRef(route.item);
   useEffect(() => {
     if (shownItem.current === route.item) return;
     shownItem.current = route.item;
+    if (tookMoveOn()) return;
     setNotice((current) => (current?.tone === "done" && !current.findings ? null : current));
   }, [route.item]);
 

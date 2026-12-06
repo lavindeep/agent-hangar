@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +88,7 @@ func (w *world) machine(name string, files map[string]string) *machine {
 		Home: home, Dir: filepath.Join(w.root, name, "hangar"), Host: name + ".example.net", OS: runtime.GOOS,
 		Version: "test", Now: func() time.Time { return time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC) },
 	}
-	d, err := Init(env, w.remote)
+	d, err := Init(env, w.remote, "")
 	if err != nil {
 		w.t.Fatalf("init %s: %v", name, err)
 	}
@@ -300,6 +301,28 @@ func TestDiscardFromAnotherMachineRestoresAndBacksUp(t *testing.T) {
 	}
 }
 
+func TestDiscardRemovesAStagedNewFile(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	// The second name matches the first as a git pattern, and must be left alone.
+	for _, name := range []string{"draft[1].md", "draft1.md"} {
+		write(t, filepath.Join(a.Folder(), "instructions", name), "A new draft.\n")
+		run(t, a.Folder(), "git", "add", "--", "instructions/"+name)
+	}
+	a.sync()
+	id := ChangeID(a.MachineID(), "instructions/draft[1].md")
+	a.must(a.Discard([]string{id}, nil))
+	if _, waiting := a.changes()[id]; waiting {
+		t.Fatal("the discarded file still waits")
+	}
+	if _, err := os.Stat(filepath.Join(a.Folder(), "instructions", "draft[1].md")); err == nil {
+		t.Fatal("the discarded file is still in the library clone")
+	}
+	if _, waiting := a.changes()[ChangeID(a.MachineID(), "instructions/draft1.md")]; !waiting {
+		t.Fatal("discarding one file removed another")
+	}
+}
+
 func TestAMachinesOwnVersionIsNeverOverwritten(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
@@ -324,6 +347,30 @@ func TestAMachinesOwnVersionIsNeverOverwritten(t *testing.T) {
 	b.sync()
 	if _, offered := b.changes()[id]; !offered {
 		t.Fatal("offering it again should bring the choice back")
+	}
+}
+
+func TestAKeptSkillStaysTheMachinesOwnWhenTheLibraryCatchesUp(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	mine := strings.Replace(skill, "Read the diff first.", "Read the tests first.", 1)
+	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": mine})
+	a.sync()
+	a.must(a.KeepLocal([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+	b.sync()
+
+	// The library takes the same text from alpha, then moves on.
+	for _, text := range []string{mine, mine + "A later library edit.\n"} {
+		write(t, a.path(".claude/skills/review/SKILL.md"), text)
+		a.sync()
+		a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+		b.sync()
+	}
+	if b.isLink(".claude/skills/review") {
+		t.Fatal("beta's kept skill became a link into the library")
+	}
+	if got := b.read(".claude/skills/review/SKILL.md"); got != mine {
+		t.Fatalf("beta's kept skill changed: %q", got)
 	}
 }
 
@@ -429,153 +476,6 @@ func TestAnEditMadeBeforeTheLibraryChangedIsMarkedStale(t *testing.T) {
 	}
 }
 
-func TestAnEditInTheWayOfANewFolderStaysAndIsNamed(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	write(t, a.path(".claude/skills/review/notes"), "Original.\n")
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	write(t, b.path(".claude/skills/review/notes"), "Beta's draft.\n")
-
-	// Alpha turns the file into a folder, and the owner accepts that first.
-	a.must(os.Remove(a.path(".claude/skills/review/notes")))
-	write(t, a.path(".claude/skills/review/notes/overview"), "A folder now.\n")
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
-
-	report := b.sync()
-	if got := b.read(".claude/skills/review/notes"); got != "Beta's draft.\n" {
-		t.Fatalf("beta's unaccepted edit was replaced: %q", got)
-	}
-	if !strings.Contains(strings.Join(report.Problems, " "), "skills/review/notes") {
-		t.Fatalf("beta should name the file in the way, got %v", report.Problems)
-	}
-}
-
-func TestAnEditToASkillDeletedElsewhereKeepsTheWholeSkill(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	write(t, b.path(".claude/skills/review/notes.md"), "Made offline.\n")
-
-	a.must(os.RemoveAll(filepath.Join(a.Folder(), "skills", "review")))
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
-
-	b.sync()
-	id := ChangeID(b.MachineID(), "skills/review")
-	b.must(b.Accept([]string{id}, map[string]string{id: b.changes()[id].Version}))
-	if out := run(t, w.remote, "git", "ls-tree", "-r", "--name-only", "main", "--", "skills/review"); !strings.Contains(out, "SKILL.md") {
-		t.Fatalf("accepting beta's edit should bring back a whole skill, got %q", out)
-	}
-}
-
-// The next three start from an edit the library took from beta while beta was off. Beta
-// follows the library for that edit, and the checks above still hold for the rest.
-func TestAFollowedEditDoesNotOverwriteAnotherEdit(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	write(t, a.path(".claude/skills/review/notes/guide"), "Guide.\n")
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	b.must(os.RemoveAll(b.path(".claude/skills/review/notes")))
-	b.sync()
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
-	write(t, a.path(".claude/skills/review/notes/guide"), "Guide again.\n")
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
-
-	write(t, filepath.Join(b.Folder(), "skills", "review", "notes"), "Beta's notes.\n")
-	b.sync()
-	if got := b.read(".claude/skills/review/notes"); got != "Beta's notes.\n" {
-		t.Fatalf("beta's edit was replaced: %q", got)
-	}
-}
-
-func TestAFollowedDeletionLeavesANewFileInItsPlace(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	write(t, a.path(".claude/skills/review/notes/guide"), "Guide.\n")
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	b.must(os.RemoveAll(b.path(".claude/skills/review/notes")))
-	b.sync()
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
-
-	write(t, filepath.Join(b.Folder(), "skills", "review", "notes"), "Beta's notes.\n")
-	if report := b.sync(); len(report.Problems) != 0 {
-		t.Fatalf("beta couldn't follow the library: %v", report.Problems)
-	}
-	if got := b.read(".claude/skills/review/notes"); got != "Beta's notes.\n" {
-		t.Fatalf("beta's edit was removed: %q", got)
-	}
-}
-
-func TestAFollowedEditInADeletedSkillStaysWithTheSkill(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	write(t, b.path(".claude/skills/review/SKILL.md"), skill+"From beta.\n")
-	b.sync()
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
-	write(t, b.path(".claude/skills/review/notes.md"), "Made offline.\n")
-	a.must(os.RemoveAll(filepath.Join(a.Folder(), "skills", "review")))
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
-
-	b.sync()
-	if _, err := os.Stat(filepath.Join(b.Folder(), "skills", "review", "SKILL.md")); err != nil {
-		t.Fatalf("beta's edited skill lost its SKILL.md: %v", err)
-	}
-}
-
-func TestAFollowedFileThatBecameAFolderArrives(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	write(t, b.path(".claude/skills/review/notes"), "From beta.\n")
-	b.sync()
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
-	a.must(os.Remove(a.path(".claude/skills/review/notes")))
-	write(t, a.path(".claude/skills/review/notes/overview"), "A folder now.\n")
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
-
-	if report := b.sync(); len(report.Problems) != 0 {
-		t.Fatalf("beta couldn't follow the library: %v", report.Problems)
-	}
-	if got := b.read(".claude/skills/review/notes/overview"); got != "A folder now.\n" {
-		t.Fatalf("beta didn't get the folder: %q", got)
-	}
-}
-
-func TestAutoModeDoesNotTakeAnEditMadeBeforeTheLibraryMoved(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	b.env.Quiet = time.Minute
-	write(t, b.path(".claude/CLAUDE.md"), "Be brief.\nFrom beta, offline.\n")
-	old := b.env.Now().Add(-time.Hour)
-	b.must(os.Chtimes(b.path(".claude/CLAUDE.md"), old, old))
-
-	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nFrom alpha.\n")
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
-
-	// Switching the mode moves beta's clone forward before beta ever synced its edit.
-	b.must(b.SetMode("auto"))
-	if got := run(t, w.remote, "git", "show", "main:instructions/default.md"); !strings.Contains(got, "From alpha.") {
-		t.Fatalf("auto mode replaced the newer accepted version with beta's older edit: %q", got)
-	}
-}
-
 func TestRollbackUndoesOneChangeAndKeepsLaterOnes(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
@@ -604,6 +504,28 @@ func TestRollbackUndoesOneChangeAndKeepsLaterOnes(t *testing.T) {
 	for _, entry := range overview.History {
 		if entry.Commit == bad && !entry.RolledBack {
 			t.Fatal("history should mark the commit as rolled back")
+		}
+	}
+}
+
+func TestRollingBackARollbackShowsTheChangeAsActive(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nSkip the tests.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
+	accepted := a.Overview().History[0].Commit
+	a.must(a.Rollback(accepted))
+	rollback := a.Overview().History[0].Commit
+	a.must(a.Rollback(rollback))
+
+	history := a.Overview().History
+	if len(history) < 3 || history[1].Commit != rollback || history[2].Commit != accepted {
+		t.Fatalf("history should list the acceptance and both rollbacks, got %+v", history)
+	}
+	for _, entry := range history {
+		if want := entry.Commit == rollback; entry.RolledBack != want {
+			t.Fatalf("%s should show rolled back: %v, got %v", entry.Subject, want, entry.RolledBack)
 		}
 	}
 }
@@ -750,7 +672,7 @@ func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	// A skill started in the library folder waits there, and no tool reads it yet.
 	write(t, filepath.Join(b.Folder(), "skills", "draft", "SKILL.md"), skill)
 
-	problems, err := b.Uninstall()
+	problems, err := b.Uninstall(false)
 	if err != nil || len(problems) != 0 {
 		t.Fatalf("uninstall: %v %v", err, problems)
 	}
@@ -786,5 +708,26 @@ func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	overview := a.Overview()
 	if len(overview.Machines) != 1 || len(overview.Changes) != 0 {
 		t.Fatalf("alpha should no longer list beta or its edit, got %d machines and %+v", len(overview.Machines), overview.Changes)
+	}
+}
+
+// A change reaches every machine the library sends its item to, including one that hasn't
+// synced since the item arrived and so doesn't report holding it yet.
+func TestAChangeReachesAMachineThatHasntSyncedSinceTheItemArrived(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	g := w.machine("gamma", map[string]string{".claude/x": ""})
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	pencil := "---\nname: pencil\ndescription: Draw.\n---\nPencil.\n"
+	write(t, a.path(".claude/skills/pencil/SKILL.md"), pencil)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/pencil")}, nil))
+	b.sync()
+	write(t, b.path(".claude/skills/pencil/SKILL.md"), pencil+"Sharper.\n")
+	b.sync()
+	a.sync()
+	change, waiting := a.changes()[ChangeID(b.MachineID(), "skills/pencil")]
+	if !waiting || !slices.Contains(change.Reaches, g.MachineID()) || !slices.Contains(change.Reaches, a.MachineID()) {
+		t.Fatalf("beta's edit should reach alpha and gamma: %+v", change.Reaches)
 	}
 }

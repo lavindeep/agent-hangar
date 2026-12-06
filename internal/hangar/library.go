@@ -157,13 +157,27 @@ func (d *Hangar) advance(to string, l *local) error {
 		return err
 	}
 	superseded := d.superseded(edits, from, to)
-	edited, deleted := map[string]bool{}, map[string]bool{}
+	// An item this machine added keeps its own files whole when the library gains one by
+	// the same name from elsewhere, until the library takes this machine's. Accepting it
+	// then replaces that one instead of mixing the two.
+	_, offers := d.taken(d.id.ID, from, to)
+	taken := map[string]bool{}
+	for offer := range offers {
+		if at := strings.LastIndex(offer, "@"); at > 0 {
+			taken[offer[:at]] = true
+		}
+	}
+	edited, deleted, added := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	// kept holds the edits with content that stay, and the items they belong to.
 	kept, keptItems := map[string]bool{}, map[string]bool{}
 	for _, entry := range edits {
 		edited[entry.Path], deleted[entry.Path] = true, entry.Status == "deleted"
+		item := itemOf(entry.Path)
+		if first, known := l.Seen[item]; known && first.Base == "" && !taken[item] {
+			added[item] = true
+		}
 		if entry.Status != "deleted" && !slices.Contains(superseded, entry.Path) {
-			kept[entry.Path], keptItems[itemOf(entry.Path)] = true, true
+			kept[entry.Path], keptItems[item] = true, true
 		}
 	}
 	out, err := d.repo.Raw(gitx.Cmd{}, "diff", "--name-status", "-z", "--no-renames", from, to)
@@ -186,7 +200,7 @@ func (d *Hangar) advance(to string, l *local) error {
 	for index := 0; index+1 < len(fields); index += 2 {
 		status, path := string(fields[index]), string(fields[index+1])
 		switch {
-		case edited[path]:
+		case edited[path] || added[itemOf(path)]:
 		case status == "D":
 			remove = append(remove, path)
 		default:

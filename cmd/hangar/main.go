@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -160,7 +161,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		printDiff(diff)
+		printDiff(os.Stdout, diff)
 		return nil
 	case "accept":
 		ids, err := resolveAll(d, rest)
@@ -180,11 +181,11 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("\n%s\n", id)
-			printDiff(diff)
+			fmt.Fprintf(os.Stderr, "\n%s\n", id)
+			printDiff(os.Stderr, diff)
 		}
-		if !confirm(fmt.Sprintf("Accept %s into the library and send to every machine?", plural(len(ids), "this change", "these %d changes"))) {
-			return errors.New("nothing was accepted")
+		if err := confirm("accept", fmt.Sprintf("Accept %s into the library and send to every machine?", plural(len(ids), "this change", "these %d changes"))); err != nil {
+			return err
 		}
 		if err := d.Accept(ids, versions); err != nil {
 			return err
@@ -230,9 +231,9 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		printDiff(diff)
-		if !confirm("Roll back this change on every machine?") {
-			return errors.New("nothing was rolled back")
+		printDiff(os.Stderr, diff)
+		if err := confirm("rollback", "Roll back this change on every machine?"); err != nil {
+			return err
 		}
 		if err := d.Rollback(rest[0]); err != nil {
 			return err
@@ -248,8 +249,10 @@ func run(args []string) error {
 		if err := ownerOnly("mode"); err != nil {
 			return err
 		}
-		if rest[0] == "auto" && !confirm("In auto mode, an edit that passes the checks is accepted with no person looking at it. Switch to auto?") {
-			return errors.New("the mode was not changed")
+		if rest[0] == "auto" {
+			if err := confirm("mode switch", "In auto mode, an edit that passes the checks is accepted with no person looking at it. Switch to auto?"); err != nil {
+				return err
+			}
 		}
 		if err := d.SetMode(rest[0]); err != nil {
 			return err
@@ -393,8 +396,8 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	if err := ownerOnly("uninstall"); err != nil {
 		return err
 	}
-	if !confirm("Take Agent Hangar off this machine? Each tool keeps a real copy of every file it reads now, and the other machines stop listing this one.") {
-		return errors.New("nothing was changed")
+	if err := confirm("uninstall", "Take Agent Hangar off this machine? Each tool keeps a real copy of every file it reads now, and the other machines stop listing this one."); err != nil {
+		return err
 	}
 	if err := d.CheckUninstall(); err != nil {
 		return err
@@ -410,8 +413,8 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	unreachable := errors.Is(err, hangar.ErrUnreachable)
 	if unreachable {
 		fmt.Println("Needs you: " + err.Error())
-		if !confirm("The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one, and your copy of the library is kept.") {
-			return errors.New("Agent Hangar is only partly off this machine. Run hangar uninstall again when the repository can be reached")
+		if err := confirm("uninstall", "The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one, and your copy of the library is kept."); err != nil {
+			return fmt.Errorf("%w. Agent Hangar is only partly off this machine. Run hangar uninstall again when the repository can be reached", err)
 		}
 		problems, err = d.Uninstall(true)
 	}
@@ -587,18 +590,18 @@ func resolveAll(d *hangar.Hangar, given []string) ([]string, error) {
 	return ids, nil
 }
 
-func printDiff(diff api.Diff) {
+func printDiff(out io.Writer, diff api.Diff) {
 	if len(diff.Files) == 0 {
-		fmt.Println("  (no content to show)")
+		fmt.Fprintln(out, "  (no content to show)")
 	}
 	for _, file := range diff.Files {
-		fmt.Printf("  %s (%s)\n", file.Path, file.Status)
+		fmt.Fprintf(out, "  %s (%s)\n", file.Path, file.Status)
 		if file.Binary {
-			fmt.Println("    binary file")
+			fmt.Fprintln(out, "    binary file")
 			continue
 		}
 		for _, line := range strings.Split(strings.TrimRight(file.Patch, "\n"), "\n") {
-			fmt.Println("    " + line)
+			fmt.Fprintln(out, "    "+line)
 		}
 	}
 }
@@ -627,10 +630,31 @@ func ownerOnly(action string) error {
 	return nil
 }
 
-func confirm(question string) bool {
-	fmt.Print(question + " Type yes: ")
-	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	return strings.EqualFold(strings.TrimSpace(answer), "yes")
+// confirm asks the owner on stderr, so the question shows when stdout is redirected, and
+// reads one line they end with Enter. Input that arrived before the question, such as a
+// terminal's reply to a query from the shell, is discarded first.
+func confirm(action, question string) error {
+	flushInput()
+	return ask(os.Stdin, os.Stderr, action, question)
+}
+
+func ask(in io.Reader, out io.Writer, action, question string) error {
+	fmt.Fprint(out, question+" Type yes: ")
+	answer, err := bufio.NewReader(in).ReadString('\n')
+	if err == nil && strings.EqualFold(strings.TrimSpace(answer), "yes") {
+		return nil
+	}
+	ending := ""
+	if err != nil {
+		fmt.Fprintln(out)
+		ending = " with no Enter"
+	}
+	// What was read, with control characters escaped and cut to a readable length.
+	received := strings.TrimRight(answer, "\r\n")
+	if runes := []rune(received); len(runes) > 40 {
+		received = string(runes[:40]) + "..."
+	}
+	return fmt.Errorf("%s canceled. Expected \"yes\", received %s%s", action, strconv.Quote(received), ending)
 }
 
 func targetCommand(d *hangar.Hangar, args []string) error {

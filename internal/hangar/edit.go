@@ -32,7 +32,8 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 		return err
 	}
 	defer release()
-	err = d.publish(func(base string) (string, error) {
+	l := d.loadLocal()
+	err = d.publish(&l, func(base string) (string, error) {
 		lib, err := d.accepted(base)
 		if err != nil {
 			return "", err
@@ -47,6 +48,9 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 		})
 	})
 	if err != nil {
+		return err
+	}
+	if err := d.saveLocal(l); err != nil {
 		return err
 	}
 	_, err = d.sync()
@@ -112,18 +116,16 @@ func (d *Hangar) Rollback(commit string) error {
 		return err
 	}
 	defer release()
-	err = d.publish(func(base string) (string, error) {
-		full := d.rev(commit + "^{commit}")
-		if full == "" {
-			return "", fmt.Errorf("%s isn't a commit in the library", commit)
+	l := d.loadLocal()
+	err = d.publish(&l, func(base string) (string, error) {
+		full, err := d.rollbackTarget(commit)
+		if err != nil {
+			return "", err
 		}
 		if _, err := d.repo.Run("merge-base", "--is-ancestor", full, base); err != nil {
 			return "", fmt.Errorf("%s isn't part of the accepted history", short(full))
 		}
 		parent := d.rev(full + "^")
-		if parent == "" {
-			return "", errors.New("the first commit of the library can't be rolled back")
-		}
 		tree, err := d.repo.Run("merge-tree", "--write-tree", "--merge-base="+full, base, parent)
 		if gitx.Code(err) == 1 {
 			return "", errors.New("a later change touched the same lines, so this can't be rolled back cleanly. Roll back the later change first")
@@ -142,8 +144,28 @@ func (d *Hangar) Rollback(commit string) error {
 	if err != nil {
 		return err
 	}
+	if err := d.saveLocal(l); err != nil {
+		return err
+	}
 	_, err = d.sync()
 	return err
+}
+
+// CanRollBack says why commit can't be rolled back, so the owner isn't asked first.
+func (d *Hangar) CanRollBack(commit string) error {
+	_, err := d.rollbackTarget(commit)
+	return err
+}
+
+func (d *Hangar) rollbackTarget(commit string) (string, error) {
+	full := d.rev(commit + "^{commit}")
+	if full == "" {
+		return "", fmt.Errorf("%s isn't a commit in the library", commit)
+	}
+	if d.rev(full+"^") == "" {
+		return "", errors.New("the first commit of the library can't be rolled back")
+	}
+	return full, nil
 }
 
 var safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -268,28 +290,43 @@ func commonFolder(files map[string][]byte) string {
 // clone, records the commit it was copied at, and leaves it waiting for review. link is a
 // repository address, optionally a GitHub page address that points at a folder in it.
 func (d *Hangar) ImportLink(link string) (string, error) {
-	repoURL, ref, folder, err := parseLink(link)
+	repoURL, tree, folder, err := parseLink(link)
 	if err != nil {
 		return "", err
+	}
+	ref, inTree, err := findRef(repoURL, tree)
+	if err != nil {
+		return "", err
+	}
+	if folder == "" {
+		folder = inTree
 	}
 	temp, err := os.MkdirTemp("", "hangar-import-*")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(temp)
-	args := []string{"clone", "--quiet", "--depth", "1", "--no-checkout"}
-	if ref != "" {
-		args = append(args, "--branch", ref)
-	}
-	if _, err := (gitx.Repo{}).Run(append(args, "--", repoURL, temp)...); err != nil {
-		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
-	}
 	// The skill is read from git's own records, not from checked out files. A link in the
 	// repository then can't lead the copy elsewhere on this machine, and sizes are known
 	// before anything is read.
 	src := gitx.Repo{Dir: temp}
-	commit, _ := src.Run("rev-parse", "HEAD")
-	list := []string{"--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "HEAD"}
+	rev := "HEAD"
+	if ref == "" {
+		_, err = (gitx.Repo{}).Run("clone", "--quiet", "--depth", "1", "--no-checkout", "--", repoURL, temp)
+	} else if _, err = src.Run("init", "--quiet", "--object-format=sha1"); err == nil {
+		// git clone --branch takes neither a commit nor a full ref, so a GitHub link's ref is
+		// fetched. GitHub serves only SHA-1 repositories.
+		_, err = src.Run("fetch", "--quiet", "--depth", "1", "--", repoURL, ref)
+		rev = "FETCH_HEAD"
+	}
+	if err != nil {
+		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+	}
+	commit, err := src.Run("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("%s at that link isn't a commit: %w", repoURL, err)
+	}
+	list := []string{"--literal-pathspecs", "ls-tree", "-r", "-l", "-z", commit}
 	if folder != "" {
 		list = append(list, "--", folder)
 	}
@@ -434,10 +471,10 @@ func within(target, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// parseLink splits a link into a repository address, a branch or tag, and a folder.
-// It understands GitHub page addresses like github.com/owner/repo/tree/main/skills/pdf,
-// and "address#folder" for any other git host.
-func parseLink(link string) (repoURL, ref, folder string, err error) {
+// parseLink splits a link into a repository address, the "ref/folder" part of a GitHub
+// page address like github.com/owner/repo/tree/main/skills/pdf, and a folder given as
+// "address#folder", which works for any git host.
+func parseLink(link string) (repoURL, tree, folder string, err error) {
 	link = strings.TrimSpace(link)
 	if link == "" {
 		return "", "", "", errors.New("paste a link to a skill in a git repository")
@@ -454,16 +491,45 @@ func parseLink(link string) (repoURL, ref, folder string, err error) {
 		}
 		repoURL = "https://github.com/" + parts[0] + "/" + strings.TrimSuffix(parts[1], ".git")
 		if len(parts) >= 4 && (parts[2] == "tree" || parts[2] == "blob") {
-			ref = parts[3]
-			rest := parts[4:]
-			if parts[2] == "blob" && len(rest) > 0 {
+			rest := parts[3:]
+			if parts[2] == "blob" && len(rest) > 1 {
 				rest = rest[:len(rest)-1] // a link to SKILL.md itself
 			}
-			if folder == "" {
-				folder = strings.Join(rest, "/")
-			}
+			tree = strings.Join(rest, "/")
 		}
-		return repoURL, ref, strings.Trim(folder, "/"), nil
+		return repoURL, tree, strings.Trim(folder, "/"), nil
 	}
 	return link, "", strings.Trim(folder, "/"), nil
+}
+
+// findRef splits "ref/folder" from a GitHub page address into a ref to fetch and a folder.
+// A branch or tag name can hold slashes, so the longest one the repository has that starts
+// tree wins, and a branch beats a tag of the same name, as in git clone --branch. Otherwise
+// the first part is the ref, which can be a commit. An empty tree means the default branch.
+func findRef(repoURL, tree string) (ref, folder string, err error) {
+	if tree == "" {
+		return "", "", nil
+	}
+	refs, err := (gitx.Repo{}).Run("ls-remote", "--refs", "--", repoURL)
+	if err != nil {
+		return "", "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+	}
+	ref, folder, _ = strings.Cut(tree, "/")
+	best, bestIsBranch := "", false
+	for _, line := range strings.Split(refs, "\n") {
+		_, full, _ := strings.Cut(line, "\t")
+		name, branch := strings.CutPrefix(full, "refs/heads/")
+		tag := false
+		if !branch {
+			name, tag = strings.CutPrefix(full, "refs/tags/")
+		}
+		if !(branch || tag) || !strings.HasPrefix(tree+"/", name+"/") {
+			continue
+		}
+		if len(name) > len(best) || (len(name) == len(best) && branch && !bestIsBranch) {
+			best, bestIsBranch = name, branch
+			ref, folder = full, strings.TrimPrefix(tree[len(name):], "/")
+		}
+	}
+	return ref, folder, nil
 }

@@ -231,6 +231,11 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 			if !known || !waiting {
 				return fmt.Errorf("%s is no longer waiting on that machine", item)
 			}
+			// An older Agent Hangar reports no version for a held change, and then the
+			// decision could land on whatever the file holds when that machine carries it out.
+			if p.Version == "" {
+				return fmt.Errorf("%s on %s has no version to decide on. Update Agent Hangar on %s and let it sync, then decide", item, state.Name, state.Name)
+			}
 			if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 				return fmt.Errorf("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
 			}

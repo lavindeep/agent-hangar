@@ -74,7 +74,9 @@ var (
 	ownerURL    = regexp.MustCompile(`(?i)(?:://|localhost|127\.0\.0\.1|::1)[^\s'"]*` + ownerPath)
 	shellScript = regexp.MustCompile(`^(?:-[a-zA-Z]*c|/[cC]|-[cC]ommand)$`)
 	wrappers    = set("sudo", "env", "command", "exec", "nohup", "time")
-	shells      = set("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
+	// keywords open a command without being its program, like the do in a for loop.
+	keywords = set("if", "then", "else", "elif", "while", "until", "do", "{", "!")
+	shells   = set("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
 	// Windows shells read the rest of the line as the script. POSIX shells read one argument.
 	restIsScript = set("pwsh", "powershell", "cmd")
 	requestTools = set("curl", "wget", "http", "https", "xh", "invoke-webrequest", "iwr", "invoke-restmethod", "irm")
@@ -106,7 +108,7 @@ func ownerDecision(words []string) bool {
 			return true
 		}
 	}
-	for len(words) > 0 && (wrappers[program(words[0])] || strings.HasPrefix(words[0], "-") || strings.Contains(words[0], "=")) {
+	for len(words) > 0 && (wrappers[program(words[0])] || keywords[words[0]] || strings.HasPrefix(words[0], "-") || strings.Contains(words[0], "=")) {
 		words = words[1:]
 	}
 	if len(words) == 0 {
@@ -128,6 +130,15 @@ func ownerDecision(words []string) bool {
 					return ownerDecision(rest)
 				}
 				return Blocked(args[i+1]) != ""
+			}
+		}
+	case name == "eval":
+		return Blocked(strings.Join(args, " ")) != ""
+	case name == "xargs":
+		// Any later word may be the program xargs runs, so each one is checked as a start.
+		for i := range args {
+			if ownerDecision(args[i:]) {
+				return true
 			}
 		}
 	case requestTools[name]:

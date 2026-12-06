@@ -133,6 +133,11 @@ func (d *Hangar) sync() (Report, error) {
 		}
 	}
 	s.State.Problems = orEmpty(append(problems, s.State.Problems...))
+	// local.json goes first. Once state.json holds the new head, local.json is all that
+	// remembers which of this machine's own files the library took meanwhile.
+	if err := d.saveLocal(l); err != nil {
+		return Report{}, err
+	}
 	if err := writeJSON(d.statePath(), s.State); err != nil {
 		return Report{}, err
 	}

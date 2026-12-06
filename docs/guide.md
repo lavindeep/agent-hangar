@@ -108,6 +108,8 @@ Agent Hangar copies the skill, records the commit it copied, and holds the skill
 
 In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer.
 
+Either way, Agent Hangar leaves out the skill's `.gitignore` files, so their rules can't hide files from your review.
+
 ## Share settings
 
 To make a setting the same on every machine, add a settings file to a machine's copy of the library:
@@ -155,5 +157,11 @@ To take Agent Hangar off a machine, run `hangar uninstall`:
 - This machine's reports leave the repository, so the other machines stop listing it and its waiting changes.
 - Settings keys the library set stay.
 - Files Agent Hangar replaced stay in `backup.zip` in Agent Hangar's folder. The command prints where.
+- Edits nobody accepted in this machine's copy of the library, and files a `.gitignore` hides there, go to `backup.zip` too. If you stashed or staged anything there with git, the whole copy is kept instead, and the command prints where.
 
 To join again later, run `hangar init <address>`.
+
+### If the binary or the repository is already gone
+
+- If you deleted the `hangar` binary first, each tool's hooks fail when a session starts. Install Agent Hangar again at any path, then run `hangar uninstall`. It removes the hooks that run the old binary.
+- If the repository is gone, or this machine can't reach it anymore, `hangar uninstall` says so and asks whether to finish on this machine only. Type `yes`. The other machines keep listing this one, because its report stays in the repository. This machine's copy of the library is kept with its history, because it may be the only copy left. The command prints where.

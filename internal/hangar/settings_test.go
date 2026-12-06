@@ -162,3 +162,60 @@ func TestSharedCodexSettingsKeepTheirTypes(t *testing.T) {
 		t.Fatalf("the value Agent Hangar can't write should be named in settings/codex.toml, got %v", report.Problems)
 	}
 }
+
+func TestSharedCodexSettingsReachKeysInCommonLayouts(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".codex/config.toml": `developer_instructions = """
+Checklist:
+[ ] Run tests before finishing
+"""
+
+dotted.flag = true
+
+[sandbox_workspace_write]
+writable_roots = [
+  "/tmp",
+  "/var/tmp",
+]
+
+[profiles."work"]
+model = "gpt-5"
+
+[ features ]
+memories = true
+
+[custom]
+'foo.bar' = "old"
+`})
+	write(t, filepath.Join(a.Folder(), "settings", "codex.toml"), `approval_policy = "on-request"
+
+[dotted]
+flag = false
+
+[sandbox_workspace_write]
+writable_roots = ["/tmp"]
+
+[profiles.work]
+model = "o3"
+
+[features]
+memories = false
+
+[custom]
+"foo.bar" = "new"
+`)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "settings/codex.toml")}, nil))
+	report := b.sync()
+	got := b.read(".codex/config.toml")
+	for _, want := range []string{
+		"developer_instructions = \"\"\"\nChecklist:\n[ ] Run tests before finishing\n\"\"\"",
+		"dotted.flag = false\napproval_policy = \"on-request\"\n", "writable_roots = [\"/tmp\"]\n", "[profiles.\"work\"]\nmodel = \"o3\"",
+		"[ features ]\nmemories = false", "'foo.bar' = \"new\"",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q, problems %v:\n%s", want, report.Problems, got)
+		}
+	}
+}

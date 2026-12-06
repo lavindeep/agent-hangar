@@ -212,41 +212,83 @@ func sameTOML(a, b any) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-func isTOMLHeader(line string) bool { return strings.HasPrefix(strings.TrimLeft(line, " \t"), "[") }
+// tomlKey reads a dotted key from the start of text, each part bare, "basic" or 'literal',
+// and returns its parts and the text after it.
+func tomlKey(text string) ([]string, string, bool) {
+	var parts []string
+	rest := strings.TrimLeft(text, " \t")
+	for {
+		switch {
+		case strings.HasPrefix(rest, `"`):
+			end := 1
+			for end < len(rest) && rest[end] != '"' {
+				if rest[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			decoded := map[string]string{}
+			if end >= len(rest) || toml.Unmarshal([]byte("k = "+rest[:end+1]), &decoded) != nil {
+				return nil, "", false
+			}
+			parts, rest = append(parts, decoded["k"]), rest[end+1:]
+		case strings.HasPrefix(rest, "'"):
+			end := strings.IndexByte(rest[1:], '\'')
+			if end == -1 {
+				return nil, "", false
+			}
+			parts, rest = append(parts, rest[1:end+1]), rest[end+2:]
+		default:
+			end := 0
+			for end < len(rest) && bareKey.MatchString(rest[end:end+1]) {
+				end++
+			}
+			if end == 0 {
+				return nil, "", false
+			}
+			parts, rest = append(parts, rest[:end]), rest[end:]
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		if !strings.HasPrefix(rest, ".") {
+			return parts, rest, true
+		}
+		rest = strings.TrimLeft(rest[1:], " \t")
+	}
+}
 
-// tomlTable finds [table] in lines: the index of its header and of the line after its last
-// key. The top of the file has no header, so its start is -1. A missing table gives -1, -1.
-func tomlTable(lines []string, table []string) (start, end int) {
-	start = -1
-	if len(table) > 0 {
-		// Codex on Windows writes a part that needs quotes, like a path, in single quotes.
-		parts := make([]string, len(table))
-		for index, part := range table {
-			double := regexp.QuoteMeta(tomlPart(part))
-			if tomlPart(part) != part {
-				double = "(?:" + double + "|" + regexp.QuoteMeta("'"+part+"'") + ")"
+// tomlStatement is one statement in a TOML file's lines: a [table] header, a key and its
+// value, which can run over several lines, or a blank or comment line.
+type tomlStatement struct {
+	start, end int
+	header     bool
+	table      []string // a header's table; nil for [[table]] and headers this can't read
+	key        []string // a key's parts
+}
+
+func scanTOML(lines []string) []tomlStatement {
+	var out []tomlStatement
+	for start := 0; start < len(lines); {
+		line := strings.TrimSpace(lines[start])
+		statement := tomlStatement{start: start, end: start + 1}
+		switch {
+		case line == "" || strings.HasPrefix(line, "#"):
+		case strings.HasPrefix(line, "["):
+			statement.header = true
+			if parts, rest, ok := tomlKey(line[1:]); ok && strings.HasPrefix(rest, "]") {
+				statement.table = parts
 			}
-			parts[index] = double
-		}
-		headerRe := regexp.MustCompile(`^\[` + strings.Join(parts, `\.`) + `\]\s*(#.*)?$`)
-		for index, current := range lines {
-			if headerRe.MatchString(strings.TrimSpace(current)) {
-				start = index
-				break
+		default:
+			if parts, rest, ok := tomlKey(line); ok && strings.HasPrefix(rest, "=") {
+				statement.key = parts
+				for statement.end < len(lines) && toml.Unmarshal([]byte(strings.Join(lines[start:statement.end], "\n")), &map[string]any{}) != nil {
+					statement.end++
+				}
 			}
 		}
-		if start == -1 {
-			return -1, -1
-		}
+		out = append(out, statement)
+		start = statement.end
 	}
-	end = len(lines)
-	for index := start + 1; index < len(lines); index++ {
-		if isTOMLHeader(lines[index]) {
-			end = index
-			break
-		}
-	}
-	return start, end
+	return out
 }
 
 func tomlLines(text string) []string {
@@ -257,13 +299,48 @@ func tomlLines(text string) []string {
 }
 
 // setTOML sets `key = value` under [table], adding the table or key when missing. It edits
-// text so the owner's comments and layout survive.
+// text so the owner's comments and layout survive. A key can be found under its [table]
+// header or as a dotted key, and its value can run over several lines.
 func setTOML(text string, entry TOMLEntry, value string) string {
-	line := tomlPart(entry.Key) + " = " + value
 	lines := tomlLines(text)
-	keyRe := regexp.MustCompile(`^\s*` + regexp.QuoteMeta(tomlPart(entry.Key)) + `\s*=`)
-	start, end := tomlTable(lines, entry.Table)
-	if end == -1 {
+	want := append(slices.Clone(entry.Table), entry.Key)
+	var table []string
+	opaque := false // inside [[table]], or below a header this can't read
+	inTable := len(entry.Table) == 0
+	found := inTable
+	insert, firstHeader := -1, -1
+	for _, statement := range scanTOML(lines) {
+		if statement.header {
+			if firstHeader == -1 {
+				firstHeader = statement.start
+			}
+			table, opaque = statement.table, statement.table == nil
+			inTable = !opaque && len(entry.Table) > 0 && slices.Equal(table, entry.Table)
+			if inTable {
+				found, insert = true, statement.end
+			}
+			continue
+		}
+		if statement.key == nil || opaque {
+			continue
+		}
+		if slices.Equal(append(slices.Clone(table), statement.key...), want) {
+			first := lines[statement.start]
+			_, rest, _ := tomlKey(first)
+			key := strings.TrimRight(first[:len(first)-len(rest)], " \t")
+			comment := ""
+			if statement.end == statement.start+1 {
+				comment = tomlComment(first)
+			}
+			lines = slices.Replace(lines, statement.start, statement.end, key+" = "+value+comment)
+			return strings.Join(lines, "\n") + "\n"
+		}
+		if inTable {
+			insert = statement.end
+		}
+	}
+	line := tomlPart(entry.Key) + " = " + value
+	if !found {
 		names := make([]string, len(entry.Table))
 		for index, part := range entry.Table {
 			names[index] = tomlPart(part)
@@ -274,17 +351,16 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 		}
 		return body + "[" + strings.Join(names, ".") + "]\n" + line + "\n"
 	}
-	for index := start + 1; index < end; index++ {
-		if keyRe.MatchString(lines[index]) {
-			lines[index] = line + tomlComment(lines[index])
-			return strings.Join(lines, "\n") + "\n"
+	if insert == -1 {
+		insert = len(lines)
+		if firstHeader != -1 {
+			insert = firstHeader
+			for insert > 0 && strings.TrimSpace(lines[insert-1]) == "" {
+				insert--
+			}
 		}
 	}
-	insert := end
-	for insert > start+1 && strings.TrimSpace(lines[insert-1]) == "" {
-		insert--
-	}
-	lines = append(lines[:insert], append([]string{line}, lines[insert:]...)...)
+	lines = slices.Insert(lines, insert, line)
 	return strings.Join(lines, "\n") + "\n"
 }
 
@@ -308,17 +384,27 @@ func tomlComment(line string) string {
 // usually belong to the table below.
 func dropTOML(text string, table []string) string {
 	lines := tomlLines(text)
-	start, end := tomlTable(lines, table)
-	if start == -1 {
-		return text
-	}
-	for end > start+1 {
-		if line := strings.TrimSpace(lines[end-1]); line != "" && !strings.HasPrefix(line, "#") {
-			break
+	statements := scanTOML(lines)
+	for at, statement := range statements {
+		if !statement.header || statement.table == nil || !slices.Equal(statement.table, table) {
+			continue
 		}
-		end--
+		end := len(lines)
+		for _, next := range statements[at+1:] {
+			if next.header {
+				end = next.start
+				break
+			}
+		}
+		for end > statement.start+1 {
+			if line := strings.TrimSpace(lines[end-1]); line != "" && !strings.HasPrefix(line, "#") {
+				break
+			}
+			end--
+		}
+		return strings.TrimRight(strings.Join(slices.Delete(lines, statement.start, end), "\n"), "\n") + "\n"
 	}
-	return strings.TrimRight(strings.Join(append(lines[:start], lines[end:]...), "\n"), "\n") + "\n"
+	return text
 }
 
 func tomlLookup(data map[string]any, entry TOMLEntry) (any, bool) {

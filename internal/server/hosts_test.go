@@ -32,8 +32,10 @@ func TestTheNameTheRefusalSuggestsIsTheNameThatWorks(t *testing.T) {
 		}
 	}
 	allowed = nil
-	if refusal := get("box!1.home"); strings.Contains(refusal, "hangar allow") {
-		t.Errorf("the refusal should suggest hangar allow only for a name it can save: %s", refusal)
+	for _, host := range []string{"box!1.home", "[build_box.home:4747]"} {
+		if refusal := get(host); strings.Contains(refusal, "hangar allow") {
+			t.Errorf("the refusal to %s should suggest hangar allow only for a name that would let it in: %s", host, refusal)
+		}
 	}
 	for _, saved := range []string{"box1.tailnet.ts.net:4832", "https://box1.tailnet.ts.net/"} {
 		allowed = []string{saved}

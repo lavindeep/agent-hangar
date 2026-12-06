@@ -18,6 +18,7 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
 	"github.com/lavindeep/agent-hangar/internal/place"
+	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
 // sourceFile sits inside an imported skill and records where it came from and which
@@ -60,12 +61,12 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 // AssignInstructions sets which instructions file a scope reads. scope is default, tool,
 // machine or target, and an empty file clears the assignment.
 func (d *Hangar) AssignInstructions(scope, key, file string) error {
-	subject := fmt.Sprintf("Set instructions for %s %s to %s", scope, key, file)
+	subject := fmt.Sprintf("Set instructions for %s to %s", d.label(scope, key), file)
 	switch {
 	case scope == "default":
 		subject = "Set the default instructions to " + file
 	case file == "":
-		subject = fmt.Sprintf("Clear the instructions set for %s %s", scope, key)
+		subject = fmt.Sprintf("Clear the instructions set for %s", d.label(scope, key))
 	}
 	return d.editManifest(subject, func(m *manifest.Manifest, lib accepted) error {
 		if file != "" && !lib.Instructions[file] {
@@ -81,9 +82,14 @@ func (d *Hangar) AssignInstructions(scope, key, file string) error {
 // AssignOnly limits a skill or subagent to the targets matching any selector. An empty
 // list sends it everywhere.
 func (d *Hangar) AssignOnly(kind, name string, only []string) error {
-	subject := fmt.Sprintf("Send %s %s everywhere", kind, name)
+	subject := fmt.Sprintf("Send %s everywhere", name)
 	if len(only) > 0 {
-		subject = fmt.Sprintf("Limit %s %s to %s", kind, name, strings.Join(only, ", "))
+		labels := make([]string, len(only))
+		for i, selector := range only {
+			scope, key, _ := strings.Cut(selector, ":")
+			labels[i] = d.label(scope, key)
+		}
+		subject = fmt.Sprintf("Limit %s to %s", name, strings.Join(labels, ", "))
 	}
 	return d.editManifest(subject, func(m *manifest.Manifest, lib accepted) error {
 		known := lib.Skills[name]
@@ -95,6 +101,31 @@ func (d *Hangar) AssignOnly(kind, name string, only []string) error {
 		}
 		return m.SetOnly(kind, name, only)
 	})
+}
+
+// label names a tool, machine or target the way the owner knows it, for a history subject.
+func (d *Hangar) label(scope, key string) string {
+	switch scope {
+	case "tool":
+		if layout, known := tools.For(tools.Tool(key)); known {
+			return layout.Label
+		}
+	case "machine", "target":
+		machine, _, _ := strings.Cut(key, "/")
+		state, known := d.readState(machine)
+		if !known {
+			break
+		}
+		if scope == "machine" {
+			return state.Name
+		}
+		for _, target := range state.Targets {
+			if target.ID == key {
+				return target.Name + " on " + state.Name
+			}
+		}
+	}
+	return key
 }
 
 // SetMode switches between review, where a person accepts every change, and auto.

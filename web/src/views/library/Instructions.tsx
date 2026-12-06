@@ -1,5 +1,5 @@
 import { FileText, Plus, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { tools, type InstructionsRule } from "../../api/client";
 import { Button, Chip, IconButton, fieldLook } from "../../components/ui";
 import { href, useHangar } from "../../lib/hangar";
@@ -85,26 +85,14 @@ function Rules({ files }: { files: string[] }) {
   const assign = (rule: InstructionsRule, done: string) =>
     act((api) => api.assignInstructions(rule), () => done);
 
-  const picker = (label: string, value: string, onPick: (file: string) => void) => (
-    <select
-      aria-label={label}
-      value={value}
-      disabled={busy}
-      onChange={(event) => onPick(event.target.value)}
-      className={fieldLook}
-    >
-      {files.map((file) => (
-        <option key={file}>{file}</option>
-      ))}
-    </select>
-  );
-
   return (
     <div className="border-t border-line">
       <div className="px-4 pt-4 sm:px-5">
         <h3 className="font-semibold">Who reads which file</h3>
         <p className="max-w-[70ch] text-sm text-muted">
-          The most specific line wins: one tool on one machine, then a machine, then a tool, then the default.
+          A line for one tool on one machine wins. A tool's line and a machine's line rank the same. When they
+          name different files, Agent Hangar gives that target no instructions file from the library until you
+          add a line for it. The default applies when no line matches.
         </p>
       </div>
       <table className="rows mt-2">
@@ -121,9 +109,12 @@ function Rules({ files }: { files: string[] }) {
           <tr className="[&>td]:align-middle max-md:[&>td]:items-center">
             <td className="font-medium">Everything else</td>
             <td data-label="Reads">
-              {picker("The default file", assignment.default, (file) =>
-                void assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}.`),
-              )}
+              <Picker
+                label="The default file"
+                files={files}
+                value={assignment.default}
+                onSave={(file) => assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}.`)}
+              />
             </td>
             <td />
           </tr>
@@ -131,9 +122,12 @@ function Rules({ files }: { files: string[] }) {
             <tr key={`${rule.scope}:${rule.key}`} className="[&>td]:align-middle max-md:[&>td]:items-center">
               <td className="font-medium">{who}</td>
               <td data-label="Reads">
-                {picker(`The file that ${who} reads`, rule.file, (file) =>
-                  void assign({ ...rule, file }, `Changed. ${who} now reads ${file}.`),
-                )}
+                <Picker
+                  label={`The file that ${who} reads`}
+                  files={files}
+                  value={rule.file}
+                  onSave={(file) => assign({ ...rule, file }, `Changed. ${who} now reads ${file}.`)}
+                />
               </td>
               <td className="text-right">
                 <IconButton
@@ -151,6 +145,82 @@ function Rules({ files }: { files: string[] }) {
       </table>
       <AddException files={files} taken={exceptions.map(({ scope, key }) => `${scope}:${key}`)} onAdd={assign} />
     </div>
+  );
+}
+
+/**
+ * A file choice that waits for Save, since Chrome and Edge pick on a bare arrow key. A pick is
+ * dropped when the assignment changes or its file leaves the library, and holds still while it saves.
+ */
+function Picker({
+  label,
+  files,
+  value,
+  onSave,
+}: {
+  label: string;
+  files: string[];
+  value: string;
+  onSave: (file: string) => Promise<boolean>;
+}) {
+  const { busy } = useHangar();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [assigned, setAssigned] = useState(value);
+  if (assigned !== value) {
+    setAssigned(value);
+    setDraft(null);
+  }
+  if (draft !== null && !files.includes(draft)) setDraft(null);
+  const root = useRef<HTMLSpanElement>(null);
+  const select = useRef<HTMLSelectElement>(null);
+  const refocus = useRef(false);
+  // The select is disabled while saving, so it takes focus back once it is enabled again,
+  // unless the owner has moved focus somewhere else in the meantime.
+  useEffect(() => {
+    if (saving || !refocus.current) return;
+    refocus.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body || root.current?.contains(active)) select.current?.focus();
+  }, [saving]);
+  const shown = draft ?? value;
+
+  const save = async (file: string) => {
+    setSaving(true);
+    refocus.current = true;
+    await onSave(file);
+    setSaving(false);
+  };
+  const cancel = () => {
+    setDraft(null);
+    select.current?.focus();
+  };
+
+  return (
+    <span ref={root} className="flex flex-wrap items-center gap-2">
+      <select
+        ref={select}
+        aria-label={label}
+        value={shown}
+        disabled={saving}
+        onChange={(event) => setDraft(event.target.value)}
+        className={fieldLook}
+      >
+        {files.map((file) => (
+          <option key={file}>{file}</option>
+        ))}
+      </select>
+      {shown !== value && (
+        <>
+          <Button look="primary" size="sm" disabled={busy || saving} onClick={() => void save(shown)}>
+            Save
+          </Button>
+          <Button look="ghost" size="sm" disabled={saving} onClick={cancel}>
+            Cancel
+          </Button>
+        </>
+      )}
+    </span>
   );
 }
 

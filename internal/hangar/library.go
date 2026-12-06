@@ -142,8 +142,9 @@ func (d *Hangar) localEdits() ([]statusEntry, error) {
 }
 
 // advance moves the clone to a newer accepted commit. A path this machine has edited keeps
-// its edit; every other path takes the new content.
-func (d *Hangar) advance(to string) error {
+// its edit; every other path takes the new content. seen is when each waiting change was
+// first noticed.
+func (d *Hangar) advance(to string, seen map[string]noticed) error {
 	from := d.head()
 	if from == to {
 		return nil
@@ -152,9 +153,23 @@ func (d *Hangar) advance(to string) error {
 	if err != nil {
 		return err
 	}
-	edited := map[string]bool{}
+	// An item this machine added keeps its own files whole when the library gains one by
+	// the same name from elsewhere, until the library takes this machine's. Accepting it
+	// then replaces that one instead of mixing the two.
+	_, offers := d.taken(d.id.ID, from, to)
+	taken := map[string]bool{}
+	for offer := range offers {
+		if at := strings.LastIndex(offer, "@"); at > 0 {
+			taken[offer[:at]] = true
+		}
+	}
+	edited, added := map[string]bool{}, map[string]bool{}
 	for _, entry := range edits {
 		edited[entry.Path] = true
+		item := itemOf(entry.Path)
+		if first, known := seen[item]; known && first.Base == "" && !taken[item] {
+			added[item] = true
+		}
 	}
 	out, err := d.repo.Raw(gitx.Cmd{}, "diff", "--name-status", "-z", "--no-renames", from, to)
 	if err != nil {
@@ -173,7 +188,7 @@ func (d *Hangar) advance(to string) error {
 	}
 	for index := 0; index+1 < len(fields); index += 2 {
 		status, path := string(fields[index]), string(fields[index+1])
-		if edited[path] {
+		if edited[path] || added[itemOf(path)] {
 			continue
 		}
 		if status == "D" {
@@ -465,7 +480,7 @@ func (d *Hangar) publish(build func(base string) (string, error)) error {
 			if _, err := d.repo.Run("update-ref", originRef, commit); err != nil {
 				return err
 			}
-			return d.advance(commit)
+			return d.advance(commit, d.loadLocal().Seen)
 		}
 		if !strings.Contains(err.Error(), "rejected") && !strings.Contains(err.Error(), "fetch first") && !strings.Contains(err.Error(), "non-fast-forward") {
 			return fmt.Errorf("couldn't push to the repository, so nothing was changed: %w", err)

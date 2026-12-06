@@ -188,6 +188,22 @@ func sameEntries(a, b []TOMLEntry) bool {
 // sameTOML compares two parsed values as TOML writes them, so 1 and 1.0 differ and nan
 // equals nan.
 func sameTOML(a, b any) bool {
+	switch typedA := a.(type) {
+	case []any:
+		typedB, isList := b.([]any)
+		return isList && slices.EqualFunc(typedA, typedB, sameTOML)
+	case map[string]any:
+		typedB, isTable := b.(map[string]any)
+		if !isTable || len(typedA) != len(typedB) {
+			return false
+		}
+		for key, value := range typedA {
+			if other, found := typedB[key]; !found || !sameTOML(value, other) {
+				return false
+			}
+		}
+		return true
+	}
 	textA, plainA := tomlValue(a)
 	textB, plainB := tomlValue(b)
 	if plainA && plainB {

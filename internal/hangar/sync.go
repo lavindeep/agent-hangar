@@ -61,6 +61,9 @@ type machineState struct {
 	Pending   []pendingItem `json:"pending"`
 	Kept      []string      `json:"kept,omitempty"`
 	LeftAlone []string      `json:"leftAlone,omitempty"`
+	// Snapshot is the survey's commit of the waiting changes. Only this machine's state.json
+	// keeps it, beside the list it belongs to, so a diff can be read without a new survey.
+	Snapshot string `json:"snapshot,omitempty"`
 }
 
 // survey is one look at this machine: what it links, what it found, what waits.
@@ -198,7 +201,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 	state := machineState{
 		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
-		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal,
+		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal, Snapshot: snapshot,
 		LeftAlone: applied.LeftAlone,
 	}
 	for _, p := range applied.Placements {
@@ -255,21 +258,11 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 		hooks := hookFor(t.Layout.Tool)
 		switch t.Layout.Tool {
 		case tools.Claude:
-			path := filepath.Join(t.Dir, "settings.json")
-			if data, found := readSettings("claude.json"); found {
-				settings.MergeJSONFile(path, data, "settings/claude.json")
-			}
-			if hooks != nil {
-				settings.ClaudeHooks(path, hooks)
-			}
+			shared, _ := readSettings("claude.json")
+			settings.Claude(filepath.Join(t.Dir, "settings.json"), shared, hooks)
 		case tools.Codex:
-			config := filepath.Join(t.Dir, "config.toml")
-			if data, found := readSettings("codex.toml"); found {
-				settings.MergeTOMLFile(config, data, "settings/codex.toml")
-			}
-			if hooks != nil {
-				settings.CodexHooks(filepath.Join(t.Dir, "hooks.json"), config, hooks)
-			}
+			shared, _ := readSettings("codex.toml")
+			settings.Codex(filepath.Join(t.Dir, "hooks.json"), filepath.Join(t.Dir, "config.toml"), shared, hooks)
 		case tools.Antigravity:
 			path := filepath.Join(t.Dir, "config", "hooks.json")
 			if blocked := d.placer.ForeignParent(t.Dir, path); blocked != "" {
@@ -612,7 +605,7 @@ func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {
 // can tell this one is awake.
 func (d *Hangar) report(s survey, l *local) error {
 	state := s.State
-	state.SeenAt = time.Time{}
+	state.SeenAt, state.Snapshot = time.Time{}, ""
 	body, _ := json.Marshal(state)
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:8])

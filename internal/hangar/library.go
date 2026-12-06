@@ -263,8 +263,9 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
 			if err != nil || statErr != nil {
 				continue
 			}
+			// Git takes the mode from the owner's execute bit alone.
 			local = d.entry("100644", oid)
-			if info.Mode()&0o111 != 0 {
+			if info.Mode()&0o100 != 0 {
 				local = d.entry("100755", oid)
 			}
 		}

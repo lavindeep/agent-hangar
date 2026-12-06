@@ -13,8 +13,6 @@
 
 @theme static {
   --color-*: initial;
-  --color-white: #fff;
-  --color-black: #000;
   --color-bg: #f6f6f7;
   --color-panel: #ffffff;
   --color-raised: #ffffff;
@@ -42,7 +40,6 @@
   --color-del: #b42318;
   --color-del-wash: #fdecea;
   --color-del-strong: #f9cfca;
-  --color-tag-ink: #111114;
   --color-tag-0: #5b95e8;
   --color-tag-1: #ee7d33;
   --color-tag-2: #45ad72;
@@ -63,10 +60,7 @@
   --text-lg--line-height: 1.5rem;
   --text-xl: 1.25rem;
   --text-xl--line-height: 1.75rem;
-  --text-2xl: 1.5rem;
-  --text-2xl--line-height: 2rem;
 
-  --radius-sm: 0.375rem;
   --radius-md: 0.5rem;
   --radius-lg: 0.75rem;
   --radius-xl: 1rem;

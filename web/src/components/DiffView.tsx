@@ -14,7 +14,7 @@ type Line =
 const hunkHeader = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/;
 
 /** Turns unified diff hunks into numbered lines. */
-export function parsePatch(patch: string): Line[] {
+function parsePatch(patch: string): Line[] {
   const raw = patch.split("\n");
   if (raw.at(-1) === "") raw.pop();
   let oldNo = 0;

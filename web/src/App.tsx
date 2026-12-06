@@ -440,7 +440,7 @@ function useMedia(query: string) {
  * Puts focus back in sight after a layout change hid the element that had it: on a visible link to
  * the same place, or else on the first visible match of `fallback`.
  */
-function carryFocus(fallback: string, had: Element | null = document.activeElement) {
+function carryFocus(fallback: string, had: Element | null) {
   const now = document.activeElement;
   if (now instanceof HTMLElement && now !== document.body && now.checkVisibility()) return;
   const to = had instanceof HTMLAnchorElement ? had.getAttribute("href") : null;
@@ -620,11 +620,8 @@ function Sidebar({
   );
 }
 
-/**
- * A count at the end of a row. Amber on Changes, where it asks for the owner; red for machines with a
- * problem; neutral on a machine, where it only says how many of those are its own.
- */
-function Count({ count, tone, what = "waiting" }: { count: number; tone: "warn" | "bad" | "neutral"; what?: string }) {
+/** Amber on Changes for the whole queue, neutral on a machine for its own waiting changes. */
+function Count({ count, tone }: { count: number; tone: "warn" | "neutral" }) {
   if (count === 0) return null;
   return (
     <span
@@ -632,14 +629,12 @@ function Count({ count, tone, what = "waiting" }: { count: number; tone: "warn" 
         "ml-auto inline-grid h-5 min-w-5 shrink-0 place-items-center rounded-full px-1.5 text-xs tabular-nums not-dark:group-aria-[current]:bg-raised",
         tone === "warn"
           ? "bg-warn-wash font-semibold text-warn"
-          : tone === "bad"
-            ? "bg-bad-wash font-semibold text-bad"
-            : "bg-hover font-medium text-muted",
+          : "bg-hover font-medium text-muted",
       )}
     >
       <span className="sr-only">, </span>
       {count}
-      <span className="sr-only"> {what}</span>
+      <span className="sr-only"> waiting</span>
     </span>
   );
 }
@@ -653,7 +648,7 @@ function MachineLink({
   open: boolean;
   state: ReturnType<typeof machineState>;
 }) {
-  const problem = state.phrases.some((phrase) => phrase.tone === "bad") ? machine.problems.join(" ") : "";
+  const problem = machine.problems.join(" ");
   return (
     <li>
       {/* A machine with a problem gives the fix on hover and keyboard focus. */}
@@ -707,7 +702,7 @@ function MachineLink({
   );
 }
 
-/** A healthy machine checks the library at least every 5 minutes, so an older check means trouble. */
+/** Show the last check time once it is more than ten minutes old. */
 const staleCheckMs = 10 * 60 * 1000;
 
 /** One check, shared by the sidebar, the drawer and the bar, so it carries across a layout change. */
@@ -788,13 +783,16 @@ function useCheckNow() {
           else if (back && machine.behind && clear) good.push("is catching up");
           if (good.length > 0) found.push({ ...about, tone: "ok", rest: list(good) });
         }
+        const changeLocation = (change: Change) => {
+          const machine = next.machines.find((each) => each.id === change.machine)?.name ?? change.machine;
+          return `${kindNames[change.kind].toLowerCase()} on ${machine}`;
+        };
         // An edit still waiting that the library moved past: accepting it now replaces the newer version.
         const staleBefore = new Set(listedBefore.filter((change) => change.stale).map((change) => change.id));
         for (const change of next.changes) {
           // One row for it, also when it arrives already behind the library.
           if (!change.request && change.stale && !staleBefore.has(change.id)) {
-            const machine = next.machines.find((each) => each.id === change.machine)?.name ?? change.machine;
-            const where = `${kindNames[change.kind].toLowerCase()} on ${machine}`;
+            const where = changeLocation(change);
             found.push({
               tone: "stale",
               name: change.name,
@@ -810,13 +808,11 @@ function useCheckNow() {
           // Decided on another device since: it no longer waits for the owner.
           const sentBefore = listedBefore.some((each) => each.id === change.id && each.request);
           if (change.request && beforeIds.has(change.id) && !sentBefore) {
-            const machine = next.machines.find((each) => each.id === change.machine)?.name ?? change.machine;
             const sent = change.request === "discard" ? "discard sent" : "keep sent";
-            found.push({ tone: "warn", name: change.name, rest: `${kindNames[change.kind].toLowerCase()} on ${machine} stopped waiting: ${sent}`, left: true });
+            found.push({ tone: "warn", name: change.name, rest: `${changeLocation(change)} stopped waiting: ${sent}` });
           }
           if (change.request || before.has(`${change.id}@${change.version}`)) continue;
-          const machine = next.machines.find((each) => each.id === change.machine)?.name ?? change.machine;
-          const where = `${kindNames[change.kind].toLowerCase()} on ${machine}`;
+          const where = changeLocation(change);
           found.push({
             tone: "warn",
             name: change.name,
@@ -831,10 +827,9 @@ function useCheckNow() {
         const nextIds = new Set(next.changes.map((change) => change.id));
         for (const change of listedBefore) {
           if (nextIds.has(change.id)) continue;
-          const machine = next.machines.find((each) => each.id === change.machine)?.name ?? change.machine;
           // Said as what happened, so it stays true if the same item comes back as a new edit.
-          const left = `${kindNames[change.kind].toLowerCase()} on ${machine} stopped waiting`;
-          found.push({ tone: "warn", name: change.name, rest: left, left: true });
+          const left = `${changeLocation(change)} stopped waiting`;
+          found.push({ tone: "warn", name: change.name, rest: left });
         }
         // The library can move on without any edit here changing: an import or a decision elsewhere.
         const recorded = next.history.filter((entry) => !historyBefore.has(entry.commit));
@@ -870,7 +865,6 @@ interface Finding {
   rest: string;
   /** Where the row's link goes. A change that left the list during the check has no link. */
   to?: string;
-  left?: boolean;
   /** The machine a finding is about, which its link brings back into view if it is already open. */
   machine?: string;
   /** The change a finding is about, and what the row says once it no longer waits. */
@@ -902,12 +896,12 @@ function Findings({ found }: { found: Finding[] }) {
       {found.map((finding) => {
         const [Icon, tone] = findingIcons[finding.tone];
         const key = `${finding.tone} ${finding.name} ${finding.rest}`;
-        if (finding.left || !finding.to || (finding.change && !waiting.has(finding.change))) {
+        if (!finding.to || (finding.change && !waiting.has(finding.change))) {
           return (
             <li key={key} className="flex gap-3 px-1.5 py-0.5 leading-5 text-muted first:pr-8 max-lg:py-2.5">
               <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
               <span className="min-w-0 text-pretty [overflow-wrap:anywhere]">
-                <span className="font-medium text-fg">{finding.name}</span> {finding.left ? finding.rest : finding.gone}
+                <span className="font-medium text-fg">{finding.name}</span> {finding.to ? finding.gone : finding.rest}
               </span>
             </li>
           );
@@ -1287,9 +1281,7 @@ function MobileBar({
     [...targets].find((target) => target.checkVisibility())?.focus({ preventScroll: true });
   }, [overview.mode, leavingAuto]);
   // What the drawer hides that the owner should know about, shown as a dot on the menu button.
-  const troubledMachines = overview.machines.filter((machine) =>
-    machineState(machine, overview.changes, now, overview.checkedAt).phrases.some((phrase) => phrase.tone === "bad"),
-  );
+  const troubledMachines = overview.machines.filter((machine) => machine.problems.length > 0);
   const troubled = troubledMachines.length;
   const [firstTroubled] = troubledMachines;
   const tabsShown = useMedia("(width >= 48rem)");
@@ -1320,14 +1312,15 @@ function MobileBar({
     <span
       aria-hidden="true"
       className={cx(
-        "pointer-events-none absolute top-2.5 right-[5px] size-2 rounded-full ring-2 ring-bg lg:top-1.5 lg:right-px",
+        "pointer-events-none absolute top-2.5 right-[5px] size-2 rounded-full ring-2 ring-bg",
         troubled > 0 ? cx("bg-bad", stale ? "md:bg-warn" : "md:hidden") : "bg-warn",
       )}
     />
   );
   // Says what the dot shows: from md up the Machines tab carries problems, so the dot is only a stale check.
+  const problemCount = troubled > 0 && !tabsShown && plural(troubled, "machine has a problem", "machines have problems");
   const notice = [
-    troubled > 0 && !tabsShown && plural(troubled, "machine has a problem", "machines have problems"),
+    problemCount,
     stale && "the last check is old",
   ]
     .filter((part) => part !== false)
@@ -1335,7 +1328,7 @@ function MobileBar({
     .join("");
   // The same news for a pointer, worded as it reads in the drawer.
   const menuNews = [
-    troubled > 0 && !tabsShown && plural(troubled, "machine has a problem", "machines have problems"),
+    problemCount,
     stale && (overview.checkedAt ? `Last checked ${ago(overview.checkedAt, now)}` : "Not checked yet"),
   ].filter((part) => part !== false);
   const waiting = overview.changes.filter((change) => !change.request).length;
@@ -1452,7 +1445,7 @@ function MobileBar({
           // With its problem link beside it, the Machines tab gives up its end padding to keep the
           // count as close as the Changes count is to its label.
           const paired = tab === "machines" && firstTroubled !== undefined;
-          const problemOpen = paired && current === "machines" && item === firstTroubled?.id;
+          const problemOpen = paired && current === "machines" && item === firstTroubled.id;
           const link = (
             <a
               key={tab}

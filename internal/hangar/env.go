@@ -138,7 +138,6 @@ func newHangar(env Env, id identity) *Hangar {
 
 func (d *Hangar) MachineID() string { return d.id.ID }
 func (d *Hangar) Name() string      { return d.id.Name }
-func (d *Hangar) Repo() string      { return d.id.Repo }
 
 // Folder is this machine's copy of the library, the folder the tools' links point into.
 func (d *Hangar) Folder() string { return d.repo.Dir }

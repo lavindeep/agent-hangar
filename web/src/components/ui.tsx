@@ -80,12 +80,7 @@ export function Button({
         children
       )}
       {hint && (
-        <kbd
-          className={cx(
-            "ml-0.5 hidden rounded px-1 font-sans text-xs font-normal lg:inline",
-            look === "primary" ? "bg-bg/15 text-bg/75" : "bg-hover text-faint",
-          )}
-        >
+        <kbd className="ml-0.5 hidden rounded bg-bg/15 px-1 font-sans text-xs font-normal text-bg/75 lg:inline">
           {hint}
         </kbd>
       )}
@@ -101,13 +96,12 @@ export function IconButton({
   icon: Icon,
   label,
   keys,
-  spinning = false,
   disabled,
   onClick,
   className,
   tip: tipText = label,
   ...props
-}: ComponentProps<"button"> & { icon: LucideIcon; label: string; keys?: string; tip?: ReactNode; spinning?: boolean }) {
+}: ComponentProps<"button"> & { icon: LucideIcon; label: string; keys?: string; tip?: ReactNode }) {
   const tip = useTip(tipText, keys);
   return (
     <>
@@ -116,18 +110,17 @@ export function IconButton({
         aria-label={label}
         {...tip.on}
         aria-disabled={disabled || undefined}
-        aria-busy={spinning || undefined}
         onClick={(event) => {
           if (!disabled) onClick?.(event);
         }}
         className={cx(
           "inline-grid size-8 shrink-0 place-items-center rounded-md text-muted transition-colors duration-150 max-lg:size-10",
-          disabled ? (spinning ? "cursor-progress" : "cursor-not-allowed opacity-45") : "hover:bg-hover hover:text-fg focus-visible:text-fg",
+          disabled ? "cursor-not-allowed opacity-45" : "hover:bg-hover hover:text-fg focus-visible:text-fg",
           className,
         )}
         {...props}
       >
-        <Icon aria-hidden="true" className={cx("size-4", spinning && "spin")} strokeWidth={2} />
+        <Icon aria-hidden="true" className="size-4" strokeWidth={2} />
       </button>
     {tip.shown}
     </>
@@ -186,7 +179,6 @@ export function Chip({
 const calloutLooks = {
   warn: { box: "border-warn/25 bg-warn-wash", icon: "text-warn" },
   neutral: { box: "border-line bg-hover", icon: "text-muted" },
-  accent: { box: "border-accent/20 bg-accent-wash", icon: "text-accent" },
 };
 
 /** A boxed sentence that needs reading before deciding, with an icon that says what kind. */
@@ -194,16 +186,14 @@ export function Callout({
   tone = "neutral",
   icon: Icon,
   children,
-  className,
 }: {
   tone?: keyof typeof calloutLooks;
   icon: LucideIcon;
   children: ReactNode;
-  className?: string;
 }) {
   const look = calloutLooks[tone];
   return (
-    <div className={cx("flex max-w-[70ch] gap-3 rounded-lg border px-3.5 py-3", look.box, className)}>
+    <div className={cx("flex max-w-[70ch] gap-3 rounded-lg border px-3.5 py-3", look.box)}>
       <Icon aria-hidden="true" className={cx("mt-0.5 size-4 shrink-0", look.icon)} strokeWidth={2} />
       <div className="min-w-0 space-y-1">{children}</div>
     </div>

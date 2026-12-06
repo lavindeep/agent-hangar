@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 )
 
@@ -230,7 +229,6 @@ func SameContent(a, b string) bool {
 				out = append(out, entry.Name())
 			}
 		}
-		sort.Strings(out)
 		return out, true
 	}
 	namesA, okA := names(a)

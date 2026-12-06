@@ -9,14 +9,12 @@ export function Section({
   icon: Icon,
   title,
   intro,
-  aside,
   children,
 }: {
   id: string;
   icon: LucideIcon;
   title: string;
-  intro?: ReactNode;
-  aside?: ReactNode;
+  intro: string;
   children: ReactNode;
 }) {
   return (
@@ -33,9 +31,8 @@ export function Section({
           <h2 id={`${id}-title`} className="font-semibold">
             {title}
           </h2>
-          {intro && <p className="max-w-[70ch] text-sm text-muted">{intro}</p>}
+          <p className="max-w-[70ch] text-sm text-muted">{intro}</p>
         </div>
-        {aside}
       </div>
       <div className="border-t border-line">{children}</div>
     </section>

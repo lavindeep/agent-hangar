@@ -19,11 +19,10 @@ type Repo struct {
 	Dir string
 }
 
-// Cmd is one git invocation. The zero value runs with a 2-minute limit.
+// Cmd supplies extra environment variables and input for a git invocation.
 type Cmd struct {
-	Env     []string
-	Stdin   []byte
-	Timeout time.Duration
+	Env   []string
+	Stdin []byte
 }
 
 // ExitError carries git's exit code and the last line it printed to stderr.
@@ -66,10 +65,7 @@ func (r Repo) RunWith(c Cmd, args ...string) (string, error) {
 
 // Raw runs git and returns stdout untouched, for blobs and NUL-separated lists.
 func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
-	timeout := c.Timeout
-	if timeout == 0 {
-		timeout = 2 * time.Minute
-	}
+	const timeout = 2 * time.Minute
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	full := args

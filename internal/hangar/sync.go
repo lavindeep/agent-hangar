@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -150,7 +151,7 @@ func (d *Hangar) sync() (Report, error) {
 // notice records when each edited item was first seen and what its accepted version was.
 func (d *Hangar) notice(l *local) {
 	edits, err := d.localEdits()
-	if err != nil {
+	if err != nil || len(edits) == 0 {
 		return
 	}
 	head := d.head()
@@ -193,7 +194,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 	state := machineState{
 		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
-		Targets: []api.Target{}, Problems: problems, Pending: pending, Kept: l.KeepLocal,
+		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal,
 	}
 	for _, p := range applied.Placements {
 		t := api.Target{
@@ -206,9 +207,6 @@ func (d *Hangar) survey(l *local) (survey, error) {
 			t.Instructions = &file
 		}
 		state.Targets = append(state.Targets, t)
-	}
-	if state.Problems == nil {
-		state.Problems = []string{}
 	}
 	return survey{State: state, Library: lib, Snapshot: snapshot}, nil
 }
@@ -223,8 +221,16 @@ func orEmpty(list []string) []string {
 // applySettings sets the library's settings keys and Agent Hangar's own hooks in each tool.
 func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 	settings := place.Settings{Placer: d.placer}
-	head := d.head()
-	var hooks []place.Hook
+	var head string
+	if len(lib.Settings) > 0 {
+		head = d.head()
+	}
+	readSettings := func(file string) ([]byte, bool) {
+		if !lib.Settings[file] {
+			return nil, false
+		}
+		return d.show(head, "settings/"+file)
+	}
 	hookFor := func(tool tools.Tool) []place.Hook {
 		if d.env.Exe == "" {
 			return nil
@@ -236,11 +242,11 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 		}
 	}
 	for _, t := range targets {
-		hooks = hookFor(t.Layout.Tool)
+		hooks := hookFor(t.Layout.Tool)
 		switch t.Layout.Tool {
 		case tools.Claude:
 			path := filepath.Join(t.Dir, "settings.json")
-			if data, found := d.show(head, "settings/claude.json"); found && lib.Settings["claude.json"] {
+			if data, found := readSettings("claude.json"); found {
 				settings.MergeJSONFile(path, data, "settings/claude.json")
 			}
 			if hooks != nil {
@@ -248,7 +254,7 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 			}
 		case tools.Codex:
 			config := filepath.Join(t.Dir, "config.toml")
-			if data, found := d.show(head, "settings/codex.toml"); found && lib.Settings["codex.toml"] {
+			if data, found := readSettings("codex.toml"); found {
 				settings.MergeTOMLFile(config, data, "settings/codex.toml")
 			}
 			if hooks != nil {
@@ -318,8 +324,8 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		} else {
 			for _, placement := range applied.Placements {
 				holds := (kind == "instructions" && placement.Instructions == name) ||
-					(kind == "skill" && contains(placement.Skills, name)) ||
-					(kind == "agent" && contains(placement.Agents, name))
+					(kind == "skill" && slices.Contains(placement.Skills, name)) ||
+					(kind == "agent" && slices.Contains(placement.Agents, name))
 				if holds {
 					p.LiveOn = append(p.LiveOn, placement.Target.ID)
 				}
@@ -405,15 +411,6 @@ func importNote(path string) string {
 		return "Imported from another repository. " + waits
 	}
 	return fmt.Sprintf("Imported from %s at commit %s. %s", shown, short(source.Commit), waits)
-}
-
-func contains(list []string, value string) bool {
-	for _, item := range list {
-		if item == value {
-			return true
-		}
-	}
-	return false
 }
 
 // readFiles reads a file or folder as library paths under item, with the newest
@@ -518,7 +515,7 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 			p.Version = "deleted"
 		}
 		if p.Origin == "found" {
-			p.Files = d.changedFiles(head, commit, p.Item)
+			p.Files, _ = d.diffFiles(head, commit, p.Item)
 		}
 	}
 	return commit, nil
@@ -569,11 +566,6 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		}
 	}
 	return ""
-}
-
-func (d *Hangar) changedFiles(from, to, item string) []api.FileChange {
-	files, _ := d.diffFiles(from, to, item)
-	return files
 }
 
 func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {

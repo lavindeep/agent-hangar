@@ -14,16 +14,16 @@ import (
 
 const label = "dev.hangar.serve"
 
-func run(name string, args ...string) (string, error) {
+func run(name string, args ...string) error {
 	out, err := exec.Command(name, args...).CombinedOutput()
-	text := strings.TrimSpace(string(out))
-	if err != nil {
-		if text == "" {
-			text = err.Error()
-		}
-		return text, errors.New(text)
+	if err == nil {
+		return nil
 	}
-	return text, nil
+	text := strings.TrimSpace(string(out))
+	if text == "" {
+		text = err.Error()
+	}
+	return errors.New(text)
 }
 
 // searchPath is the PATH the service runs with: where git lives here, then the usual places.
@@ -66,13 +66,13 @@ func Install(home, exe string) (string, error) {
 		if err := writeFile(unitPath(home), unit); err != nil {
 			return "", err
 		}
-		if _, err := run("systemctl", "--user", "daemon-reload"); err != nil {
+		if err := run("systemctl", "--user", "daemon-reload"); err != nil {
 			return "", fmt.Errorf("couldn't reload systemd: %w", err)
 		}
-		if _, err := run("systemctl", "--user", "enable", "hangar.service"); err != nil {
+		if err := run("systemctl", "--user", "enable", "hangar.service"); err != nil {
 			return "", fmt.Errorf("couldn't enable the Agent Hangar service: %w", err)
 		}
-		if _, err := run("systemctl", "--user", "restart", "hangar.service"); err != nil {
+		if err := run("systemctl", "--user", "restart", "hangar.service"); err != nil {
 			return "", fmt.Errorf("couldn't start the Agent Hangar service: %w", err)
 		}
 		return "Agent Hangar now runs in the background and starts when you log in. On a server you never log in to, also run: loginctl enable-linger", nil
@@ -92,8 +92,8 @@ func Install(home, exe string) (string, error) {
 			return "", err
 		}
 		domain := fmt.Sprintf("gui/%d", os.Getuid())
-		_, _ = run("launchctl", "bootout", domain+"/"+label)
-		if _, err := run("launchctl", "bootstrap", domain, plistPath(home)); err != nil {
+		_ = run("launchctl", "bootout", domain+"/"+label)
+		if err := run("launchctl", "bootstrap", domain, plistPath(home)); err != nil {
 			return "", fmt.Errorf("couldn't load the Agent Hangar launch agent: %w", err)
 		}
 		return "Agent Hangar now runs in the background and starts when you log in.", nil
@@ -101,7 +101,7 @@ func Install(home, exe string) (string, error) {
 		// conhost --headless runs a console program with no window. A Run entry needs no
 		// administrator rights, unlike a logon task.
 		command := `conhost.exe --headless "` + exe + `" serve`
-		if _, err := run("reg", "add", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar", "/t", "REG_SZ", "/d", command, "/f"); err != nil {
+		if err := run("reg", "add", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar", "/t", "REG_SZ", "/d", command, "/f"); err != nil {
 			return "", fmt.Errorf("couldn't add Agent Hangar to the programs that start at login: %w", err)
 		}
 		if err := exec.Command("conhost.exe", "--headless", exe, "serve").Start(); err != nil {
@@ -122,8 +122,7 @@ func Installed(home string) bool {
 		_, err := os.Stat(plistPath(home))
 		return err == nil
 	case "windows":
-		_, err := run("reg", "query", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar")
-		return err == nil
+		return run("reg", "query", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar") == nil
 	}
 	return false
 }
@@ -132,20 +131,20 @@ func Installed(home string) bool {
 func Uninstall(home string) error {
 	switch runtime.GOOS {
 	case "linux":
-		_, _ = run("systemctl", "--user", "disable", "--now", "hangar.service")
+		_ = run("systemctl", "--user", "disable", "--now", "hangar.service")
 		if err := os.Remove(unitPath(home)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		_, _ = run("systemctl", "--user", "daemon-reload")
+		_ = run("systemctl", "--user", "daemon-reload")
 	case "darwin":
-		_, _ = run("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), label))
+		_ = run("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), label))
 		if err := os.Remove(plistPath(home)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	case "windows":
-		_, _ = run("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar", "/f")
+		_ = run("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar", "/f")
 		// Every hangar.exe but this one, which is the command doing the uninstall.
-		_, _ = run("taskkill", "/F", "/IM", "hangar.exe", "/FI", fmt.Sprintf("PID ne %d", os.Getpid()))
+		_ = run("taskkill", "/F", "/IM", "hangar.exe", "/FI", fmt.Sprintf("PID ne %d", os.Getpid()))
 	}
 	return nil
 }

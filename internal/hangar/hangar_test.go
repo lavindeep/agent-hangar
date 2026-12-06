@@ -11,7 +11,30 @@ import (
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/manifest"
 )
+
+// Git subprocesses must use the test repositories even when a Git hook runs the tests,
+// and must not read the owner's Git config. Set here once, so the tests can run in parallel.
+func TestMain(m *testing.M) {
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(key), "GIT_") {
+			os.Unsetenv(key)
+		}
+	}
+	home, err := os.MkdirTemp("", "hangar-test-home")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	os.Setenv("GIT_ATTR_NOSYSTEM", "1")
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
 
 // world is one shared repository and the fake machines that use it. Each machine has its
 // own home folder, so nothing here touches the real one.
@@ -23,6 +46,8 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
+	// Each test spends its time waiting on Git processes, which are slow to start on Windows.
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		if err := os.Symlink(t.TempDir(), filepath.Join(t.TempDir(), "probe")); err != nil {
 			t.Skip("this Windows account can't create symlinks")
@@ -60,8 +85,7 @@ func (w *world) machine(name string, files map[string]string) *machine {
 	}
 	env := Env{
 		Home: home, Dir: filepath.Join(w.root, name, "hangar"), Host: name + ".example.net", OS: runtime.GOOS,
-		// The real clock: auto mode compares it with the modification times of the files the test writes.
-		Version: "test", Now: time.Now,
+		Version: "test", Now: func() time.Time { return time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC) },
 	}
 	d, err := Init(env, w.remote)
 	if err != nil {
@@ -110,10 +134,7 @@ func (m *machine) isLink(rel string) bool {
 // changes returns the waiting changes this machine's dashboard would show, by id.
 func (m *machine) changes() map[string]api.Change {
 	m.t.Helper()
-	overview, err := m.Overview()
-	if err != nil {
-		m.t.Fatal(err)
-	}
+	overview := m.Overview()
 	out := map[string]api.Change{}
 	for _, change := range overview.Changes {
 		out[change.ID] = change
@@ -130,20 +151,25 @@ func (m *machine) must(err error) {
 
 const skill = "---\nname: review\ndescription: Review a change.\n---\n\nRead the diff first.\n"
 
-// library starts a library holding one instructions file and one skill, from a machine
-// that already had both, and returns that machine.
+// library starts alpha with one accepted instructions file and one accepted skill.
+// TestExistingFilesAreOfferedNotTaken covers creating the same library through Accept.
 func (w *world) library() *machine {
 	w.t.Helper()
-	a := w.machine("alpha", map[string]string{
+	seed := w.t.TempDir()
+	m := manifest.New()
+	m.Instructions.Default = "default.md"
+	write(w.t, filepath.Join(seed, manifest.File), string(m.Encode()))
+	write(w.t, filepath.Join(seed, "instructions", "default.md"), "Be brief.\n")
+	write(w.t, filepath.Join(seed, "skills", "review", "SKILL.md"), skill)
+	run(w.t, seed, "git", "init", "--quiet", "--initial-branch=main")
+	run(w.t, seed, "git", "add", "--", manifest.File, "instructions", "skills")
+	run(w.t, seed, "git", "-c", "user.name=Alpha", "-c", "user.email=alpha@example.net", "commit", "--quiet", "-m", "Start the test library")
+	run(w.t, seed, "git", "push", "--quiet", w.remote, "main")
+	return w.machine("alpha", map[string]string{
 		".claude/CLAUDE.md":              "Be brief.\n",
 		".claude/skills/review/SKILL.md": skill,
 		".codex/placeholder":             "",
 	})
-	a.must(a.Accept([]string{
-		ChangeID(a.MachineID(), "instructions/default.md"),
-		ChangeID(a.MachineID(), "skills/review"),
-	}, nil))
-	return a
 }
 
 func TestExistingFilesAreOfferedNotTaken(t *testing.T) {
@@ -325,7 +351,7 @@ func TestAMachinesOwnInstructionsCanJoinTheLibraryAsASeparateFile(t *testing.T) 
 	if got := a.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
 		t.Fatalf("the library's default changed for alpha: %q", got)
 	}
-	overview, _ := a.Overview()
+	overview := a.Overview()
 	if len(overview.Library.Instructions) != 2 {
 		t.Fatalf("the library should hold both files, got %+v", overview.Library.Instructions)
 	}
@@ -413,7 +439,7 @@ func TestRollbackUndoesOneChangeAndKeepsLaterOnes(t *testing.T) {
 	a.sync()
 	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
 
-	overview, _ := a.Overview()
+	overview := a.Overview()
 	var bad string
 	for _, entry := range overview.History {
 		if len(entry.Items) == 1 && entry.Items[0] == "instructions/default.md" && strings.HasPrefix(entry.Subject, "Accept") {
@@ -427,7 +453,7 @@ func TestRollbackUndoesOneChangeAndKeepsLaterOnes(t *testing.T) {
 	if got := a.read(".claude/skills/review/SKILL.md"); !strings.Contains(got, "Then run the tests.") {
 		t.Fatal("rolling back one change undid a later one")
 	}
-	overview, _ = a.Overview()
+	overview = a.Overview()
 	for _, entry := range overview.History {
 		if entry.Commit == bad && !entry.RolledBack {
 			t.Fatal("history should mark the commit as rolled back")
@@ -445,7 +471,7 @@ func TestARolledBackEditDoesNotComeBackFromTheMachineThatMadeIt(t *testing.T) {
 	// Alpha accepts beta's edit and rolls it back before beta syncs again.
 	a.sync()
 	a.must(a.Accept([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil))
-	overview, _ := a.Overview()
+	overview := a.Overview()
 	a.must(a.Rollback(overview.History[0].Commit))
 	if len(a.changes()) != 0 || a.Accept([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil) == nil {
 		t.Fatalf("the rolled back edit is offered again from beta's old report: %+v", a.changes())
@@ -476,7 +502,16 @@ func TestAutoModeAcceptsEditsButNotFilesAMachineHadOfItsOwn(t *testing.T) {
 		".claude/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: Deploy.\n---\n",
 	})
 
-	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Then run the tests.\n")
+	// All three kinds of change are old enough to pass the quiet period.
+	a.env.Quiet, b.env.Quiet = time.Minute, time.Minute
+	modified := a.env.Now().Add(-time.Hour)
+	writeEdit := func(path, content string) {
+		t.Helper()
+		write(t, path, content)
+		a.must(os.Chtimes(path, modified, modified))
+	}
+	b.must(os.Chtimes(b.path(".claude/skills/deploy/SKILL.md"), modified, modified))
+	writeEdit(a.path(".claude/skills/review/SKILL.md"), skill+"Then run the tests.\n")
 	a.sync()
 	b.sync()
 	if got := b.read(".claude/skills/review/SKILL.md"); !strings.Contains(got, "Then run the tests.") {
@@ -487,8 +522,8 @@ func TestAutoModeAcceptsEditsButNotFilesAMachineHadOfItsOwn(t *testing.T) {
 	}
 
 	// So does a skill imported from someone else's repository.
-	write(t, filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: Read PDFs.\n---\n")
-	write(t, filepath.Join(a.Folder(), "skills", "pdf", ".hangar-source.json"), `{"url": "https://example.com/skills.git", "commit": "abc1234"}`)
+	writeEdit(filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: Read PDFs.\n---\n")
+	writeEdit(filepath.Join(a.Folder(), "skills", "pdf", ".hangar-source.json"), `{"url": "https://example.com/skills.git", "commit": "abc1234"}`)
 	a.sync()
 	if _, waiting := a.changes()[ChangeID(a.MachineID(), "skills/pdf")]; !waiting {
 		t.Fatal("an imported skill should wait for a person in auto mode")
@@ -601,10 +636,7 @@ func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	}
 
 	a.sync()
-	overview, err := a.Overview()
-	if err != nil {
-		t.Fatal(err)
-	}
+	overview := a.Overview()
 	if len(overview.Machines) != 1 || len(overview.Changes) != 0 {
 		t.Fatalf("alpha should no longer list beta or its edit, got %d machines and %+v", len(overview.Machines), overview.Changes)
 	}

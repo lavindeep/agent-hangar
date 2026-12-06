@@ -146,10 +146,7 @@ func run(args []string) error {
 		if err := ownerOnly("accept"); err != nil {
 			return err
 		}
-		overview, err := d.Overview()
-		if err != nil {
-			return err
-		}
+		overview := d.Overview()
 		versions := map[string]string{}
 		for _, change := range overview.Changes {
 			versions[change.ID] = change.Version
@@ -189,10 +186,7 @@ func run(args []string) error {
 		}[command])
 		return nil
 	case "history":
-		overview, err := d.Overview()
-		if err != nil {
-			return err
-		}
+		overview := d.Overview()
 		for _, entry := range overview.History {
 			mark := " "
 			if entry.RolledBack {
@@ -223,10 +217,7 @@ func run(args []string) error {
 		return nil
 	case "mode":
 		if len(rest) == 0 {
-			overview, err := d.Overview()
-			if err != nil {
-				return err
-			}
+			overview := d.Overview()
 			fmt.Println(overview.Mode)
 			return nil
 		}
@@ -445,10 +436,7 @@ func ago(at time.Time) string {
 }
 
 func status(d *hangar.Hangar) error {
-	overview, err := d.Overview()
-	if err != nil {
-		return err
-	}
+	overview := d.Overview()
 	waiting := map[string]int{}
 	for _, change := range overview.Changes {
 		waiting[change.Machine]++
@@ -483,10 +471,7 @@ func status(d *hangar.Hangar) error {
 }
 
 func changes(d *hangar.Hangar) error {
-	overview, err := d.Overview()
-	if err != nil {
-		return err
-	}
+	overview := d.Overview()
 	if len(overview.Changes) == 0 {
 		fmt.Println("Nothing waits. Every machine that has reported matches the library.")
 		return nil
@@ -520,10 +505,7 @@ func changes(d *hangar.Hangar) error {
 // resolve turns what the owner typed into a change id: a number from `hangar changes`, a
 // full id, or an item path when only one machine has a change to it.
 func resolve(d *hangar.Hangar, given string) (string, error) {
-	overview, err := d.Overview()
-	if err != nil {
-		return "", err
-	}
+	overview := d.Overview()
 	var number int
 	if _, err := fmt.Sscanf(given, "%d", &number); err == nil && fmt.Sprint(number) == given {
 		if number < 1 || number > len(overview.Changes) {

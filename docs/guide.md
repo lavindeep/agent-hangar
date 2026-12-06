@@ -44,7 +44,7 @@ Run `hangar status` to check that each machine lists the tools you expect.
 
 ## Review changes
 
-An edit to a linked file is live at once on the machine where it was made, in every tool that reads the file. Until you accept it, the edit waits in your repository, where the dashboard on any machine can show it, and no other machine's tools get it. After you accept it, each machine that is on picks it up within about a minute, and a machine that is off picks it up when it next starts. A machine with its own unaccepted edit to the same file keeps that edit, and the edit waits as a change.
+An edit to a linked file is live at once on the machine where it was made, in every tool that reads the file. Until you accept it, the edit waits in your repository, where the dashboard on any machine can show it, and no other machine's tools get it. After you accept it, each machine that is on picks it up within about a minute, and a machine that is off picks it up when it next starts. A machine with its own unaccepted edit to the same file keeps that edit, and the edit waits as a change. If the library deleted a skill that a machine has edited, that machine keeps the whole skill, and it waits as the change. If the library put a folder where a machine has an edited file, or a file where it has an edited folder, that machine stops taking library changes and names the file until you accept or discard the edit.
 
 | You want to | In the dashboard | In a terminal |
 |---|---|---|
@@ -88,7 +88,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 Every target starts with the same instructions file and every skill. A target is one tool's config folder on one machine.
 
-- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. There is no command for this. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick.
+- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. There is no command for this. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick and gives that target no instructions file from the library until you do.
 - **A skill for some targets only.** On the **Library** page, limit a skill to tools, machines, or targets. There is no command for this.
 - **A second install of the same tool.** Register its config folder, then give it its own instructions or skills. The folder must exist.
 

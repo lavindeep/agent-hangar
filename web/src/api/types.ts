@@ -161,6 +161,7 @@ export interface HistoryEntry {
   commit: string;
   subject: string;
   at: string;
+  /** "you", or "auto mode" for an edit auto mode accepted. */
   by: string;
   /** Machine the change came from, when it came from one. */
   machine: string | null;

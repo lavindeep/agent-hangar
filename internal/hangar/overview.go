@@ -245,7 +245,7 @@ func onlyOrNil(only []string) []string {
 
 // history lists the newest accepted commits, newest first.
 func (d *Hangar) history(head string) []api.HistoryEntry {
-	format := "%x1e%H%x1f%s%x1f%aI%x1f%an%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f"
+	format := "%x1e%H%x1f%s%x1f%aI%x1f" + trailer("By") + "%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f"
 	out, err := d.repo.Run("log", "-n", "200", "--name-only", "--no-renames", "--format="+format, head)
 	entries := []api.HistoryEntry{}
 	if err != nil {
@@ -258,8 +258,13 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339, fields[2])
+		// Only the owner and auto mode decide. The git author is whoever set up the clone.
+		by := "you"
+		if strings.TrimSpace(fields[3]) == string(Auto) {
+			by = "auto mode"
+		}
 		entry := api.HistoryEntry{
-			Commit: fields[0], Subject: fields[1], At: at, By: fields[3],
+			Commit: fields[0], Subject: fields[1], At: at, By: by,
 			Kind: strings.TrimSpace(fields[4]), Items: []string{},
 		}
 		if entry.Kind == "" {

@@ -63,6 +63,7 @@ function initialState(now: number) {
       ],
       problems: [],
       kept: [],
+      offered: [],
     },
     {
       id: STUDIO,
@@ -77,6 +78,7 @@ function initialState(now: number) {
       targets: [target(STUDIO, "claude"), target(STUDIO, "codex"), target(STUDIO, "antigravity")],
       problems: [],
       kept: [],
+      offered: [],
     },
     {
       id: GAMING,
@@ -93,6 +95,7 @@ function initialState(now: number) {
         "Codex is running, so its settings file is locked. Close Codex on gaming-pc and it catches up.",
       ],
       kept: ["skills/unity"],
+      offered: [],
     },
     {
       id: THINKPAD,
@@ -107,6 +110,7 @@ function initialState(now: number) {
       targets: [target(THINKPAD, "claude"), target(THINKPAD, "codex")],
       problems: [],
       kept: [],
+      offered: [],
     },
   ];
 
@@ -869,7 +873,9 @@ export function createMockApi({ down = false } = {}): Api {
     offerAgain: (machine, item) =>
       respond(() => {
         const owner = state.machines.find((each) => each.id === machine);
-        if (owner) owner.kept = owner.kept.filter((kept) => kept !== item);
+        // Another machine runs the offer at its next sync, as the real engine does.
+        if (owner?.self) owner.kept = owner.kept.filter((kept) => kept !== item);
+        else if (owner && !owner.offered.includes(item)) owner.offered.push(item);
         return state;
       }),
 

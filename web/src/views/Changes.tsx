@@ -23,7 +23,7 @@ import { Tag } from "../components/Tag";
 import { PaneHeader, PaneRow, TwoPane } from "../components/TwoPane";
 import { Ago, Button, Callout, Chip, Confirm, Direction } from "../components/ui";
 import { href, useFocusWhenLost, useHangar, useLoaded } from "../lib/hangar";
-import { ago, isAway, kindNames, machineName, plural, whereSentence, type Index } from "../lib/words";
+import { ago, foundBy, isAway, isRemoval, kindNames, machineName, plural, whereSentence, type Index } from "../lib/words";
 
 export function Changes({ selected }: { selected: string | null }) {
   const { overview } = useHangar();
@@ -137,8 +137,11 @@ function AddAllConfirm({
   );
 }
 
-const originWords = (change: Change, index: Index) =>
-  `${kindNames[change.kind]} ${change.origin === "edit" ? "edited" : "found"} on ${machineName(change.machine, index)}`;
+const originWords = (change: Change, index: Index) => {
+  const verb = change.origin === "found" ? "found" : isRemoval(change) ? "deleted" : "edited";
+  const where = change.origin === "found" && change.kind === "instructions" ? ` in ${foundBy(change, index)}` : "";
+  return `${kindNames[change.kind]} ${verb}${where} on ${machineName(change.machine, index)}`;
+};
 
 /** The kind's icon on a tile, with the machine's avatar tucked into its corner. */
 function KindTile({ change, size = "md" }: { change: Change; size?: "md" | "lg" }) {

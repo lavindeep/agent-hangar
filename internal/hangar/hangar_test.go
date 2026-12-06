@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -319,11 +320,28 @@ func TestAMachinesOwnVersionIsNeverOverwritten(t *testing.T) {
 		t.Fatal("keeping it on this machine should stop the offer and leave the file")
 	}
 
-	// The owner can change their mind from any machine.
+	// The owner can change their mind from any machine. The dashboard shows the offer as sent
+	// until beta carries it out.
+	offeredOn := func(m *machine) []string {
+		for _, each := range a.Overview().Machines {
+			if each.ID == m.MachineID() {
+				return each.Offered
+			}
+		}
+		return nil
+	}
+	a.sync()
 	a.must(a.OfferAgain(b.MachineID(), "skills/review"))
+	if got := offeredOn(b); !slices.Equal(got, []string{"skills/review"}) {
+		t.Fatalf("the offer should show as sent until beta runs it, got %v", got)
+	}
 	b.sync()
 	if _, offered := b.changes()[id]; !offered {
 		t.Fatal("offering it again should bring the choice back")
+	}
+	a.sync()
+	if got := offeredOn(b); len(got) != 0 {
+		t.Fatalf("the offer should stop showing as sent once beta ran it, got %v", got)
 	}
 }
 

@@ -43,6 +43,8 @@ export interface Machine {
   problems: string[];
   /** Library paths of files this machine keeps to itself, such as "skills/review". */
   kept: string[];
+  /** The kept files an offer was sent for. Each leaves `kept` at the machine's next sync. */
+  offered: string[];
 }
 
 /** One agent tool's config folder on one machine. */
@@ -93,7 +95,8 @@ export interface Change {
   request: "discard" | "keep-local" | null;
   /**
    * Identifies the content this change holds right now. Send it back with a decision, as
-   * `versions: {[id]: version}`, so the decision lands on what the owner looked at.
+   * `versions: {[id]: version}`, so the decision lands on what the owner looked at. It is
+   * "deleted" when the machine removed the item.
    */
   version: string;
 }

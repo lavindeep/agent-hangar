@@ -64,7 +64,7 @@ func (d *Hangar) Overview() api.Overview {
 		out.Machines = append(out.Machines, api.Machine{
 			ID: state.ID, Name: state.Name, OS: state.OS, Self: state.ID == d.id.ID, SeenAt: state.SeenAt,
 			Head: short(state.Head), Behind: state.Head != head, Version: state.Hangar, Tag: index % 6,
-			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept),
+			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept), Offered: d.offered(state),
 		})
 	}
 	origin := d.rev(originRef)
@@ -234,6 +234,20 @@ func orEmptyMap(m map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	return m
+}
+
+// offered lists the files a machine keeps that an offer was sent for, which it has not run yet.
+func (d *Hangar) offered(state machineState) []string {
+	out := []string{}
+	if len(state.Kept) == 0 {
+		return out
+	}
+	for _, req := range d.readRequests(state.ID) {
+		if req.Action == "offer" && slices.Contains(state.Kept, req.Item) {
+			out = append(out, req.Item)
+		}
+	}
+	return out
 }
 
 func onlyOrNil(only []string) []string {

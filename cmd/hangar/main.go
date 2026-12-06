@@ -482,6 +482,9 @@ func changes(d *hangar.Hangar) error {
 	}
 	for index, change := range overview.Changes {
 		what := "edited on " + names[change.Machine]
+		if change.Version == "deleted" {
+			what = "deleted on " + names[change.Machine]
+		}
 		if change.Origin == "found" {
 			what = "found on " + names[change.Machine] + ", not from the library"
 			if change.InLibrary {

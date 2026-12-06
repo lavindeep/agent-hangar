@@ -600,6 +600,9 @@ func parseLink(link string) (repoURL, tree, refType, folder string, err error) {
 		if match := gitlabPage.FindStringSubmatch(urlPath); match != nil && host != "github.com" {
 			repoURL = (&url.URL{Scheme: parsed.Scheme, User: parsed.User, Host: parsed.Host, Path: "/" + match[1]}).String()
 			page, refType = match[2], strings.ToLower(parsed.Query().Get("ref_type"))
+			if refType != "heads" && refType != "tags" {
+				refType = "" // GitLab reads any other value as no ref_type
+			}
 		}
 	}
 	if kind, rest, found := strings.Cut(page, "/"); found && (kind == "tree" || kind == "blob") {

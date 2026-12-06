@@ -147,11 +147,15 @@ func TestACommitInALinkWinsOverABranchNamedLikeIt(t *testing.T) {
 	run(t, repo, "git", "checkout", "--quiet", "main")
 	site := fakeSite(t, repo, "https://gitlab.com/hangar-test/")
 
-	if _, err := a.ImportLink(site + "/-/tree/" + commit + "/skills/pdf"); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"))
-	if err != nil || !strings.Contains(string(got), "From the commit.") {
-		t.Errorf("a link to a commit copied %q, %v, want the commit's SKILL.md", got, err)
+	// GitLab ignores a ref_type other than heads or tags.
+	for _, query := range []string{"", "?ref_type=commit"} {
+		if _, err := a.ImportLink(site + "/-/tree/" + commit + "/skills/pdf" + query); err != nil {
+			t.Fatalf("importing with %q: %v", query, err)
+		}
+		got, err := os.ReadFile(filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"))
+		if err != nil || !strings.Contains(string(got), "From the commit.") {
+			t.Errorf("a link to a commit with %q copied %q, %v, want the commit's SKILL.md", query, got, err)
+		}
+		a.must(a.Discard([]string{ChangeID(a.MachineID(), "skills/pdf")}, nil))
 	}
 }

@@ -179,12 +179,7 @@ type applyResult struct {
 	Placements []placement
 	Found      []found
 	Problems   []string
-	LeftAlone  []linkLeftAlone
-}
-
-// linkLeftAlone is an owner's link that a real copy would replace as a change to Item.
-type linkLeftAlone struct {
-	Item, Note string
+	LeftAlone  []string
 }
 
 func (d *Hangar) libraryPath(item string) string {
@@ -208,13 +203,12 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		keepLocal[item] = true
 	}
 	// A link the owner made to somewhere else, such as a dotfiles folder, is theirs. It is
-	// listed where a real copy would be offered, so a fresh library doesn't look like it took
-	// nothing. It isn't a problem: an owner may keep links on purpose, and agent sessions
-	// shouldn't hear about it each time.
-	leftAlone := func(item, path string) {
-		link := linkLeftAlone{Item: item, Note: fmt.Sprintf("%s links to %s", d.placer.Show(path), place.LinkTarget(path))}
-		if !slices.Contains(result.LeftAlone, link) {
-			result.LeftAlone = append(result.LeftAlone, link)
+	// listed, so a fresh library doesn't look like it took nothing. It isn't a problem: an
+	// owner may keep links on purpose, and agent sessions shouldn't hear about it each time.
+	leftAlone := func(path string) {
+		note := fmt.Sprintf("%s links to %s", d.placer.Show(path), place.LinkTarget(path))
+		if !slices.Contains(result.LeftAlone, note) {
+			result.LeftAlone = append(result.LeftAlone, note)
 		}
 	}
 	foundAt := map[string]int{}
@@ -224,7 +218,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		}
 		if place.IsLink(source) {
 			if !d.placer.Owns(source) {
-				leftAlone(item, source)
+				leftAlone(source)
 			}
 			return
 		}

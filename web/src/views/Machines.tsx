@@ -177,7 +177,7 @@ function MachineSection({ machine }: { machine: Machine }) {
               Linked from outside Agent Hangar
             </h3>
             <p className="text-sm text-muted">
-              Agent Hangar leaves these links alone. To add one to the library, replace its link with a real copy.
+              Agent Hangar leaves these links alone and doesn't read through them. A real file in a link's place is treated like any other file on this machine.
             </p>
             <ul className="mt-2 space-y-1">
               {machine.leftAlone.map((link) => (

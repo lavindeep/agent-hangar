@@ -453,7 +453,7 @@ func printReport(report hangar.Report) {
 		fmt.Printf("Left alone: %s, outside Agent Hangar.\n", link)
 	}
 	if len(report.LeftAlone) > 0 {
-		fmt.Println("To add one of these to the library, replace its link with a real copy.")
+		fmt.Println("Agent Hangar doesn't read through these links. A real file in a link's place is treated like any other file on this machine.")
 	}
 	switch {
 	case report.Waiting > 0:

@@ -199,12 +199,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
 		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal,
-	}
-	// A real copy waits behind a change to the same item, so its link isn't listed until then.
-	for _, link := range applied.LeftAlone {
-		if !slices.ContainsFunc(pending, func(p pendingItem) bool { return p.Item == link.Item }) {
-			state.LeftAlone = append(state.LeftAlone, link.Note)
-		}
+		LeftAlone: applied.LeftAlone,
 	}
 	for _, p := range applied.Placements {
 		t := api.Target{

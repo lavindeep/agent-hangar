@@ -28,7 +28,7 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 
 `hangar init` adds Agent Hangar's two hooks to each tool's settings. It leaves your instructions files, skills, and subagents as they are. Each one appears in the dashboard as a change. For each one, choose **Add to library** or keep it on that machine only. When one machine has two or more files that can be added, **Add all** adds them in one step. The **Machines** page lists the files each machine keeps, and **Offer again** brings the choice back.
 
-An instructions file, skill, or subagent that is a link to another folder, such as one a dotfiles manager made, stays as it is. `hangar init`, `hangar status` and the **Machines** page name each one and where it points. To add one to the library, replace the link with a real copy, and it appears as a change.
+An instructions file, skill, or subagent that is a link to another folder, such as one a dotfiles manager made, stays as it is. `hangar init`, `hangar status` and the **Machines** page name each one and where it points. Agent Hangar doesn't read through these links. A real file in a link's place is treated like any other file on this machine.
 
 ## Add another machine
 

@@ -61,6 +61,7 @@ Other
   hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
   hangar service uninstall    Stop running in the background until hangar service install.
   hangar uninstall            Take Agent Hangar off this machine. Each tool keeps its files.
+                              Needs a person at a terminal.
   hangar version
 `
 
@@ -576,8 +577,12 @@ func interactive() bool {
 // An agent's shell has no terminal on stdin, so this stops an agent that didn't mean harm.
 func ownerOnly(action string) error {
 	if os.Getenv("CLAUDECODE") != "" || !interactive() {
-		return fmt.Errorf("%s is the owner's decision, so it needs a person at a terminal or in the dashboard. "+
-			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action)
+		where := "at a terminal or in the dashboard"
+		if action == "uninstall" {
+			where = "at a terminal" // the dashboard has no uninstall
+		}
+		return fmt.Errorf("%s is the owner's decision, so it needs a person %s. "+
+			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action, where)
 	}
 	return nil
 }

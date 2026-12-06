@@ -127,9 +127,10 @@ func TestSharedCodexSettingsApplyWholeAndKeepComments(t *testing.T) {
 	write(t, filepath.Join(a.Folder(), "settings", "codex.toml"), "model = \"later\"\n[features]\nalpha = false\n")
 	a.sync()
 	a.must(a.Accept([]string{ChangeID(a.MachineID(), "settings/codex.toml")}, nil))
+	b.env.Exe = "/opt/hangar"
 	report := b.sync()
-	if got := b.read(".codex/config.toml"); got != owner {
-		t.Fatalf("part of settings/codex.toml was applied:\n%s", got)
+	if got := b.read(".codex/config.toml"); !strings.HasPrefix(got, owner) || strings.Contains(got, "later") || !strings.Contains(got, "trusted_hash") {
+		t.Fatalf("none of settings/codex.toml should apply, and Agent Hangar's hooks should still be trusted:\n%s", got)
 	}
 	if problems := strings.Join(report.Problems, "\n"); !strings.Contains(problems, "features.alpha") || !strings.Contains(problems, "settings/codex.toml") {
 		t.Fatalf("the key that blocks settings/codex.toml should be reported, got %v", report.Problems)

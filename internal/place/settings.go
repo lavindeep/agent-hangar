@@ -359,8 +359,9 @@ type Hook struct {
 }
 
 // hangarHook matches the whole command Agent Hangar writes: the quoted binary, the hook and
-// the tool, and on Windows the wrapper Codex needs. The binary can have any name.
-var hangarHook = regexp.MustCompile(`^(?:"[^"]+" hook (?:session-start|guard) --tool (?:claude|codex)|& "[^"]+" hook (?:session-start|guard) --tool codex; exit \$LASTEXITCODE)$`)
+// the tool, and on Windows the wrapper Codex needs. The binary can have any name, and its path
+// can hold the characters a POSIX shell needs escaped, such as \" and \$.
+var hangarHook = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)+" hook (?:session-start|guard) --tool (?:claude|codex)|& "[^"]+" hook (?:session-start|guard) --tool codex; exit \$LASTEXITCODE)$`)
 
 func isHangarHandler(handler any) bool {
 	object, isObject := handler.(*Object)

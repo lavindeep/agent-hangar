@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -60,6 +61,8 @@ Other
   hangar sync                 Sync this machine now.
   hangar serve                Run the background program in this terminal.
   hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
+                              Needs a person at a terminal.
+  hangar disallow <name>      Stop the dashboard answering to a name you allowed.
   hangar service uninstall    Stop running in the background until hangar service install.
   hangar uninstall            Take Agent Hangar off this machine. Each tool keeps its files.
                               Needs a person at a terminal.
@@ -275,17 +278,41 @@ func run(args []string) error {
 		return serve(env, d, rest)
 	case "open":
 		return open(env, d)
-	case "allow":
+	case "allow", "disallow":
 		if len(rest) != 1 {
 			return errors.New("give one name, like laptop.example.ts.net")
 		}
+		name := server.AllowedName(rest[0])
+		if name == "" {
+			return fmt.Errorf("%q isn't a machine name. Give one name, like laptop.example.ts.net, with a port or https:// if you like", rest[0])
+		}
+		if server.Loopback(name) {
+			return fmt.Errorf("the dashboard always answers to %s on this machine, so there is nothing to %s", name, command)
+		}
+		// Anyone who can open an allowed name can accept changes, so only the owner adds one.
+		if command == "allow" {
+			if err := ownerOnly("allow"); err != nil {
+				return err
+			}
+		}
 		c := loadConfig(env)
-		c.Hosts = append(c.Hosts, strings.ToLower(rest[0]))
+		before := len(c.Hosts)
+		c.Hosts = slices.DeleteFunc(c.Hosts, func(host string) bool { return server.AllowedName(host) == name })
+		if command == "disallow" && len(c.Hosts) == before {
+			return fmt.Errorf("the dashboard doesn't answer to %s. The names it answers to are in %s", rest[0], configPath(env))
+		}
+		if command == "allow" {
+			c.Hosts = append(c.Hosts, name)
+		}
 		data, _ := json.MarshalIndent(c, "", "  ")
 		if err := os.WriteFile(configPath(env), append(data, '\n'), 0o600); err != nil {
 			return err
 		}
-		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d\n", rest[0], c.Port)
+		if command == "disallow" {
+			fmt.Printf("The dashboard no longer answers to %s.\n", name)
+			return nil
+		}
+		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d. To undo this: hangar disallow %[1]s\n", name, c.Port)
 		return nil
 	case "uninstall":
 		return uninstall(env, d)
@@ -329,14 +356,14 @@ func initMachine(env hangar.Env, args []string) error {
 	if len(positional) > 1 {
 		return errors.New("give one repository address")
 	}
-	if *name != "" {
-		env.Host = *name
-	}
 	address := ""
 	if len(positional) == 1 {
 		address = positional[0]
 	}
 	if err := gitx.CheckVersion(); err != nil {
+		return err
+	}
+	if err := hangar.CheckInit(env); err != nil {
 		return err
 	}
 	if address == "" {
@@ -351,7 +378,7 @@ func initMachine(env hangar.Env, args []string) error {
 		address = fields[len(fields)-1]
 		fmt.Println("Created the private repository " + address)
 	}
-	d, err := hangar.Init(env, address)
+	d, err := hangar.Init(env, address, *name)
 	if err != nil {
 		return err
 	}

@@ -133,7 +133,7 @@ To make a setting the same on every machine, add a settings file to a machine's 
 	approval_policy = "on-request"
 	```
 
-The new file waits in **Changes** like any other edit. After you accept it, each machine sets those keys in the tool's own settings file and leaves every other key alone. A list replaces the whole list in the tool's settings.
+The new file waits in **Changes** like any other edit. After you accept it, each machine sets those keys in the tool's own settings file and leaves every other key alone. A list replaces the whole list in the tool's settings. When a machine's `config.toml` holds one of those keys in a form Agent Hangar can't edit, such as an inline table, that machine applies none of `settings/codex.toml` and reports the key to fix.
 
 Agent Hangar sets keys and never removes one. When you take a key out of the library, or roll back the change that added it, each machine keeps the last value until you change it there.
 

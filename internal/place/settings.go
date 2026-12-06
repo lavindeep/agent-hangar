@@ -301,7 +301,7 @@ func tomlLines(text string) (lines []string, eol string) {
 	if strings.TrimSpace(text) == "" {
 		return nil, eol
 	}
-	lines = strings.Split(strings.TrimRight(text, "\n"), "\n")
+	lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	if !strings.HasSuffix(text, "\n") {
 		lines[len(lines)-1] += eol
 	}
@@ -357,7 +357,10 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 		}
 		body := strings.Join(lines, "\n")
 		if body != "" {
-			body += "\n" + eol + "\n"
+			body += "\n"
+			if strings.TrimSpace(lines[len(lines)-1]) != "" {
+				body += eol + "\n"
+			}
 		}
 		return body + "[" + strings.Join(names, ".") + "]" + eol + "\n" + line + "\n"
 	}
@@ -365,9 +368,9 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 		insert = len(lines)
 		if firstHeader != -1 {
 			insert = firstHeader
-			for insert > 0 && strings.TrimSpace(lines[insert-1]) == "" {
-				insert--
-			}
+		}
+		for insert > 0 && strings.TrimSpace(lines[insert-1]) == "" {
+			insert--
 		}
 	}
 	lines = slices.Insert(lines, insert, line)

@@ -262,6 +262,7 @@ function initialState(now: number) {
       items: ["instructions/work.md"],
       kind: "assign",
       rolledBack: false,
+      first: false,
     },
     {
       commit: "8a6d0b7",
@@ -272,6 +273,7 @@ function initialState(now: number) {
       items: ["instructions/default.md"],
       kind: "accept",
       rolledBack: false,
+      first: false,
     },
     {
       commit: "5d02c8a",
@@ -282,6 +284,7 @@ function initialState(now: number) {
       items: ["skills/writing-prs"],
       kind: "rollback",
       rolledBack: false,
+      first: false,
     },
     {
       commit: "f3a91d4",
@@ -292,6 +295,7 @@ function initialState(now: number) {
       items: ["skills/writing-prs"],
       kind: "accept",
       rolledBack: true,
+      first: false,
     },
     {
       commit: "b7e4410",
@@ -302,6 +306,7 @@ function initialState(now: number) {
       items: ["skills/frontend-design"],
       kind: "import",
       rolledBack: false,
+      first: false,
     },
     {
       commit: "2e7b310",
@@ -312,6 +317,7 @@ function initialState(now: number) {
       items: ["skills/review"],
       kind: "accept",
       rolledBack: false,
+      first: false,
     },
     {
       commit: "91c0aa6",
@@ -322,6 +328,7 @@ function initialState(now: number) {
       items: ["instructions/default.md", "skills/review", "skills/unslop", "skills/writing-prs"],
       kind: "other",
       rolledBack: false,
+      first: true,
     },
   ];
 
@@ -780,6 +787,7 @@ export function createMockApi({ down = false } = {}): Api {
       by: "sam",
       machine: null,
       rolledBack: false,
+      first: false,
       ...entry,
     });
     historyDiffs[commit] = diff;

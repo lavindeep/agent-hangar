@@ -18,7 +18,7 @@ func TestAnOwnersAntigravityGroupNamedHangarStaysTheirs(t *testing.T) {
 	if problems := strings.Join(report.Problems, "\n"); !strings.Contains(problems, "~/.gemini/config/hooks.json") {
 		t.Fatalf("the clash should be reported, got %v", report.Problems)
 	}
-	problems, err := b.Uninstall()
+	problems, err := b.Uninstall(false)
 	if err != nil || len(problems) != 0 {
 		t.Fatalf("uninstall: %v %v", err, problems)
 	}

@@ -26,14 +26,14 @@ function readLink(url: string) {
   const [address = "", fragment = ""] = url.trim().split("#");
   if (!address || /\s/.test(address) || !/[:/@]/.test(address)) return null;
   const page =
-    /^https?:\/\/(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+\/(.+))?\/?$/.exec(address) ??
-    /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+\/(.+)$/.exec(address);
+    /^https?:\/\/(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+(?:\/(.*))?)?\/?$/.exec(address) ??
+    /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/.exec(address);
   const parts = (page?.[3] ?? "").split("/").filter(Boolean);
   const inPage = (page?.[2] === "blob" ? parts.slice(0, -1) : parts).join("/");
   return {
     repo: page?.[1] ?? address.replace(/^[a-z+]+:\/\/|^[^@/]+@/, "").replace(/\.git$/, ""),
     // A page address names its own folder, even the top. "." is the top too.
-    path: (page ? inPage : fragment).split("/").filter((part) => part && part !== ".").join("/"),
+    path: (page?.[2] ? inPage : fragment).split("/").filter((part) => part && part !== ".").join("/"),
   };
 }
 

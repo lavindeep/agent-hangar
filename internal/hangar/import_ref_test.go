@@ -2,8 +2,10 @@ package hangar
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAGitHubLinkCanNameACommitOrABranchWithASlash(t *testing.T) {
@@ -18,8 +20,10 @@ func TestAGitHubLinkCanNameACommitOrABranchWithASlash(t *testing.T) {
 	run(t, repo, "git", "add", "-A")
 	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Add docx")
 	run(t, repo, "git", "checkout", "--quiet", "main")
+	// A tag named like the branch, without docx. The branch wins, as in git clone --branch.
+	run(t, repo, "git", "tag", "feature/docx", "main")
 	// Git reads this made-up GitHub address as the local repository, in this test's home.
-	site := "https://github.com/hangar-test/" + filepath.Base(filepath.Dir(repo))
+	site := "https://github.com/hangar-test/" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	run(t, repo, "git", "config", "--global", "--add", "url."+repo+".insteadOf", site)
 
 	for _, link := range []string{

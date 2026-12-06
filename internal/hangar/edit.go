@@ -274,11 +274,19 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if _, err := src.Run("init", "--quiet"); err != nil {
 		return "", err
 	}
-	if _, err := src.Run("fetch", "--quiet", "--depth", "1", "--", repoURL, ref); err != nil {
+	fetchURL := repoURL
+	// The fetch runs in the temporary folder, so a folder on this machine is named in full.
+	if _, err := os.Stat(repoURL); err == nil && !strings.Contains(repoURL, "://") {
+		fetchURL, _ = filepath.Abs(repoURL)
+	}
+	if _, err := src.Run("fetch", "--quiet", "--depth", "1", "--", fetchURL, ref); err != nil {
 		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
 	}
-	commit, _ := src.Run("rev-parse", "FETCH_HEAD")
-	list := []string{"--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "FETCH_HEAD"}
+	commit, err := src.Run("rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("%s at that link isn't a commit: %w", repoURL, err)
+	}
+	list := []string{"--literal-pathspecs", "ls-tree", "-r", "-l", "-z", commit}
 	if folder != "" {
 		list = append(list, "--", folder)
 	}
@@ -432,29 +440,33 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 	return link, "", strings.Trim(folder, "/"), nil
 }
 
-// findRef splits "ref/folder" from a GitHub page address. A branch or tag name can hold
-// slashes, so the longest one the repository has that starts tree wins. Otherwise the
-// first part is the ref, which can be a commit. An empty tree means the default branch.
+// findRef splits "ref/folder" from a GitHub page address into a ref to fetch and a folder.
+// A branch or tag name can hold slashes, so the longest one the repository has that starts
+// tree wins, and a branch beats a tag of the same name, as in git clone --branch. Otherwise
+// the first part is the ref, which can be a commit. An empty tree means the default branch.
 func findRef(repoURL, tree string) (ref, folder string, err error) {
-	ref, folder, _ = strings.Cut(tree, "/")
-	if ref == "" {
+	if tree == "" {
 		return "HEAD", "", nil
-	}
-	if folder == "" {
-		return ref, "", nil
 	}
 	refs, err := (gitx.Repo{}).Run("ls-remote", "--refs", "--", repoURL)
 	if err != nil {
 		return "", "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
 	}
+	ref, folder, _ = strings.Cut(tree, "/")
+	best, bestIsBranch := "", false
 	for _, line := range strings.Split(refs, "\n") {
 		_, full, _ := strings.Cut(line, "\t")
-		name, ok := strings.CutPrefix(full, "refs/heads/")
-		if !ok {
-			name, ok = strings.CutPrefix(full, "refs/tags/")
+		name, branch := strings.CutPrefix(full, "refs/heads/")
+		tag := false
+		if !branch {
+			name, tag = strings.CutPrefix(full, "refs/tags/")
 		}
-		if ok && len(name) > len(ref) && strings.HasPrefix(tree+"/", name+"/") {
-			ref, folder = name, strings.TrimPrefix(tree[len(name):], "/")
+		if !(branch || tag) || !strings.HasPrefix(tree+"/", name+"/") {
+			continue
+		}
+		if len(name) > len(best) || (len(name) == len(best) && branch && !bestIsBranch) {
+			best, bestIsBranch = name, branch
+			ref, folder = full, strings.TrimPrefix(tree[len(name):], "/")
 		}
 	}
 	return ref, folder, nil

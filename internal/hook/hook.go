@@ -75,8 +75,9 @@ var (
 	shellScript = regexp.MustCompile(`^(?:-[a-zA-Z]*c|/[cC]|-[cC]ommand)$`)
 	wrappers    = set("sudo", "env", "command", "exec", "nohup", "time")
 	// keywords open a command without being its program, like the do in a for loop.
-	keywords = set("if", "then", "else", "elif", "while", "until", "do", "{", "!")
-	shells   = set("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
+	keywords  = set("if", "then", "else", "elif", "while", "until", "do", "{", "!")
+	xargsLong = set("--arg-file", "--delimiter", "--max-args", "--max-chars", "--max-procs", "--process-slot-var")
+	shells    = set("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
 	// Windows shells read the rest of the line as the script. POSIX shells read one argument.
 	restIsScript = set("pwsh", "powershell", "cmd")
 	requestTools = set("curl", "wget", "http", "https", "xh", "invoke-webrequest", "iwr", "invoke-restmethod", "irm")
@@ -136,15 +137,13 @@ func ownerDecision(words []string) bool {
 	case name == "eval":
 		return Blocked(strings.Join(args, " ")) != ""
 	case name == "xargs":
-		// A word after an option may be its value or the program, so both are checked.
-		for i, arg := range args {
-			if ownerDecision(args[i:]) {
-				return true
+		for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+			if xargsValue(args[0]) && len(args) > 1 {
+				args = args[1:]
 			}
-			if !strings.HasPrefix(arg, "-") && (i == 0 || !strings.HasPrefix(args[i-1], "-")) {
-				break
-			}
+			args = args[1:]
 		}
+		return ownerDecision(args)
 	case requestTools[name]:
 		for _, arg := range args {
 			if ownerRoute.MatchString(arg) {
@@ -156,18 +155,28 @@ func ownerDecision(words []string) bool {
 }
 
 // unredirected drops redirections, like < ids or 2>/dev/null, which the shell removes
-// before it runs a command, wherever they stand.
+// before it runs a command, wherever they stand. A word with a space or an operator in it
+// came from quotes, like the script in sh -c '>log; make', so it stays.
 func unredirected(words []string) []string {
 	var kept []string
 	for i := 0; i < len(words); i++ {
 		word := strings.TrimLeft(words[i], "0123456789")
-		if !strings.HasPrefix(word, "<") && !strings.HasPrefix(word, ">") {
+		if !strings.HasPrefix(word, "<") && !strings.HasPrefix(word, ">") || strings.ContainsAny(word, " \t\r\n;&|()") {
 			kept = append(kept, words[i])
-		} else if strings.Trim(word, "<>&|") == "" {
+		} else if strings.Trim(word, "<>&") == "" {
 			i++
 		}
 	}
 	return kept
+}
+
+// xargsValue reports whether an xargs option, GNU or BSD, takes the next word as its value.
+// A run of short options takes one when its last letter does, like -rn 1.
+func xargsValue(option string) bool {
+	if strings.HasPrefix(option, "--") {
+		return xargsLong[option]
+	}
+	return strings.ContainsRune("adEIJLnPRSs", rune(option[len(option)-1]))
 }
 
 // program is the name a command runs, without its folder or .exe.

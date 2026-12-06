@@ -86,14 +86,17 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 		}
 		return nil, d.removeIdentity(nil)
 	}
-	if unreachable {
-		if len(problems) > 0 {
-			return problems, nil
-		}
+	keep := func() ([]string, error) {
 		if err := os.Rename(d.env.libraryDir(), d.KeptFolder()); err != nil {
 			return []string{fmt.Sprintf("couldn't move %s to %s: %v.", d.env.libraryDir(), d.KeptFolder(), err)}, nil
 		}
 		return nil, d.removeIdentity(nil)
+	}
+	if unreachable {
+		if len(problems) > 0 {
+			return problems, nil
+		}
+		return keep()
 	}
 	if err := d.removeReports(); err != nil {
 		if len(problems) == 0 {
@@ -103,6 +106,12 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 	}
 	if len(problems) > 0 {
 		return problems, nil
+	}
+	// The backup sees only the files on disk. A stash, or a version staged with git add, can
+	// hold more, so then the clone is kept whole.
+	_, stashErr := d.repo.Run("rev-parse", "--verify", "--quiet", "refs/stash")
+	if _, err := d.repo.Run("diff", "--cached", "--quiet"); stashErr == nil || gitx.Code(err) == 1 {
+		return keep()
 	}
 	edits, err := d.localEdits()
 	if err != nil {

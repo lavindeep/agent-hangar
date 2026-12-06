@@ -106,17 +106,26 @@ func hostName(host string) string {
 	return strings.ToLower(strings.Trim(host, "[]"))
 }
 
+// savedName is the machine name in what hangar allow saved, which is what the owner typed
+// and may be an address with a scheme, a user, a port or a path.
+func savedName(saved string) string {
+	if _, rest, found := strings.Cut(saved, "://"); found {
+		saved = rest
+	}
+	saved, _, _ = strings.Cut(saved, "/")
+	if at := strings.LastIndex(saved, "@"); at >= 0 {
+		saved = saved[at+1:]
+	}
+	return hostName(saved)
+}
+
 func (s *Server) allowedHost(host string) bool {
 	name := hostName(host)
 	if name == "127.0.0.1" || name == "localhost" || name == "::1" {
 		return true
 	}
 	for _, allowed := range s.hosts() {
-		// hangar allow saves what the owner typed, which may be an address with a port.
-		if _, rest, found := strings.Cut(allowed, "://"); found {
-			allowed = rest
-		}
-		if name == hostName(strings.TrimRight(allowed, "/")) {
+		if name == savedName(allowed) {
 			return true
 		}
 	}

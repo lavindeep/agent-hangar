@@ -400,8 +400,9 @@ type Hook struct {
 }
 
 // hangarHook matches the whole command Agent Hangar writes: the quoted binary, the hook and
-// the tool, and on Windows the wrapper Codex needs. The binary can have any name.
-var hangarHook = regexp.MustCompile(`^(?:"[^"]+" hook (?:session-start|guard) --tool (?:claude|codex)|& "[^"]+" hook (?:session-start|guard) --tool codex; exit \$LASTEXITCODE)$`)
+// the tool, and on Windows the wrapper Codex needs. The binary can have any name, and its path
+// can hold the characters a POSIX shell needs escaped, such as \" and \$.
+var hangarHook = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)+" hook (?:session-start|guard) --tool (?:claude|codex)|& "[^"]+" hook (?:session-start|guard) --tool codex; exit \$LASTEXITCODE)$`)
 
 func isHangarHandler(handler any) bool {
 	object, isObject := handler.(*Object)
@@ -637,7 +638,45 @@ func (s *Settings) RemoveAntigravityHooks(path string) {
 	if !realFile(path) {
 		return
 	}
-	s.JSON(path, func(root *Object) { root.Delete("hangar") })
+	s.JSON(path, func(root *Object) {
+		if current, found := root.Get("hangar"); found && isAntigravityEntry(current) {
+			root.Delete("hangar")
+		}
+	})
+}
+
+// antigravityHook matches the whole command AntigravityHooks writes. The quoted path can hold
+// the characters a POSIX shell needs escaped, such as \" and \$.
+var antigravityHook = regexp.MustCompile(`^(?:call )?"(?:[^"\\]|\\.)+" hook (?:session-start|guard) --tool antigravity \|\| exit 0$`)
+
+// isAntigravityEntry reports whether an entry in Antigravity's hooks.json runs only Agent
+// Hangar's hooks. The entry's name, hangar, could also be one the owner chose.
+func isAntigravityEntry(entry any) bool {
+	var commands []string
+	var walk func(value any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case *Object:
+			for _, key := range typed.Keys() {
+				item, _ := typed.Get(key)
+				if text, isText := item.(string); key == "command" && isText {
+					commands = append(commands, text)
+				}
+				walk(item)
+			}
+		case []any:
+			for _, item := range typed {
+				walk(item)
+			}
+		}
+	}
+	walk(entry)
+	for _, command := range commands {
+		if !antigravityHook.MatchString(command) {
+			return false
+		}
+	}
+	return len(commands) > 0
 }
 
 func realFile(path string) bool {
@@ -751,5 +790,15 @@ func (s *Settings) AntigravityHooks(path string, hooks []Hook) {
 		}
 		entry.Set(hook.Event, []any{handlerObject(hook)})
 	}
-	s.JSON(path, func(root *Object) { root.Set("hangar", entry) })
+	theirs := false
+	s.JSON(path, func(root *Object) {
+		if current, found := root.Get("hangar"); found && !isAntigravityEntry(current) {
+			theirs = true
+			return
+		}
+		root.Set("hangar", entry)
+	})
+	if theirs {
+		s.problem("%s already has an entry named hangar that Agent Hangar didn't write, so Agent Hangar left it alone. Rename that entry, then run hangar sync.", s.Placer.Show(path))
+	}
 }

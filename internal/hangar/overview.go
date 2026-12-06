@@ -3,6 +3,7 @@ package hangar
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -90,7 +91,7 @@ func (d *Hangar) Overview() api.Overview {
 			change := api.Change{
 				ID: ChangeID(state.ID, p.Item), Machine: state.ID, Item: p.Item, Kind: kind, Name: name,
 				Origin: p.Origin, InLibrary: p.InLibrary, Files: p.Files, Since: p.Since, Held: p.Held,
-				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Version: p.Version,
+				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Version: offerVersion(p.Version, current),
 			}
 			if change.Files == nil {
 				change.Files = []api.FileChange{}
@@ -314,30 +315,61 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 	return entries
 }
 
-// ChangeDiff shows what accepting a change would do to the library.
-func (d *Hangar) ChangeDiff(id string) (api.Diff, error) {
+// offerVersion is what a decision is made on: the content a change offers, and the
+// library's content of the same item that the diff compared it with. Accepting refuses
+// when either one moved on, because the diff the owner read no longer says what happens.
+func offerVersion(offered, library string) string { return offered + ":" + library }
+
+// ChangeDiff shows what accepting a change would do to the library. Given a version, it
+// refuses when the change holds another, so the diff shown always matches what a decision sends.
+func (d *Hangar) ChangeDiff(id, version string) (api.Diff, error) {
+	diff, current, err := d.Offered(id)
+	if err == nil && version != "" && version != current {
+		return api.Diff{}, errors.New("this change moved on since it was listed. It shows again after the next sync")
+	}
+	return diff, err
+}
+
+// Offered is ChangeDiff with the version of what it shows, to pass back with a decision.
+func (d *Hangar) Offered(id string) (api.Diff, string, error) {
 	machine, item, err := splitChangeID(id)
 	if err != nil {
-		return api.Diff{}, err
+		return api.Diff{}, "", err
 	}
 	var source string
+	var p pendingItem
+	waiting := false
 	if machine == d.id.ID {
 		// A read changes nothing, so this machine's diff comes from the state its last sync
 		// wrote, as the list of changes does. A sync replaces that file whole, so reading it
 		// doesn't wait for one.
 		state, _ := d.readState(machine)
 		source = state.Snapshot
+		p, waiting = findPending(state.Pending, item)
 	} else {
+		state, _ := d.readState(machine)
 		source = d.rev(pendingRef(machine))
+		p, waiting = findPending(state.Pending, item)
 	}
-	if source == "" {
-		return api.Diff{Files: []api.DiffFile{}}, nil
+	// Each of these has no diff to show, and no version an accept could be checked against.
+	switch {
+	case !waiting:
+		return api.Diff{}, "", fmt.Errorf("%s is no longer waiting. Run hangar changes", item)
+	case p.Held:
+		return api.Diff{}, "", fmt.Errorf("%s stays on its machine, so there is no diff to show: %s", item, firstFailure(p))
+	case source == "":
+		return api.Diff{}, "", fmt.Errorf("%s hasn't been uploaded yet. Try again after its machine's next sync", item)
 	}
 	base := d.rev(originRef)
 	if base == "" {
 		base = d.head()
 	}
-	return d.diff(base, source, item)
+	offered := d.rev(source + ":" + item)
+	if offered == "" {
+		offered = "deleted"
+	}
+	diff, err := d.diff(base, source, item)
+	return diff, offerVersion(offered, d.rev(base+":"+item)), err
 }
 
 // HistoryDiff shows what one accepted commit changed.

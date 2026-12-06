@@ -159,7 +159,7 @@ export function futureInstalls(only: Selector[] | null, index: Index): string {
 }
 
 /** An edit that removed the whole item from its machine. */
-export const isRemoval = (change: Change) => change.origin === "edit" && change.version === "deleted";
+export const isRemoval = (change: Change) => change.origin === "edit" && change.version.startsWith("deleted:");
 
 /**
  * "Claude Code" for a found instructions file. It goes by the library file it differs from, so the

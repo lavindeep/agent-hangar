@@ -13,7 +13,7 @@ func TestReadingThisMachinesDiffChangesNothingOnDisk(t *testing.T) {
 	a.sync()
 	a.must(os.Remove(a.path(".codex/AGENTS.md")))
 
-	diff, err := a.ChangeDiff(ChangeID(a.MachineID(), "skills/review"))
+	diff, err := a.ChangeDiff(ChangeID(a.MachineID(), "skills/review"), "")
 	if err != nil || len(diff.Files) != 1 || !strings.Contains(diff.Files[0].Patch, "+Then run the tests.") {
 		t.Fatalf("alpha should see its own edit: %v %+v", err, diff)
 	}

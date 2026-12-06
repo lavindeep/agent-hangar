@@ -66,9 +66,9 @@ type Change struct {
 	LiveOn    []string     `json:"liveOn"`
 	Reaches   []string     `json:"reaches"`
 	Request   *string      `json:"request"`
-	// Version identifies the content this change holds right now. Sending it back with a
-	// decision makes sure the decision lands on what the owner looked at. It is "deleted" when
-	// the machine removed the item.
+	// Version identifies the content this change holds right now and the library's copy it
+	// is compared with. Sending it back with a decision makes sure the decision lands on
+	// what the owner looked at. Its first part is "deleted" when the machine removed the item.
 	Version string `json:"version"`
 }
 

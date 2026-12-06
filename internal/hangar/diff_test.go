@@ -24,7 +24,7 @@ func TestTheDiffSaysWhenAFileStopsBeingExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.sync()
-	diff, err := a.ChangeDiff(ChangeID(a.MachineID(), "skills/review"))
+	diff, err := a.ChangeDiff(ChangeID(a.MachineID(), "skills/review"), "")
 	if err != nil || len(diff.Files) != 1 || diff.Files[0].Mode != "-x" || diff.Files[0].Patch != "" {
 		t.Fatalf("the diff should show only that run.sh stops being executable: %+v %v", diff, err)
 	}

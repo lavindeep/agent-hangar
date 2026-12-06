@@ -228,7 +228,7 @@ func TestAnEditWaitsUntilAcceptedThenReachesEveryMachine(t *testing.T) {
 	if len(change.LiveOn) != 2 {
 		t.Fatalf("the edit is live in both tools on alpha, got %v", change.LiveOn)
 	}
-	diff, err := b.ChangeDiff(id)
+	diff, err := b.ChangeDiff(id, change.Version)
 	if err != nil || len(diff.Files) != 1 || !strings.Contains(diff.Files[0].Patch, "+Then run the tests.") {
 		t.Fatalf("beta should see the diff: %v %+v", err, diff)
 	}
@@ -269,6 +269,9 @@ func TestAcceptRefusesContentTheOwnerDidNotSee(t *testing.T) {
 
 	// Looking again gives the new version, and that one is accepted.
 	b.sync()
+	if _, err := b.ChangeDiff(id, seen); err == nil {
+		t.Fatal("the diff for the old version showed the new content")
+	}
 	b.must(b.Accept([]string{id}, map[string]string{id: b.changes()[id].Version}))
 	if got := b.read(".claude/skills/review/SKILL.md"); !strings.Contains(got, "Second version.") {
 		t.Fatalf("beta didn't get the accepted edit: %q", got)

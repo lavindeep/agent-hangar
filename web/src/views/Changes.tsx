@@ -155,17 +155,18 @@ const isNewFile = (change: Change) =>
 /** A machine that just joined brings many files of its own. This adds them in one decision. */
 function AddAll() {
   const { overview, machines, act, busy } = useHangar();
-  const [asking, setAsking] = useState<string | null>(null);
+  // The rows the owner is asked about stay fixed, so a newer version that arrives while the
+  // dialog is open is refused rather than added unseen.
+  const [asked, setAsked] = useState<[string, Change[]] | null>(null);
   const groups = [...Map.groupBy(overview.changes.filter(isNewFile), (change) => change.machine)].filter(
     ([, found]) => found.length > 1,
   );
-  const asked = groups.find(([machine]) => machine === asking);
 
   return (
     <>
       {groups.map(([machine, found]) => (
         <p key={machine} className="border-b border-line px-4 py-2.5">
-          <Button size="sm" icon={ListPlus} disabled={busy} onClick={() => setAsking(machine)} className="w-full">
+          <Button size="sm" icon={ListPlus} disabled={busy} onClick={() => setAsked([machine, found])} className="w-full">
             Add all {found.length} from {machines.get(machine)?.name ?? machine}
           </Button>
         </p>
@@ -174,7 +175,7 @@ function AddAll() {
         <AddAllConfirm
           origin={machines.get(asked[0])?.name ?? asked[0]}
           found={asked[1]}
-          onCancel={() => setAsking(null)}
+          onCancel={() => setAsked(null)}
           onConfirm={() =>
             void act(
               (api) => api.accept(asked[1]),
@@ -182,7 +183,7 @@ function AddAll() {
                 moveOnFrom(asked[1], next);
                 return `Added. ${plural(asked[1].length, "file")} from ${machines.get(asked[0])?.name ?? asked[0]} are in the library.`;
               },
-            ).then(() => setAsking(null))
+            ).then(() => setAsked(null))
           }
         />
       )}
@@ -394,7 +395,7 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   const origin = machine?.name ?? change.machine;
   // Keyed on the version too, so an edit made while the owner reads brings the new diff.
   const diff = useLoaded(change.held ? "" : `${change.id}@${change.version}`, () =>
-    change.held ? Promise.resolve({ files: [] }) : api.changeDiff(change.id),
+    change.held ? Promise.resolve({ files: [] }) : api.changeDiff(change),
   );
   const [asking, setAsking] = useState<Action | null>(null);
   const actions = actionsFor(change, origin);
@@ -422,7 +423,7 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   useEffect(() => {
     if (!main) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!isMainKey(event) || event.repeat || busy || opening) return;
+      if (!isMainKey(event) || event.repeat || busy || opening || diff.status !== "ready") return;
       // A focused link opens in a new tab on these keys, so it keeps them.
       if (event.target instanceof Element && event.target.closest("a[href]")) return;
       // Only a change the owner can see is decided: a tablet showing the list keeps the pane hidden.
@@ -433,7 +434,7 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [main, busy, opening]);
+  }, [main, busy, opening, diff.status]);
 
   return (
     <article className="flex flex-1 flex-col">
@@ -552,7 +553,8 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
               icon={action.icon}
               hint={action.solid ? mainKey : undefined}
               data-main-action={action.solid || undefined}
-              disabled={busy}
+              // A decision waits for the diff of the version it sends, so it lands on what is shown.
+              disabled={busy || diff.status !== "ready"}
               onClick={() => {
                 if (opening) return;
                 if (action.confirm) setAsking(action);

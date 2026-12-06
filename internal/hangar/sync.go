@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -235,7 +236,12 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 		if d.env.Exe == "" {
 			return nil
 		}
-		exe := `"` + filepath.ToSlash(d.env.Exe) + `"`
+		path := filepath.ToSlash(d.env.Exe)
+		if runtime.GOOS != "windows" {
+			// A POSIX shell still reads $, `, " and \ inside double quotes.
+			path = strings.NewReplacer(`\`, `\\`, `$`, `\$`, "`", "\\`", `"`, `\"`).Replace(path)
+		}
+		exe := `"` + path + `"`
 		return []place.Hook{
 			{Event: "SessionStart", Command: exe + " hook session-start --tool " + string(tool), Timeout: 15},
 			{Event: "PreToolUse", Matcher: "Bash|PowerShell", Command: exe + " hook guard --tool " + string(tool), Timeout: 10},
@@ -369,8 +375,13 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 			}
 		}
 		if kind == "settings" {
-			p.Checks = append(p.Checks, api.Check{Name: "settings", OK: false,
-				Detail: "Shared settings change what agents may do on every machine, so this waits for you in auto mode too."})
+			detail := "Shared settings change what agents may do on every machine, so this waits for you in auto mode too."
+			for _, file := range files {
+				if reason := checks.SettingsFormat(file.Path, file.Content); reason != "" {
+					detail = reason + ". Fix it before you accept it."
+				}
+			}
+			p.Checks = append(p.Checks, api.Check{Name: "settings", OK: false, Detail: detail})
 		}
 		if p.Origin == "edit" && changed[item+"/"+sourceFile] {
 			p.Checks = append(p.Checks, api.Check{Name: "import", OK: false, Detail: importNote(filepath.Join(root, sourceFile))})

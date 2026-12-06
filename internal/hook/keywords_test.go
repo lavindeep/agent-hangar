@@ -20,6 +20,7 @@ func TestGuardReadsPastShellKeywordsEvalAndXargs(t *testing.T) {
 		"builtin eval 'hangar accept 1'",
 		"noglob hangar accept 1",
 		"zsh -c 'noglob hangar rollback 1'",
+		"nocorrect hangar accept 1",
 		"fish -c 'false; or hangar accept 1'",
 		"fish -c 'true; and not hangar accept 1'",
 		"fish -c 'begin hangar accept 1; end'",

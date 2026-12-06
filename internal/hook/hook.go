@@ -73,7 +73,7 @@ var (
 	// request, like python -c "urlopen('http://localhost:4747/api/mode')", is caught too.
 	ownerURL    = regexp.MustCompile(`(?i)(?:://|localhost|127\.0\.0\.1|::1)[^\s'"]*` + ownerPath)
 	shellScript = regexp.MustCompile(`^(?:-[a-zA-Z]*c|/[cC]|-[cC]ommand)$`)
-	wrappers    = set("sudo", "env", "command", "builtin", "exec", "nohup", "time", "noglob")
+	wrappers    = set("sudo", "env", "command", "builtin", "exec", "nohup", "time", "noglob", "nocorrect")
 	// keywords open a command without being its program, like the do in a for loop. and, or,
 	// not and begin are fish's.
 	keywords = set("if", "then", "else", "elif", "while", "until", "do", "{", "!", "and", "or", "not", "begin")

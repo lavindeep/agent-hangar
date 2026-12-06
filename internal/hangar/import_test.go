@@ -58,7 +58,7 @@ func TestAnImportedSkillWaitsEvenWhenItHidesItsSource(t *testing.T) {
 func TestAFailedImportLeavesNothingBehind(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
-	// A folder where the source record goes makes writing the record fail.
+	// A folder named like the source record makes the copy fail partway.
 	repo := w.sourceRepo(map[string]string{
 		"skills/pdf/SKILL.md":                 "---\nname: pdf\ndescription: Read PDFs.\n---\n",
 		"skills/pdf/.hangar-source.json/note": "in the way\n",

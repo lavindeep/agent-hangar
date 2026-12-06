@@ -197,13 +197,26 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		}
 		result.Problems = append(result.Problems, message)
 	}
-	kept := func(item string, t target) bool {
+	// A keep covers the targets it was made on, and any other target that reads the same
+	// file or folder there.
+	kept := func(item string, t target, path string) bool {
+		if !slices.Contains(l.KeepLocal, item) {
+			return false
+		}
 		on, some := l.KeptOn[item]
-		return slices.Contains(l.KeepLocal, item) && (!some || slices.Contains(on, t.ID))
+		if !some || slices.Contains(on, t.ID) {
+			return true
+		}
+		for id, dest := range d.destinations(item, l) {
+			if slices.Contains(on, id) && samePath(dest, path) {
+				return true
+			}
+		}
+		return false
 	}
 	foundAt := map[string]int{}
 	addFound := func(item, source string, inLibrary bool, t target) {
-		if kept(item, t) {
+		if kept(item, t, source) {
 			return
 		}
 		if at, seen := foundAt[item]; seen {
@@ -233,7 +246,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		}
 		claimed[key] = item
 		// A kept item stays this machine's own, even once the library's copy matches it.
-		if kept(item, t) {
+		if kept(item, t, dest) {
 			if _, err := os.Lstat(dest); err == nil && !d.placer.Owns(dest) {
 				return false
 			}

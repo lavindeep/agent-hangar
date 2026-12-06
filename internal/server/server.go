@@ -16,6 +16,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"path"
 	"regexp"
 	"strings"
@@ -98,17 +99,48 @@ func (s *Server) Loop(ctx context.Context) {
 	}
 }
 
-func (s *Server) allowedHost(host string) bool {
-	name := host
+// hostName is the machine name in a Host header, without its port.
+func hostName(host string) string {
 	if stripped, _, err := net.SplitHostPort(host); err == nil {
-		name = stripped
+		host = stripped
 	}
-	name = strings.ToLower(strings.Trim(name, "[]"))
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.String()
+	}
+	return host
+}
+
+// savedAddress is the only shape a saved name may take, apart from a bare IPv6 address: a host
+// name or a bracketed IPv6 address, with an optional scheme, port and trailing slash. Anything
+// else, such as a user, a path or a query, allows nothing, because a browser may read it
+// differently.
+var savedAddress = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:([a-zA-Z0-9._-]+)|\[([^\]]*)\])(?::[0-9]+)?/?$`)
+
+// savedName is the machine name in what hangar allow saved, or "" when it isn't one. An IPv6
+// address must be one a browser accepts, and is written the way hostName writes it.
+func savedName(saved string) string {
+	address := strings.TrimSpace(saved)
+	if match := savedAddress.FindStringSubmatch(address); match != nil {
+		if match[1] != "" {
+			return hostName(match[1])
+		}
+		address = match[2]
+	}
+	ip, err := netip.ParseAddr(address)
+	if err != nil || !ip.Is6() || ip.Zone() != "" {
+		return ""
+	}
+	return ip.String()
+}
+
+func (s *Server) allowedHost(host string) bool {
+	name := hostName(host)
 	if name == "127.0.0.1" || name == "localhost" || name == "::1" {
 		return true
 	}
 	for _, allowed := range s.hosts() {
-		if name == strings.ToLower(allowed) {
+		if saved := savedName(allowed); saved != "" && name == saved {
 			return true
 		}
 	}
@@ -284,7 +316,14 @@ func (s *Server) Handler() http.Handler {
 		// A page on another site can make a browser call 127.0.0.1 under its own name.
 		// Refusing every name but this machine's stops that.
 		if !s.allowedHost(r.Host) {
-			writeJSON(w, http.StatusForbidden, api.Error{Error: fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1, or run: hangar allow %[1]s", r.Host)})
+			refusal := fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1", r.Host)
+			// Suggest only a name that, once saved, is the name this check compares.
+			if name := hostName(r.Host); name != "" && savedName(name) == name {
+				refusal += ", or run: hangar allow " + name
+			} else {
+				refusal += "."
+			}
+			writeJSON(w, http.StatusForbidden, api.Error{Error: refusal})
 			return
 		}
 		mux.ServeHTTP(w, r)

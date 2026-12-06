@@ -140,6 +140,9 @@ func run(args []string) error {
 			return err
 		}
 		printReport(report)
+		if !report.Online {
+			return errors.New("couldn't reach the library repository. Check the connection and your access to it, then run hangar sync again")
+		}
 		return nil
 	case "status":
 		return status(d)

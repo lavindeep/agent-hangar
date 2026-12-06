@@ -1,5 +1,5 @@
 import { FileText, Plus, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { tools, type InstructionsRule } from "../../api/client";
 import { Button, Chip, IconButton, fieldLook } from "../../components/ui";
 import { href, useHangar } from "../../lib/hangar";
@@ -85,20 +85,6 @@ function Rules({ files }: { files: string[] }) {
   const assign = (rule: InstructionsRule, done: string) =>
     act((api) => api.assignInstructions(rule), () => done);
 
-  const picker = (label: string, value: string, onPick: (file: string) => void) => (
-    <select
-      aria-label={label}
-      value={value}
-      disabled={busy}
-      onChange={(event) => onPick(event.target.value)}
-      className={fieldLook}
-    >
-      {files.map((file) => (
-        <option key={file}>{file}</option>
-      ))}
-    </select>
-  );
-
   return (
     <div className="border-t border-line">
       <div className="px-4 pt-4 sm:px-5">
@@ -121,9 +107,12 @@ function Rules({ files }: { files: string[] }) {
           <tr className="[&>td]:align-middle max-md:[&>td]:items-center">
             <td className="font-medium">Everything else</td>
             <td data-label="Reads">
-              {picker("The default file", assignment.default, (file) =>
-                void assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}.`),
-              )}
+              <Picker
+                label="The default file"
+                files={files}
+                value={assignment.default}
+                onSave={(file) => assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}.`)}
+              />
             </td>
             <td />
           </tr>
@@ -131,9 +120,12 @@ function Rules({ files }: { files: string[] }) {
             <tr key={`${rule.scope}:${rule.key}`} className="[&>td]:align-middle max-md:[&>td]:items-center">
               <td className="font-medium">{who}</td>
               <td data-label="Reads">
-                {picker(`The file that ${who} reads`, rule.file, (file) =>
-                  void assign({ ...rule, file }, `Changed. ${who} now reads ${file}.`),
-                )}
+                <Picker
+                  label={`The file that ${who} reads`}
+                  files={files}
+                  value={rule.file}
+                  onSave={(file) => assign({ ...rule, file }, `Changed. ${who} now reads ${file}.`)}
+                />
               </td>
               <td className="text-right">
                 <IconButton
@@ -151,6 +143,57 @@ function Rules({ files }: { files: string[] }) {
       </table>
       <AddException files={files} taken={exceptions.map(({ scope, key }) => `${scope}:${key}`)} onAdd={assign} />
     </div>
+  );
+}
+
+/**
+ * A file choice that waits for Save, since Chrome and Edge pick on a bare arrow key. A pick made
+ * before the value changed elsewhere is dropped.
+ */
+function Picker({
+  label,
+  files,
+  value,
+  onSave,
+}: {
+  label: string;
+  files: string[];
+  value: string;
+  onSave: (file: string) => Promise<boolean>;
+}) {
+  const { busy } = useHangar();
+  const [draft, setDraft] = useState<{ from: string; file: string } | null>(null);
+  const select = useRef<HTMLSelectElement>(null);
+  const shown = draft?.from === value ? draft.file : value;
+  const close = () => {
+    setDraft(null);
+    select.current?.focus();
+  };
+
+  return (
+    <span className="flex flex-wrap items-center gap-2">
+      <select
+        ref={select}
+        aria-label={label}
+        value={shown}
+        onChange={(event) => setDraft({ from: value, file: event.target.value })}
+        className={fieldLook}
+      >
+        {files.map((file) => (
+          <option key={file}>{file}</option>
+        ))}
+      </select>
+      {shown !== value && (
+        <>
+          <Button look="primary" size="sm" disabled={busy} onClick={() => void onSave(shown).then((saved) => saved && close())}>
+            Save
+          </Button>
+          <Button look="ghost" size="sm" onClick={close}>
+            Cancel
+          </Button>
+        </>
+      )}
+    </span>
   );
 }
 

@@ -245,8 +245,8 @@ func (d *Hangar) taken(machine, from, to string) (commits []string, offers map[s
 	return commits, offers
 }
 
-// superseded lists the edited paths whose content the library accepted from this machine
-// at some commit after from. The library has since moved on from that edit, by a rollback
+// superseded lists the edited paths whose content the library accepted from this machine,
+// in a commit after from that changed the path. The library has since moved on from that edit, by a rollback
 // or a newer change. The machine that made it follows the library like the rest, or the
 // rolled back edit would stay live there and wait for acceptance again.
 func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
@@ -264,7 +264,8 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
 			}
 		}
 		for _, commit := range commits {
-			if d.rev(commit+":"+entry.Path) == local {
+			// The commit must have changed the path, or the content came from somewhere else.
+			if d.rev(commit+":"+entry.Path) == local && d.rev(commit+"^:"+entry.Path) != local {
 				out = append(out, entry.Path)
 				break
 			}

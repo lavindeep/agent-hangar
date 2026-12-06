@@ -493,6 +493,45 @@ func TestARolledBackEditDoesNotComeBackFromTheMachineThatMadeIt(t *testing.T) {
 	}
 }
 
+func TestAnOfflineEditIsNotTakenForOneTheLibraryGotElsewhere(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	c := w.machine("gamma", map[string]string{".claude/x": ""})
+	write(t, c.path(".claude/skills/review/SKILL.md"), skill+"From gamma.\n")
+	c.sync()
+	write(t, c.path(".claude/CLAUDE.md"), "Gamma draft.\n")
+
+	// Alpha writes the same text on its own, then accepts gamma's skill edit.
+	write(t, a.path(".claude/CLAUDE.md"), "Gamma draft.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
+	a.must(a.Accept([]string{ChangeID(c.MachineID(), "skills/review")}, nil))
+	write(t, a.path(".claude/CLAUDE.md"), "Later.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
+
+	c.sync()
+	if got := c.read(".claude/CLAUDE.md"); got != "Gamma draft.\n" {
+		t.Fatalf("gamma's offline draft was replaced: %q", got)
+	}
+}
+
+func TestAModeEditSurvivesAnUnrelatedAccept(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no executable bit")
+	}
+	w := newWorld(t)
+	a := w.library()
+	script := filepath.Join(a.Folder(), "skills", "review", "SKILL.md")
+	a.must(os.Chmod(script, 0o755))
+	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nAnd kind.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
+	if info, err := os.Stat(script); err != nil || info.Mode()&0o111 == 0 {
+		t.Fatalf("the unaccepted chmod +x was undone: %v %v", info.Mode(), err)
+	}
+}
+
 func TestAutoModeAcceptsEditsButNotFilesAMachineHadOfItsOwn(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

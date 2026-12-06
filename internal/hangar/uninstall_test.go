@@ -47,8 +47,11 @@ func TestUninstallCanFinishOnThisMachineWhenTheRepositoryIsGone(t *testing.T) {
 	if a.setUp() || a.isLink(".claude/CLAUDE.md") || a.read(".claude/CLAUDE.md") != "Be brief.\n" {
 		t.Fatal("uninstall on this machine only should leave the tools working without Agent Hangar")
 	}
-	if _, err := os.Stat(filepath.Join(a.Folder(), ".git")); err != nil {
-		t.Fatal("with the repository gone, the clone may be the only copy of the library, and it was deleted")
+	if _, err := os.Stat(filepath.Join(a.KeptFolder(), ".git")); err != nil {
+		t.Fatal("with the repository gone, the clone may be the only copy of the library, and it wasn't kept")
+	}
+	if _, err := os.Stat(a.env.libraryDir()); err == nil {
+		t.Fatal("the kept clone is still where a later hangar init replaces it")
 	}
 }
 

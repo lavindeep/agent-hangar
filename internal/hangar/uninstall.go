@@ -19,8 +19,8 @@ import (
 // other machines stop listing it. Settings keys the library set stay. When all of that
 // worked, edits that wait in the clone are saved to the backup, and the clone and this
 // machine's identity go. It returns what it couldn't do, as sentences. unreachable skips the
-// repository, for when it is gone or refuses this machine, and keeps the clone, which may
-// then hold the only copy of the library.
+// repository, for when it is gone or refuses this machine, and moves the clone, which may
+// then hold the only copy of the library, to KeptFolder.
 func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 	release, err := d.lock()
 	if err != nil {
@@ -87,7 +87,13 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 		return nil, d.removeIdentity(nil)
 	}
 	if unreachable {
-		return problems, d.removeIdentity(problems)
+		if len(problems) > 0 {
+			return problems, nil
+		}
+		if err := os.Rename(d.env.libraryDir(), d.KeptFolder()); err != nil {
+			return []string{fmt.Sprintf("couldn't move %s to %s: %v.", d.env.libraryDir(), d.KeptFolder(), err)}, nil
+		}
+		return nil, d.removeIdentity(nil)
 	}
 	if err := d.removeReports(); err != nil {
 		if len(problems) == 0 {
@@ -126,6 +132,9 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 // ErrUnreachable means Uninstall couldn't reach the repository, which may be gone, and
 // changed nothing there. Uninstall(true) finishes without it.
 var ErrUnreachable = errors.New("couldn't remove this machine from the repository, so the other machines still list it")
+
+// KeptFolder is where Uninstall(true) moves the clone, out of the way of a later init.
+func (d *Hangar) KeptFolder() string { return filepath.Join(d.env.Dir, "library-"+d.id.ID) }
 
 // CheckUninstall returns the error that would stop Uninstall before it changes anything,
 // so the command line can check before it stops the background program.

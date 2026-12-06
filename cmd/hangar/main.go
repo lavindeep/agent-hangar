@@ -386,7 +386,7 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	unreachable := errors.Is(err, hangar.ErrUnreachable)
 	if unreachable {
 		fmt.Println("Needs you: " + err.Error())
-		if !confirm("The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one, and your copy of the library stays where it is.") {
+		if !confirm("The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one, and your copy of the library is kept.") {
 			return errors.New("Agent Hangar is only partly off this machine. Run hangar uninstall again when the repository can be reached")
 		}
 		problems, err = d.Uninstall(true)
@@ -403,9 +403,9 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	_ = os.Remove(configPath(env))
 	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and your library repository is unchanged.")
 	if unreachable {
-		fmt.Printf("The other machines still list this one, because the repository couldn't be reached. Your copy of the library, with its history, stays in %s. Delete it when you no longer need it.\n", d.Folder())
+		fmt.Printf("The other machines still list this one, because the repository couldn't be reached. Your copy of the library, with its history, is now in %s. Delete it when you no longer need it.\n", d.KeptFolder())
 	}
-	if os.Remove(env.Dir) != nil {
+	if _, err := os.Stat(filepath.Join(env.Dir, "backup.zip")); err == nil && os.Remove(env.Dir) != nil {
 		fmt.Printf("Files Agent Hangar replaced are saved in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))
 	}
 	// HANGAR_DIR points at a pretend machine, like the demo's, which shares the real binary.

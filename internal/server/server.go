@@ -16,6 +16,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"path"
 	"regexp"
 	"strings"
@@ -103,21 +104,34 @@ func hostName(host string) string {
 	if stripped, _, err := net.SplitHostPort(host); err == nil {
 		host = stripped
 	}
-	return strings.ToLower(strings.Trim(host, "[]"))
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.String()
+	}
+	return host
 }
 
-// savedAddress is the only shape a saved name may take: a host name or a bracketed IP
-// address, with an optional scheme, port and trailing slash. Anything else, such as a user,
-// a path or a query, allows nothing, because a browser may read it differently.
-var savedAddress = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?([a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]+)?/?$`)
+// savedAddress is the only shape a saved name may take, apart from a bare IPv6 address: a host
+// name or a bracketed IPv6 address, with an optional scheme, port and trailing slash. Anything
+// else, such as a user, a path or a query, allows nothing, because a browser may read it
+// differently.
+var savedAddress = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:([a-zA-Z0-9.-]+)|\[([^\]]*)\])(?::[0-9]+)?/?$`)
 
-// AllowedName is the machine name in a name given to hangar allow, or "" when it isn't one.
+// AllowedName is the machine name in a name given to hangar allow, or "" when it isn't one. An
+// IPv6 address must be one a browser accepts, and is written the way hostName writes it.
 func AllowedName(saved string) string {
-	match := savedAddress.FindStringSubmatch(strings.TrimSpace(saved))
-	if match == nil {
+	address := strings.TrimSpace(saved)
+	if match := savedAddress.FindStringSubmatch(address); match != nil {
+		if match[1] != "" {
+			return hostName(match[1])
+		}
+		address = match[2]
+	}
+	ip, err := netip.ParseAddr(address)
+	if err != nil || !ip.Is6() || ip.Zone() != "" {
 		return ""
 	}
-	return strings.ToLower(strings.Trim(match[1], "[]"))
+	return ip.String()
 }
 
 // Loopback reports whether name reaches only this machine. The dashboard always answers to it.

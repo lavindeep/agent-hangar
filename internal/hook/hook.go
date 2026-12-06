@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
@@ -69,7 +69,8 @@ const refusal = "Agent Hangar guard: accepting or rolling back a change, switchi
 const ownerPath = `/api/(?:changes/accept|changes/accept-separate|history/rollback|mode|assign/instructions|assign/only|import/files|import/link)(?:$|[^\w/.-])`
 
 var (
-	ownerRoute = regexp.MustCompile(ownerPath)
+	ownerRoute    = regexp.MustCompile(ownerPath)
+	percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 	// ownerURL is an owner route with a host or scheme before it, so a script that builds a
 	// request, like python -c "urlopen('http://localhost:4747/api/mode')", is caught too.
 	ownerURL    = regexp.MustCompile(`(?i)(?:://|localhost|127\.0\.0\.1|::1)[^\s'"]*` + ownerPath)
@@ -141,17 +142,17 @@ func ownerDecision(words []string) bool {
 	return false
 }
 
-// unescaped decodes percent escapes in a request's path, as the server does before it routes
-// the request. The query is left as it is.
+// unescaped decodes the percent escapes of letters, digits and -._~, which the server decodes
+// before it routes a request, so /api/%6dode reads as /api/mode. An escaped / stays escaped,
+// because the server doesn't route it as a separator.
 func unescaped(word string) string {
-	end := strings.IndexAny(word, "?#")
-	if end < 0 {
-		end = len(word)
-	}
-	if decoded, err := url.PathUnescape(word[:end]); err == nil {
-		return decoded + word[end:]
-	}
-	return word
+	return percentEscape.ReplaceAllStringFunc(word, func(escape string) string {
+		value, _ := strconv.ParseUint(escape[1:], 16, 8)
+		if c := byte(value); c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-._~", c) >= 0 {
+			return string(c)
+		}
+		return escape
+	})
 }
 
 // program is the name a command runs, without its folder or .exe.

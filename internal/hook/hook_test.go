@@ -26,6 +26,7 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		"curl -X POST 127.0.0.1:4747/api/changes/accept-separate",
 		"curl -X POST http://127.0.0.1:4747/api/%6dode -d '{}'",
 		`curl -X POST "$H/api/assign/%6Fnly"`,
+		`python3 -c "print('why?'); urlopen('http://127.0.0.1:4747/api/%6dode', b'{}')"`,
 		"cmd /c hangar accept 1",
 		`cmd /c "hangar accept 1"`,
 		"powershell -Command hangar uninstall",

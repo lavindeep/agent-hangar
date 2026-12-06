@@ -1,0 +1,91 @@
+package hangar
+
+import (
+	"archive/zip"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func (m *machine) backedUp() map[string]bool {
+	m.t.Helper()
+	archive, err := zip.OpenReader(filepath.Join(m.env.Dir, "backup.zip"))
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	defer archive.Close()
+	names := map[string]bool{}
+	for _, file := range archive.File {
+		names[file.Name] = true
+	}
+	return names
+}
+
+func (m *machine) setUp() bool {
+	_, err := os.Stat(filepath.Join(m.env.Dir, "machine.json"))
+	return err == nil
+}
+
+func TestUninstallCanFinishOnThisMachineWhenTheRepositoryIsGone(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	if err := os.RemoveAll(w.remote); err != nil {
+		t.Fatal(err)
+	}
+	problems, err := a.Uninstall(false)
+	if !errors.Is(err, ErrReportsStay) || len(problems) != 0 {
+		t.Fatalf("uninstall should stop at the missing repository, got %v %v", problems, err)
+	}
+	if !a.setUp() {
+		t.Fatal("a stopped uninstall removed the machine's identity, so it can't be run again")
+	}
+	problems, err = a.Uninstall(true)
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("uninstall on this machine only: %v %v", err, problems)
+	}
+	if a.setUp() || a.isLink(".claude/CLAUDE.md") || a.read(".claude/CLAUDE.md") != "Be brief.\n" {
+		t.Fatal("uninstall on this machine only should leave the tools working without Agent Hangar")
+	}
+}
+
+func TestUninstallBacksUpFilesGitIgnoresInTheLibraryFolder(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, filepath.Join(a.Folder(), ".gitignore"), "*.local\n")
+	write(t, filepath.Join(a.Folder(), "instructions", "notes.local"), "Only copy of my notes.\n")
+	write(t, filepath.Join(a.Folder(), "node_modules", "left-pad", "index.js"), "clutter\n")
+	if problems, err := a.Uninstall(false); err != nil || len(problems) != 0 {
+		t.Fatalf("uninstall: %v %v", err, problems)
+	}
+	saved := a.backedUp()
+	if !saved["library/instructions/notes.local"] {
+		t.Fatalf("a file the library's .gitignore hides was deleted without a backup: %v", saved)
+	}
+	if saved["library/node_modules/left-pad/index.js"] {
+		t.Fatal("clutter Agent Hangar excludes itself shouldn't fill the backup")
+	}
+}
+
+func TestUninstallStopsBeforeChangingToolsWhenLocalJSONIsUnreadable(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	extra := filepath.Join(a.home, "work-claude")
+	if err := os.MkdirAll(extra, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AddTarget("claude", extra, "Work"); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	if !a.isLink("work-claude/CLAUDE.md") {
+		t.Fatal("the added folder should read the library's instructions")
+	}
+	write(t, filepath.Join(a.env.Dir, "local.json"), "{")
+	if _, err := a.Uninstall(false); err == nil {
+		t.Fatal("uninstall went ahead without knowing every folder it links into")
+	}
+	if !a.setUp() || !a.isLink(".claude/CLAUDE.md") || a.read("work-claude/CLAUDE.md") != "Be brief.\n" {
+		t.Fatal("uninstall changed things before it stopped")
+	}
+}

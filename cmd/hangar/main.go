@@ -379,7 +379,15 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 			return err
 		}
 	}
-	problems, err := d.Uninstall()
+	problems, err := d.Uninstall(false)
+	leftReports := errors.Is(err, hangar.ErrReportsStay)
+	if leftReports {
+		fmt.Println("Needs you: " + err.Error())
+		if !confirm("The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one.") {
+			return errors.New("Agent Hangar is only partly off this machine. Run hangar uninstall again when the repository can be reached")
+		}
+		problems, err = d.Uninstall(true)
+	}
 	if err != nil {
 		return err
 	}
@@ -391,6 +399,9 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	}
 	_ = os.Remove(configPath(env))
 	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and your library repository is unchanged.")
+	if leftReports {
+		fmt.Println("The other machines still list this one, because the repository couldn't be reached.")
+	}
 	if os.Remove(env.Dir) != nil {
 		fmt.Printf("Files Agent Hangar replaced are saved in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))
 	}

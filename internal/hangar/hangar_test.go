@@ -603,7 +603,7 @@ func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	// A skill started in the library folder waits there, and no tool reads it yet.
 	write(t, filepath.Join(b.Folder(), "skills", "draft", "SKILL.md"), skill)
 
-	problems, err := b.Uninstall()
+	problems, err := b.Uninstall(false)
 	if err != nil || len(problems) != 0 {
 		t.Fatalf("uninstall: %v %v", err, problems)
 	}

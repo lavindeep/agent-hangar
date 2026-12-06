@@ -772,7 +772,10 @@ export function createMockApi({ down = false } = {}): Api {
 
   const machineName = (id: string) => state.machines.find((machine) => machine.id === id)?.name ?? id;
 
-  const record = (entry: Pick<HistoryEntry, "subject" | "kind" | "items"> & { machine?: string }, diff: Diff = { files: [] }) => {
+  const record = (
+    entry: Pick<HistoryEntry, "subject" | "kind" | "items"> & Partial<Pick<HistoryEntry, "machine" | "by">>,
+    diff: Diff = { files: [] },
+  ) => {
     const commit = commitId();
     state.history.unshift({
       commit,
@@ -811,7 +814,7 @@ export function createMockApi({ down = false } = {}): Api {
     return state;
   };
 
-  const acceptChange = (change: Change) => {
+  const acceptChange = (change: Change, by = "you") => {
     if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
     drop(change);
     if (change.kind === "skill" && !state.library.skills.some((skill) => skill.name === change.name)) {
@@ -830,6 +833,7 @@ export function createMockApi({ down = false } = {}): Api {
         kind: "accept",
         items: [change.item],
         machine: change.machine,
+        by,
       },
       { files: files.map((each) => ({ ...each, path: pathInLibrary(change.item, each.path) })) },
     );
@@ -898,7 +902,7 @@ export function createMockApi({ down = false } = {}): Api {
               change.kind !== "manifest" &&
               change.checks.every((check) => check.ok),
           );
-          for (const change of ready) acceptChange(change);
+          for (const change of ready) acceptChange(change, "auto mode");
         }
         return state;
       }),

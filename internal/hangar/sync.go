@@ -60,6 +60,9 @@ type machineState struct {
 	Problems  []string      `json:"problems"`
 	Pending   []pendingItem `json:"pending"`
 	Kept      []string      `json:"kept,omitempty"`
+	// Snapshot is the survey's commit of the waiting changes. Only this machine's state.json
+	// keeps it, beside the list it belongs to, so a diff can be read without a new survey.
+	Snapshot string `json:"snapshot,omitempty"`
 }
 
 // survey is one look at this machine: what it links, what it found, what waits.
@@ -107,7 +110,7 @@ func (d *Hangar) sync() (Report, error) {
 	// moves to a newer one. That is how an edit made offline is known to be stale.
 	d.notice(&l)
 	if origin := d.rev(originRef); origin != "" {
-		if err := d.advance(origin); err != nil {
+		if err := d.advance(origin, l.Seen); err != nil {
 			problems = append(problems, fmt.Sprintf("couldn't apply the newest accepted changes: %v.", err))
 		}
 	}
@@ -195,7 +198,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 	state := machineState{
 		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
-		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal,
+		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal, Snapshot: snapshot,
 	}
 	for _, p := range applied.Placements {
 		t := api.Target{
@@ -598,7 +601,7 @@ func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {
 // can tell this one is awake.
 func (d *Hangar) report(s survey, l *local) error {
 	state := s.State
-	state.SeenAt = time.Time{}
+	state.SeenAt, state.Snapshot = time.Time{}, ""
 	body, _ := json.Marshal(state)
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:8])

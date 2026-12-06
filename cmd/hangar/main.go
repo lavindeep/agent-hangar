@@ -277,7 +277,7 @@ func run(args []string) error {
 	case "serve":
 		return serve(env, d, rest)
 	case "open":
-		return open(env)
+		return open(env, d)
 	case "allow", "disallow":
 		if len(rest) != 1 {
 			return errors.New("give one name, like laptop.example.ts.net")
@@ -553,6 +553,9 @@ func changes(d *hangar.Hangar) error {
 	}
 	for index, change := range overview.Changes {
 		what := "edited on " + names[change.Machine]
+		if change.Version == "deleted" {
+			what = "deleted on " + names[change.Machine]
+		}
 		if change.Origin == "found" {
 			what = "found on " + names[change.Machine] + ", not from the library"
 			if change.InLibrary {
@@ -730,7 +733,12 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 		defer cancel()
 		_ = httpServer.Shutdown(shutdown)
 	}()
-	fmt.Printf("Agent Hangar is running. Dashboard: http://127.0.0.1:%d\n", *port)
+	// hangar open reads the port from here, since --port may differ from config.json. The file
+	// stays after serve stops, because a newer serve may have written it, and open checks the
+	// port before it trusts it.
+	listening := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	_ = os.WriteFile(servePortPath(env), []byte(listening), 0o600)
+	fmt.Printf("Agent Hangar is running. Dashboard: http://127.0.0.1:%s\n", listening)
 	if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -738,14 +746,38 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 	return nil
 }
 
-func open(env hangar.Env) error {
-	address := fmt.Sprintf("http://127.0.0.1:%d", loadConfig(env).Port)
-	client := http.Client{Timeout: 2 * time.Second}
-	response, err := client.Get(address + "/api/overview")
-	if err != nil {
-		return errors.New("Agent Hangar isn't running in the background on this machine. Start it with: hangar service install")
+func servePortPath(env hangar.Env) string { return filepath.Join(env.Dir, "serve.port") }
+
+// open opens the dashboard of this machine's running hangar serve, after it checks that the
+// program on the port is Agent Hangar for this machine and not another web server.
+func open(env hangar.Env, d *hangar.Hangar) error {
+	ports := []int{loadConfig(env).Port}
+	if data, err := os.ReadFile(servePortPath(env)); err == nil {
+		if served, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && served != ports[0] {
+			ports = append([]int{served}, ports...)
+		}
 	}
-	response.Body.Close()
+	client := http.Client{
+		Timeout:       2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	address := ""
+	for _, port := range ports {
+		candidate := fmt.Sprintf("http://127.0.0.1:%d", port)
+		var overview api.Overview
+		response, err := client.Get(candidate + "/api/overview")
+		if err == nil {
+			err = json.NewDecoder(response.Body).Decode(&overview)
+			response.Body.Close()
+		}
+		if err == nil && response.StatusCode == http.StatusOK && overview.Self == d.MachineID() {
+			address = candidate
+			break
+		}
+	}
+	if address == "" {
+		return fmt.Errorf("Agent Hangar isn't running on this machine at 127.0.0.1:%d. Start it in the background with: hangar service install", ports[len(ports)-1])
+	}
 	var command *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":

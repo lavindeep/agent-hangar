@@ -88,7 +88,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 Every target starts with the same instructions file and every skill. A target is one tool's config folder on one machine.
 
-- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. There is no command for this. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick.
+- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. There is no command for this. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick and gives that target no instructions file from the library until you do.
 - **A skill for some targets only.** On the **Library** page, limit a skill to tools, machines, or targets. There is no command for this.
 - **A second install of the same tool.** Register its config folder, then give it its own instructions or skills. The folder must exist.
 
@@ -133,7 +133,7 @@ To make a setting the same on every machine, add a settings file to a machine's 
 	approval_policy = "on-request"
 	```
 
-The new file waits in **Changes** like any other edit. After you accept it, each machine sets those keys in the tool's own settings file and leaves every other key alone. A list replaces the whole list in the tool's settings.
+The new file waits in **Changes** like any other edit. After you accept it, each machine sets those keys in the tool's own settings file and leaves every other key alone. A list replaces the whole list in the tool's settings. When a machine's `config.toml` holds one of those keys in a form Agent Hangar can't edit, such as an inline table, that machine applies none of `settings/codex.toml` and reports the key to fix.
 
 Agent Hangar sets keys and never removes one. When you take a key out of the library, or roll back the change that added it, each machine keeps the last value until you change it there.
 

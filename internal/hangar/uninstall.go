@@ -64,7 +64,10 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 		case tools.Codex:
 			settings.RemoveCodexHooks(filepath.Join(t.Dir, "hooks.json"), filepath.Join(t.Dir, "config.toml"))
 		case tools.Antigravity:
-			settings.RemoveAntigravityHooks(filepath.Join(t.Dir, "config", "hooks.json"))
+			// Sync doesn't write through a linked config folder, so uninstall has nothing there to take back.
+			if path := filepath.Join(t.Dir, "config", "hooks.json"); d.placer.ForeignParent(t.Dir, path) == "" {
+				settings.RemoveAntigravityHooks(path)
+			}
 		}
 	}
 	problems = append(problems, settings.Problems...)

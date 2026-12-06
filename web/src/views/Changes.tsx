@@ -155,17 +155,18 @@ const isNewFile = (change: Change) =>
 /** A machine that just joined brings many files of its own. This adds them in one decision. */
 function AddAll() {
   const { overview, machines, act, busy } = useHangar();
-  const [asking, setAsking] = useState<string | null>(null);
+  // The rows the owner is asked about stay fixed, so a newer version that arrives while the
+  // dialog is open is refused rather than added unseen.
+  const [asked, setAsked] = useState<[string, Change[]] | null>(null);
   const groups = [...Map.groupBy(overview.changes.filter(isNewFile), (change) => change.machine)].filter(
     ([, found]) => found.length > 1,
   );
-  const asked = groups.find(([machine]) => machine === asking);
 
   return (
     <>
       {groups.map(([machine, found]) => (
         <p key={machine} className="border-b border-line px-4 py-2.5">
-          <Button size="sm" icon={ListPlus} disabled={busy} onClick={() => setAsking(machine)} className="w-full">
+          <Button size="sm" icon={ListPlus} disabled={busy} onClick={() => setAsked([machine, found])} className="w-full">
             Add all {found.length} from {machines.get(machine)?.name ?? machine}
           </Button>
         </p>
@@ -174,7 +175,7 @@ function AddAll() {
         <AddAllConfirm
           origin={machines.get(asked[0])?.name ?? asked[0]}
           found={asked[1]}
-          onCancel={() => setAsking(null)}
+          onCancel={() => setAsked(null)}
           onConfirm={() =>
             void act(
               (api) => api.accept(asked[1]),
@@ -182,7 +183,7 @@ function AddAll() {
                 moveOnFrom(asked[1], next);
                 return `Added. ${plural(asked[1].length, "file")} from ${machines.get(asked[0])?.name ?? asked[0]} are in the library.`;
               },
-            ).then(() => setAsking(null))
+            ).then(() => setAsked(null))
           }
         />
       )}

@@ -54,4 +54,14 @@ func TestANumberRefusesARowThatChangedSinceTheList(t *testing.T) {
 	if string(data) != `{"model":"never shown, and longer"}` {
 		t.Fatalf("the newer edit was discarded: %q", data)
 	}
+
+	// A name instead of a number decides on what the last sync showed, too.
+	edit(`{"model":"newest, never shown"}`)
+	if err := run([]string{"discard", "settings/claude.json"}); err == nil {
+		t.Fatal("discard by name acted on content no sync had shown")
+	}
+	data, _ = os.ReadFile(filepath.Join(root, "hangar", "library", "settings", "claude.json"))
+	if string(data) != `{"model":"newest, never shown"}` {
+		t.Fatalf("the newest edit was discarded: %q", data)
+	}
 }

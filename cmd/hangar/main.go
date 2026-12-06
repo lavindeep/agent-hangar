@@ -617,8 +617,9 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 }
 
 // resolve turns what the owner typed into a change id: a number from the last list hangar
-// changes printed, a full id, or an item path when only one machine has a change to it. A
-// number also gives the version that list showed.
+// changes printed, a full id, or an item path when only one machine has a change to it. It
+// also gives the version a decision may land on: the listed one for a number, else the one
+// the last sync showed.
 func resolve(env hangar.Env, overview api.Overview, given string) (id, version string, err error) {
 	var number int
 	if _, err := fmt.Sscanf(given, "%d", &number); err == nil && fmt.Sprint(number) == given {
@@ -640,7 +641,7 @@ func resolve(env hangar.Env, overview api.Overview, given string) (id, version s
 	var matches []api.Change
 	for _, change := range overview.Changes {
 		if change.ID == given {
-			return change.ID, "", nil
+			return change.ID, change.Version, nil
 		}
 		if change.Item == given {
 			matches = append(matches, change)
@@ -648,18 +649,18 @@ func resolve(env hangar.Env, overview api.Overview, given string) (id, version s
 	}
 	switch len(matches) {
 	case 1:
-		return matches[0].ID, "", nil
+		return matches[0].ID, matches[0].Version, nil
 	case 0:
 		return "", "", fmt.Errorf("no change matches %q. Run hangar changes", given)
 	}
 	return "", "", fmt.Errorf("more than one machine has a change to %s. Use its number from hangar changes", given)
 }
 
-// sameAsListed refuses a numbered change whose content moved on after hangar changes
-// listed it, even before the next sync reports the move.
+// sameAsListed refuses a change whose content moved on after it was listed, even before
+// the next sync reports the move.
 func sameAsListed(given, listed, current string) error {
 	if listed != "" && listed != current {
-		return fmt.Errorf("change %s changed after hangar changes listed it. Run hangar changes again", given)
+		return fmt.Errorf("%s changed after it was listed. Run hangar changes again", given)
 	}
 	return nil
 }

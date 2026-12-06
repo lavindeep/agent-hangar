@@ -30,6 +30,8 @@ type Machine struct {
 	Problems []string  `json:"problems"`
 	// Kept lists library paths of files this machine keeps to itself.
 	Kept []string `json:"kept"`
+	// Offered lists the kept files an offer was sent for. Each leaves Kept at the machine's next sync.
+	Offered []string `json:"offered"`
 }
 
 type Target struct {
@@ -66,7 +68,7 @@ type Change struct {
 	Request   *string      `json:"request"`
 	// Version identifies the content this change holds right now and the library's copy it
 	// is compared with. Sending it back with a decision makes sure the decision lands on
-	// what the owner looked at.
+	// what the owner looked at. Its first part is "deleted" when the machine removed the item.
 	Version string `json:"version"`
 }
 
@@ -126,11 +128,13 @@ type HistoryEntry struct {
 	Commit     string    `json:"commit"`
 	Subject    string    `json:"subject"`
 	At         time.Time `json:"at"`
-	By         string    `json:"by"`
+	By         string    `json:"by"` // "you", or "auto mode" for an edit auto mode accepted
 	Machine    *string   `json:"machine"`
 	Items      []string  `json:"items"`
 	Kind       string    `json:"kind"`
 	RolledBack bool      `json:"rolledBack"`
+	// First is the commit that started the library. It can't be rolled back.
+	First bool `json:"first"`
 }
 
 type Diff struct {
@@ -142,6 +146,7 @@ type DiffFile struct {
 	Status string `json:"status"`
 	Binary bool   `json:"binary"`
 	Patch  string `json:"patch"`
+	Mode   string `json:"mode"` // "+x" when the file becomes executable, "-x" when it stops, or ""
 }
 
 type FileContent struct {

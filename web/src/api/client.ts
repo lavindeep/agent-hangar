@@ -158,10 +158,9 @@ const httpApi: Api = {
   sync: () => post("api/sync"),
 };
 
-/** The mock data stays out of the page unless it is asked for. */
+/** Mock data is for `pnpm dev` only. A built dashboard always shows its server's data. */
 export async function loadApi(): Promise<Api> {
-  const mock = new URLSearchParams(location.search).get("mock");
-  if (!import.meta.env.DEV && mock === null) return httpApi;
+  if (!import.meta.env.DEV) return httpApi;
   const { createMockApi } = await import("./mock");
-  return createMockApi({ down: mock === "down" });
+  return createMockApi({ down: new URLSearchParams(location.search).get("mock") === "down" });
 }

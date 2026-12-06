@@ -16,6 +16,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"path"
 	"regexp"
 	"strings"
@@ -34,7 +35,9 @@ type Server struct {
 	// `hangar allow` takes effect without a restart.
 	hosts func() []string
 	token string
-	// One request or sync at a time. The engine also holds a file lock against other processes.
+	// One change or sync at a time. The engine also holds a file lock against other processes.
+	// Other reads take neither, so the dashboard answers while a sync waits on the network.
+	// The engine replaces each file whole, so a read sees it before or after a change.
 	mu sync.Mutex
 }
 
@@ -98,17 +101,67 @@ func (s *Server) Loop(ctx context.Context) {
 	}
 }
 
-func (s *Server) allowedHost(host string) bool {
-	name := host
+// hostName is the machine name in a Host header, without its port.
+func hostName(host string) string {
 	if stripped, _, err := net.SplitHostPort(host); err == nil {
-		name = stripped
+		host = stripped
 	}
-	name = strings.ToLower(strings.Trim(name, "[]"))
-	if name == "127.0.0.1" || name == "localhost" || name == "::1" {
-		return true
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.String()
+	}
+	return host
+}
+
+// savedAddress is the only shape a saved name may take, apart from a bare IPv6 address: a host
+// name or a bracketed IPv6 address, with an optional scheme, port and trailing slash. Anything
+// else, such as a user, a path or a query, allows nothing, because a browser may read it
+// differently.
+var savedAddress = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:([a-zA-Z0-9._-]+)|\[([^\]]*)\])(?::[0-9]+)?/?$`)
+
+// AllowedName is the machine name in a name given to hangar allow, or "" when it isn't one. An
+// IPv6 address must be one a browser accepts, and is written the way hostName writes it.
+func AllowedName(saved string) string {
+	address := strings.TrimSpace(saved)
+	if match := savedAddress.FindStringSubmatch(address); match != nil {
+		if match[1] != "" {
+			return hostName(match[1])
+		}
+		address = match[2]
+	}
+	ip, err := netip.ParseAddr(address)
+	if err != nil || !ip.Is6() || ip.Zone() != "" {
+		return ""
+	}
+	return ip.String()
+}
+
+// Loopback reports whether name reaches only this machine. The dashboard always answers to it.
+func Loopback(name string) bool {
+	return name == "127.0.0.1" || name == "localhost" || name == "::1"
+}
+
+// forwardingHeaders are what a proxy such as tailscale serve adds to a request it passes on.
+var forwardingHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"}
+
+// forwarded reports whether a proxy passed the request on from another device. Such a
+// request carries whatever Host its client sent, so it can't count as this machine.
+func forwarded(r *http.Request) bool {
+	for _, header := range forwardingHeaders {
+		if _, found := r.Header[header]; found {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) allowedHost(host string, forwarded bool) bool {
+	name := hostName(host)
+	if Loopback(name) {
+		return !forwarded
 	}
 	for _, allowed := range s.hosts() {
-		if name == strings.ToLower(allowed) {
+		if saved := AllowedName(allowed); saved != "" && name == saved {
 			return true
 		}
 	}
@@ -117,15 +170,17 @@ func (s *Server) allowedHost(host string) bool {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	// allows lists each route's method, so a request with another method gets 405.
+	allows := map[string]string{}
 	get := func(pattern string, handle func(r *http.Request) (any, error)) {
+		allows[pattern] = "GET, HEAD"
 		mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
-			s.mu.Lock()
-			defer s.mu.Unlock()
 			respond(w, handle, r)
 		})
 	}
 	// A post changes something, then answers with the dashboard's new state.
 	post := func(pattern string, handle func(r *http.Request) error) {
+		allows[pattern] = "POST"
 		mux.HandleFunc("POST "+pattern, func(w http.ResponseWriter, r *http.Request) {
 			// The token is in the page this server sent. A page from any other site can't
 			// read it, and can't send the header without a preflight this server refuses.
@@ -236,10 +291,14 @@ func (s *Server) Handler() http.Handler {
 			if err != nil {
 				return err
 			}
-			content, err := io.ReadAll(io.LimitReader(file, 8<<20))
+			const limit = 8 << 20
+			content, err := io.ReadAll(io.LimitReader(file, limit+1))
 			file.Close()
 			if err != nil {
 				return err
+			}
+			if len(content) > limit {
+				return fmt.Errorf("nothing was imported, because %s is larger than 8 MiB", name)
 			}
 			files[name] = content
 		}
@@ -264,16 +323,31 @@ func (s *Server) Handler() http.Handler {
 		}
 		return err
 	})
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		if method := allows[r.URL.Path]; method != "" {
+			w.Header().Set("Allow", method)
+			writeJSON(w, http.StatusMethodNotAllowed, api.Error{Error: "This address takes only " + method + " requests."})
+			return
+		}
 		writeJSON(w, http.StatusNotFound, api.Error{Error: "There is nothing at this address."})
 	})
 	mux.HandleFunc("/", s.page)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A page on another site could frame the dashboard and trick the owner into clicking.
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		// A page on another site can make a browser call 127.0.0.1 under its own name.
 		// Refusing every name but this machine's stops that.
-		if !s.allowedHost(r.Host) {
-			writeJSON(w, http.StatusForbidden, api.Error{Error: fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1, or run: hangar allow %[1]s", r.Host)})
+		if !s.allowedHost(r.Host, forwarded(r)) {
+			refusal := fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1.", r.Host)
+			if forwarded(r) {
+				refusal = fmt.Sprintf("Agent Hangar doesn't answer to %q from another device.", r.Host)
+			}
+			// Suggest only a name that, once saved, is the name this check compares.
+			if name := hostName(r.Host); name != "" && AllowedName(name) == name && !Loopback(name) {
+				refusal += " If that name is yours, run this at a terminal on the machine: hangar allow " + name
+			}
+			writeJSON(w, http.StatusForbidden, api.Error{Error: refusal})
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -290,8 +364,17 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		name = "index.html"
 	}
 	if name != "index.html" {
-		if _, err := fs.Stat(s.assets, name); err == nil {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		info, err := fs.Stat(s.assets, name)
+		if err == nil && info.IsDir() {
+			// The page loads its files by relative paths, so it only works at the root.
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
+		if err == nil {
+			// The build puts a content hash in each name under assets/, so those never change.
+			if strings.HasPrefix(name, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			http.ServeFileFS(w, r, s.assets, name)
 			return
 		}

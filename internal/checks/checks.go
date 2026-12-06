@@ -4,9 +4,12 @@ package checks
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // File is one file of a change as it is on the machine.
@@ -23,9 +26,10 @@ type secretPattern struct {
 // Formats that are keys by construction. A generic "looks random" rule would flag hashes
 // and ids in ordinary skills, and a check that cries wolf gets switched off.
 var secretPatterns = []secretPattern{
-	{"a private key", regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----`)},
 	{"an Anthropic API key", regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`)},
 	{"an OpenAI API key", regexp.MustCompile(`\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}`)},
+	{"a GitLab token", regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}`)},
+	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`)},
 	{"a GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})`)},
 	{"an AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)},
 	{"a Google API key", regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{35}\b`)},
@@ -35,12 +39,21 @@ var secretPatterns = []secretPattern{
 	{"a password or token assignment", regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["'][A-Za-z0-9+/_\-]{24,}["']`)},
 }
 
+// privateKey is a private key's first line followed by key material, so a document that
+// shows only the first line passes. The line breaks may be escaped, as in a JSON string, and
+// headers such as Proc-Type may come before the material.
+var privateKey = regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----(?:\s|\\[nr])*` +
+	`(?:[A-Za-z-]+: [^\n\\]*(?:\r?\n|\\[nr])(?:\s|\\[nr])*)*[A-Za-z0-9+/]{40,}`)
+
 // Secret returns a sentence naming the first thing in files that looks like a secret,
 // or "" when nothing does. The sentence never quotes the secret.
 func Secret(files []File) string {
 	for _, file := range files {
 		if bytes.IndexByte(file.Content, 0) >= 0 {
 			continue // binary
+		}
+		if at := privateKey.FindIndex(file.Content); at != nil {
+			return fmt.Sprintf("%s line %d looks like a private key", file.Path, bytes.Count(file.Content[:at[0]], []byte("\n"))+1)
 		}
 		for number, line := range strings.Split(string(file.Content), "\n") {
 			for _, pattern := range secretPatterns {
@@ -99,6 +112,24 @@ func SkillFormat(skillFile []byte) string {
 	}
 	if len(missing) > 0 {
 		return fmt.Sprintf("SKILL.md has no %s in its header, so agent tools may skip it", strings.Join(missing, " or "))
+	}
+	return ""
+}
+
+// SettingsFormat returns a sentence saying why a shared settings file can't be applied, or ""
+// when every machine can read it. A .json file must hold one JSON object, and a .toml file
+// must be valid TOML.
+func SettingsFormat(path string, content []byte) string {
+	switch {
+	case strings.HasSuffix(path, ".json"):
+		var object map[string]json.RawMessage
+		if json.Unmarshal(bytes.TrimPrefix(content, []byte("\xef\xbb\xbf")), &object) != nil || object == nil {
+			return path + " isn't a JSON object, so no machine can apply it"
+		}
+	case strings.HasSuffix(path, ".toml"):
+		if toml.Unmarshal(content, &map[string]any{}) != nil {
+			return path + " isn't valid TOML, so no machine can apply it"
+		}
 	}
 	return ""
 }

@@ -99,13 +99,15 @@ func (d *Hangar) AddTarget(tool, dir, name string) (string, error) {
 	return d.id.ID + "/" + tool + "." + entry.Slug, d.saveLocal(l)
 }
 
+// samePath compares the folders themselves, so another spelling of one on a file system
+// that ignores case, such as macOS's, still matches.
 func samePath(a, b string) bool {
-	resolvedA, errA := filepath.EvalSymlinks(a)
-	resolvedB, errB := filepath.EvalSymlinks(b)
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
 	if errA != nil || errB != nil {
 		return filepath.Clean(a) == filepath.Clean(b)
 	}
-	return resolvedA == resolvedB
+	return os.SameFile(infoA, infoB)
 }
 
 // accepted is what the newest accepted commit holds, which is all that gets linked into
@@ -195,13 +197,26 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		}
 		result.Problems = append(result.Problems, message)
 	}
-	keepLocal := map[string]bool{}
-	for _, item := range l.KeepLocal {
-		keepLocal[item] = true
+	// A keep covers the targets it was made on, and any other target that reads the same
+	// file or folder there.
+	kept := func(item string, t target, path string) bool {
+		if !slices.Contains(l.KeepLocal, item) {
+			return false
+		}
+		on, some := l.KeptOn[item]
+		if !some || slices.Contains(on, t.ID) {
+			return true
+		}
+		for id, dest := range d.destinations(item, l) {
+			if slices.Contains(on, id) && samePath(dest, path) {
+				return true
+			}
+		}
+		return false
 	}
 	foundAt := map[string]int{}
 	addFound := func(item, source string, inLibrary bool, t target) {
-		if keepLocal[item] {
+		if kept(item, t, source) {
 			return
 		}
 		if at, seen := foundAt[item]; seen {
@@ -230,6 +245,12 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			return false
 		}
 		claimed[key] = item
+		// A kept item stays this machine's own, even once the library's copy matches it.
+		if kept(item, t, dest) {
+			if _, err := os.Lstat(dest); err == nil && !d.placer.Owns(dest) {
+				return false
+			}
+		}
 		switch d.placer.Inspect(dest, source) {
 		case place.Linked, place.Inside:
 			return true

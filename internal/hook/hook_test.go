@@ -1,8 +1,11 @@
 package hook
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/hangar"
 )
 
 func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
@@ -13,6 +16,25 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		"hangar mode auto",
 		"sudo hangar accept 1",
 		"bash -c 'hangar accept 1'",
+		"hangar uninstall",
+		"hangar allow evil.example",
+		"env hangar accept 1",
+		"./hangar rollback 123",
+		`printf '%s' "$(hangar mode review)"`,
+		"true\nhangar accept 1",
+		`& "C:\Users\me\hangar.exe" accept 1`,
+		"cat <<'EOF'\nnotes\nEOF\nhangar accept 1",
+		"curl -X POST 127.0.0.1:4747/api/changes/accept-separate",
+		"curl -X POST http://127.0.0.1:4747/api/%6dode -d '{}'",
+		`curl -X POST "$H/api/assign/%6Fnly"`,
+		`python3 -c "print('why?'); urlopen('http://127.0.0.1:4747/api/%6dode', b'{}')"`,
+		"cmd /c hangar accept 1",
+		`cmd /c "hangar accept 1"`,
+		"powershell -Command hangar uninstall",
+		`echo "x$( hangar accept 1)"`,
+		"cat <<< notes\nhangar accept 1",
+		"cat <<EOF\n$(hangar accept 1)\nEOF",
+		"cat <<'END NOTES'\nEND\nEND NOTES\nhangar accept 1",
 		`curl -X POST http://127.0.0.1:4747/api/changes/accept -d '{"ids":["x"]}'`,
 	}
 	for _, command := range blocked {
@@ -25,14 +47,53 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		"hangar diff 1",
 		"hangar discard 1",
 		"hangar mode",
+		"hangar disallow evil.example",
 		"git commit -m 'hangar accept is owner only'",
 		"curl http://127.0.0.1:4747/api/overview",
+		"echo 'read this; hangar accept is owner only'",
+		"rg --fixed-strings '/api/mode' docs",
+		"echo $(date +%F) hangar accept",
+		"curl http://localhost:8000/api/models",
+		"curl http://localhost:8000/api/mode.json",
+		"curl 'http://127.0.0.1:4747/api/overview?filter=%2Fapi%2Fmode'",
+		"cat <<EOF\n\tEOF\nhangar accept 1 is the owner's\nEOF",
+		"cat <<EOF\nRun \"hangar accept 1\" yourself.\nEOF",
+		"cat <<EOF\n$(printf \"%s\" \"read this; hangar accept is owner only\")\nEOF",
+		`cmd /c echo "read this & hangar accept is owner only"`,
+		`sh -c 'echo "$1"' _ 'example; hangar accept'`,
+		"git commit -m \"$(cat <<'EOF'\nfix: name it\n\nhangar uninstall is the owner's\nEOF\n)\"",
 		"ls",
 	}
 	for _, command := range allowed {
 		if Blocked(command) != "" {
 			t.Errorf("%q should be allowed", command)
 		}
+	}
+}
+
+func TestTheRefusalNamesEveryOwnerDecision(t *testing.T) {
+	for _, word := range []string{"accept", "roll", "mode", "name", "uninstall"} {
+		if !strings.Contains(Blocked("hangar uninstall"), word) {
+			t.Errorf("the refusal should name %q: %s", word, Blocked("hangar uninstall"))
+		}
+	}
+}
+
+func TestEverySessionHearsWhichDecisionsAreTheOwners(t *testing.T) {
+	for _, report := range []hangar.Report{{}, {Waiting: 2}} {
+		lines := notice(report, nil)
+		text := strings.Join(lines, "\n")
+		for _, word := range []string{"accept", "roll", "mode", "name", "uninstall"} {
+			if !strings.Contains(text, word) {
+				t.Errorf("with %d waiting, the notice should name %q: %q", report.Waiting, word, text)
+			}
+		}
+		if report.Waiting > 0 && !strings.Contains(text, "2 changes") {
+			t.Errorf("the notice should count what waits: %q", text)
+		}
+	}
+	if text := strings.Join(notice(hangar.Report{}, errors.New("offline")), "\n"); !strings.Contains(text, "offline") || !strings.Contains(text, "uninstall") {
+		t.Errorf("a failed sync still names the owner's decisions: %q", text)
 	}
 }
 

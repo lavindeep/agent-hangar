@@ -14,6 +14,7 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/api"
 	"github.com/lavindeep/agent-hangar/internal/checks"
 	"github.com/lavindeep/agent-hangar/internal/gitx"
+	"github.com/lavindeep/agent-hangar/internal/manifest"
 	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
@@ -65,7 +66,7 @@ func (d *Hangar) Overview() api.Overview {
 		out.Machines = append(out.Machines, api.Machine{
 			ID: state.ID, Name: state.Name, OS: state.OS, Self: state.ID == d.id.ID, SeenAt: state.SeenAt,
 			Head: short(state.Head), Behind: state.Head != head, Version: state.Hangar, Tag: index % 6,
-			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept),
+			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept), Offered: d.offered(state),
 		})
 	}
 	origin := d.rev(originRef)
@@ -98,13 +99,16 @@ func (d *Hangar) Overview() api.Overview {
 			// The accepted version moved on after this machine made its edit.
 			if p.Origin == "edit" && origin != "" && current != p.Base {
 				change.Stale = true
-				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false,
-					Detail: "The accepted version changed after this edit was made. Accepting replaces it."})
+				detail := "The accepted version changed after this edit was made. Accepting replaces it."
+				if p.Version == "deleted" {
+					detail = "The accepted version changed after this machine deleted it. Accepting deletes it."
+				}
+				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false, Detail: detail})
 			}
 			if action, sent := requests[p.Item+"@"+p.Version]; sent {
 				change.Request = &action
 			}
-			change.Reaches = reaches(states, state.ID, p, kind, name, lib.Manifest.Instructions.Default == "")
+			change.Reaches = reaches(states, state.ID, p, kind, name, lib.Manifest)
 			out.Changes = append(out.Changes, change)
 		}
 	}
@@ -113,8 +117,9 @@ func (d *Hangar) Overview() api.Overview {
 	return out
 }
 
-// reaches lists the other machines that get a change once it is accepted.
-func reaches(states []machineState, from string, p pendingItem, kind, name string, noDefault bool) []string {
+// reaches lists the other machines that get a change once it is accepted. An item already
+// in the library goes where the library sends it, whether or not a machine has synced since.
+func reaches(states []machineState, from string, p pendingItem, kind, name string, m manifest.Manifest) []string {
 	out := []string{}
 	for _, state := range states {
 		if state.ID == from {
@@ -122,22 +127,24 @@ func reaches(states []machineState, from string, p pendingItem, kind, name strin
 		}
 		gets := false
 		for _, t := range state.Targets {
+			ref := manifest.Target{ID: t.ID, Machine: state.ID, Tool: tools.Tool(t.Tool)}
 			switch {
 			case kind == "manifest" || kind == "settings":
 				gets = true
 			case !p.InLibrary && kind == "instructions":
 				// The first instructions file becomes everyone's default. A later one stays
 				// with the targets it was found on until the owner assigns it.
-				gets = gets || noDefault
+				gets = gets || m.Instructions.Default == ""
 			case !p.InLibrary:
 				// New to the library, so it goes wherever its kind can go.
 				gets = gets || kind != "agent" || t.Tool == string(tools.Claude)
 			case kind == "instructions":
-				gets = gets || (t.Instructions != nil && *t.Instructions == name)
+				file, _ := m.InstructionsFor(ref)
+				gets = gets || file == name
 			case kind == "skill":
-				gets = gets || slices.Contains(t.Skills, name)
+				gets = gets || manifest.Matches(m.Skills[name].Only, ref)
 			case kind == "agent":
-				gets = gets || slices.Contains(t.Agents, name)
+				gets = gets || (t.Tool == string(tools.Claude) && manifest.Matches(m.Agents[name].Only, ref))
 			}
 		}
 		if gets {
@@ -237,6 +244,20 @@ func orEmptyMap(m map[string]string) map[string]string {
 	return m
 }
 
+// offered lists the files a machine keeps that an offer was sent for, which it has not run yet.
+func (d *Hangar) offered(state machineState) []string {
+	out := []string{}
+	if len(state.Kept) == 0 {
+		return out
+	}
+	for _, req := range d.readRequests(state.ID) {
+		if req.Action == "offer" && slices.Contains(state.Kept, req.Item) {
+			out = append(out, req.Item)
+		}
+	}
+	return out
+}
+
 func onlyOrNil(only []string) []string {
 	if len(only) == 0 {
 		return nil
@@ -246,7 +267,7 @@ func onlyOrNil(only []string) []string {
 
 // history lists the newest accepted commits, newest first.
 func (d *Hangar) history(head string) []api.HistoryEntry {
-	format := "%x1e%H%x1f%s%x1f%aI%x1f%an%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f"
+	format := "%x1e%H%x1f%s%x1f%aI%x1f" + trailer("By") + "%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f%P%x1f"
 	out, err := d.repo.Run("log", "-n", "200", "--name-only", "--no-renames", "--format="+format, head)
 	entries := []api.HistoryEntry{}
 	if err != nil {
@@ -254,14 +275,19 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 	}
 	rolledBack := map[string]bool{}
 	for _, record := range strings.Split(out, "\x1e")[1:] {
-		fields := strings.SplitN(record, "\x1f", 8)
-		if len(fields) < 8 {
+		fields := strings.SplitN(record, "\x1f", 9)
+		if len(fields) < 9 {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339, fields[2])
+		// Only the owner and auto mode decide. The git author is whoever set up the clone.
+		by := "you"
+		if strings.TrimSpace(fields[3]) == string(Auto) {
+			by = "auto mode"
+		}
 		entry := api.HistoryEntry{
-			Commit: fields[0], Subject: fields[1], At: at, By: fields[3],
-			Kind: strings.TrimSpace(fields[4]), Items: []string{},
+			Commit: fields[0], Subject: fields[1], At: at, By: by,
+			Kind: strings.TrimSpace(fields[4]), First: fields[7] == "", Items: []string{},
 		}
 		if entry.Kind == "" {
 			entry.Kind = "other"
@@ -269,11 +295,13 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 		if machine := strings.TrimSpace(fields[5]); machine != "" {
 			entry.Machine = &machine
 		}
-		if target := strings.TrimSpace(fields[6]); target != "" {
+		// Newer commits come first, so a rollback that was itself rolled back is known by
+		// now, and the change it undid is in effect again.
+		if target := strings.TrimSpace(fields[6]); target != "" && !rolledBack[fields[0]] {
 			rolledBack[target] = true
 		}
 		seen := map[string]bool{}
-		for _, path := range strings.Split(strings.TrimSpace(fields[7]), "\n") {
+		for _, path := range strings.Split(strings.TrimSpace(fields[8]), "\n") {
 			if item := itemOf(strings.TrimSpace(path)); item != "" && !seen[item] {
 				seen[item] = true
 				entry.Items = append(entry.Items, item)
@@ -312,19 +340,12 @@ func (d *Hangar) Offered(id string) (api.Diff, string, error) {
 	var p pendingItem
 	waiting := false
 	if machine == d.id.ID {
-		// This machine's own snapshot is rebuilt at every sync, and the ref holds the last one pushed.
-		release, err := d.lock()
-		if err != nil {
-			return api.Diff{}, "", err
-		}
-		l := d.loadLocal()
-		s, err := d.survey(&l)
-		release()
-		if err != nil {
-			return api.Diff{}, "", err
-		}
-		source = s.Snapshot
-		p, waiting = findPending(s.State.Pending, item)
+		// A read changes nothing, so this machine's diff comes from the state its last sync
+		// wrote, as the list of changes does. A sync replaces that file whole, so reading it
+		// doesn't wait for one.
+		state, _ := d.readState(machine)
+		source = state.Snapshot
+		p, waiting = findPending(state.Pending, item)
 	} else {
 		state, _ := d.readState(machine)
 		source = d.rev(pendingRef(machine))
@@ -383,6 +404,10 @@ func (d *Hangar) diff(from, to, path string) (api.Diff, error) {
 				file.Status = "added"
 			case strings.HasPrefix(line, "deleted file mode"):
 				file.Status = "deleted"
+			case line == "new mode 100755":
+				file.Mode = "+x"
+			case line == "new mode 100644":
+				file.Mode = "-x"
 			case strings.HasPrefix(line, "Binary files"), strings.HasPrefix(line, "GIT binary patch"):
 				file.Binary = true
 			case strings.HasPrefix(line, "+++ b/"):

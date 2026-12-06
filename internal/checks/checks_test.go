@@ -67,3 +67,23 @@ func TestSkillFormatNeedsANameAndADescription(t *testing.T) {
 		t.Errorf("a folded description should be read, got %q", Frontmatter([]byte(folded))["description"])
 	}
 }
+
+func TestSettingsFormatNeedsAFileEveryMachineCanRead(t *testing.T) {
+	for path, content := range map[string]string{
+		"settings/claude.json": `{"theme": "dark"}}`,
+		"settings/codex.json":  "null",
+		"settings/codex.toml":  "model = \n",
+	} {
+		if SettingsFormat(path, []byte(content)) == "" {
+			t.Errorf("%s holding %q should fail", path, content)
+		}
+	}
+	for path, content := range map[string]string{
+		"settings/claude.json": "\xef\xbb\xbf{\"theme\": \"dark\", \"limit\": 1e400}",
+		"settings/codex.toml":  "model = \"o4\"\n[features]\nmemories = false\n",
+	} {
+		if reason := SettingsFormat(path, []byte(content)); reason != "" {
+			t.Errorf("%s holding %q should pass, got %q", path, content, reason)
+		}
+	}
+}

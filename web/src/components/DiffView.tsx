@@ -24,7 +24,8 @@ function parsePatch(patch: string): Line[] {
     if (header) {
       oldNo = Number(header[1]);
       newNo = Number(header[2]);
-      return { kind: "hunk", start: newNo, section: header[3] ?? "" };
+      // A deleted file's hunk ends at new line 0, so it is placed by its old lines.
+      return { kind: "hunk", start: newNo || oldNo, section: header[3] ?? "" };
     }
     const text = line.slice(1);
     switch (line.charAt(0)) {
@@ -137,7 +138,8 @@ function FileDiff({ file }: { file: DiffFile }) {
                         line.kind === "del" && "bg-del-strong/50",
                       )}
                     >
-                      {"new" in line && line.new}
+                      {/* Phones hide the old-number column, so a removed line shows its old number here. */}
+                      {"new" in line ? line.new : <span className="sm:hidden">{line.old}</span>}
                     </td>
                     <td
                       className={cx(

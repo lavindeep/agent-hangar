@@ -277,7 +277,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ref, inTree, err := findRef(repoURL, tree)
+	ref, inTree, format, err := findRef(repoURL, tree)
 	if err != nil {
 		return "", err
 	}
@@ -301,9 +301,9 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	rev := "HEAD"
 	if ref == "" {
 		_, err = (gitx.Repo{}).Run("clone", "--quiet", "--depth", "1", "--no-checkout", "--", repoURL, temp)
-	} else if _, err = src.Run("init", "--quiet", "--object-format=sha1"); err == nil {
-		// git clone --branch takes neither a commit nor a full ref, so a GitHub link's ref is
-		// fetched. GitHub serves only SHA-1 repositories.
+	} else if _, err = src.Run("init", "--quiet", "--object-format="+format); err == nil {
+		// git clone --branch takes neither a commit nor a full ref, so a page link's ref is
+		// fetched, into a repository of the same object format as the one it comes from.
 		_, err = src.Run("fetch", "--quiet", "--depth", "1", "--", repoURL, ref)
 		rev = "FETCH_HEAD"
 	}
@@ -454,10 +454,9 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 	parsed, parseErr := url.Parse(link)
 	if parseErr == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") {
 		host := strings.TrimPrefix(strings.ToLower(parsed.Host), "www.")
-		repo, rest, gitlab := strings.Cut(strings.Trim(parsed.Path, "/"), "/-/")
-		switch {
-		case host == "github.com":
-			parts := strings.SplitN(repo, "/", 3)
+		urlPath := strings.Trim(parsed.Path, "/")
+		if host == "github.com" {
+			parts := strings.SplitN(urlPath, "/", 3)
 			if len(parts) < 2 {
 				return "", "", "", fmt.Errorf("%s doesn't name a repository", link)
 			}
@@ -465,8 +464,13 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 			if len(parts) == 3 {
 				page = parts[2]
 			}
-		case gitlab:
-			repoURL, page = parsed.Scheme+"://"+parsed.Host+"/"+repo, rest
+		}
+		// GitLab puts "/-/" between the repository and the page, as in /-/tree/main/skills/pdf.
+		for _, kind := range []string{"/-/tree/", "/-/blob/"} {
+			if repo, rest, found := strings.Cut(urlPath, kind); found && host != "github.com" {
+				repoURL, page = parsed.Scheme+"://"+parsed.Host+"/"+repo, kind[len("/-/"):]+rest
+				break
+			}
 		}
 	}
 	if kind, rest, found := strings.Cut(page, "/"); found && (kind == "tree" || kind == "blob") {
@@ -495,18 +499,23 @@ func insideRepository(folder string) (string, error) {
 // A branch or tag name can hold slashes, so the longest one the repository has that starts
 // tree wins, and a branch beats a tag of the same name, as in git clone --branch. Otherwise
 // the first part is the ref, which can be a commit. An empty tree means the default branch.
-func findRef(repoURL, tree string) (ref, folder string, err error) {
+// format is the repository's object format, read from the length of the ids it lists.
+func findRef(repoURL, tree string) (ref, folder, format string, err error) {
 	if tree == "" {
-		return "", "", nil
+		return "", "", "", nil
 	}
 	refs, err := (gitx.Repo{}).Run("ls-remote", "--refs", "--", repoURL)
 	if err != nil {
-		return "", "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+		return "", "", "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
 	}
 	ref, folder, _ = strings.Cut(tree, "/")
+	format = "sha1"
 	best, bestIsBranch := "", false
 	for _, line := range strings.Split(refs, "\n") {
-		_, full, _ := strings.Cut(line, "\t")
+		id, full, _ := strings.Cut(line, "\t")
+		if len(id) == 64 {
+			format = "sha256"
+		}
 		name, branch := strings.CutPrefix(full, "refs/heads/")
 		tag := false
 		if !branch {
@@ -520,5 +529,5 @@ func findRef(repoURL, tree string) (ref, folder string, err error) {
 			ref, folder = full, strings.TrimPrefix(tree[len(name):], "/")
 		}
 	}
-	return ref, folder, nil
+	return ref, folder, format, nil
 }

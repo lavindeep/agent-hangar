@@ -20,6 +20,22 @@ const toolTargets: Record<Tool, { name: string; dir: string }> = {
   antigravity: { name: "Antigravity", dir: "~/.gemini" },
 };
 
+// Reads a link as the engine does: a GitHub or GitLab page address names its own folder,
+// and any other address takes the folder after #. The ref is left out.
+function readLink(url: string) {
+  const [address = "", fragment = ""] = url.trim().split("#");
+  if (!address || /\s/.test(address) || !/[:/@]/.test(address)) return null;
+  const page =
+    /^https?:\/\/(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+\/(.+))?\/?$/.exec(address) ??
+    /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+\/(.+)$/.exec(address);
+  const parts = (page?.[3] ?? "").split("/").filter(Boolean);
+  const inPage = (page?.[2] === "blob" ? parts.slice(0, -1) : parts).join("/");
+  return {
+    repo: page?.[1] ?? address.replace(/^[a-z+]+:\/\/|^[^@/]+@/, "").replace(/\.git$/, ""),
+    path: (inPage || fragment).replace(/^\/+|\/+$/g, ""),
+  };
+}
+
 // Instructions, skills and agents are filled in by settle().
 const target = (machine: string, tool: Tool): Target => ({
   id: `${machine}/${tool}`,
@@ -1012,12 +1028,9 @@ export function createMockApi({ down = false } = {}): Api {
 
     importLink: (url) =>
       respond(() => {
-        // A page address, or any git address with the skill's folder after #.
-        const match =
-          /^https?:\/\/(?:www\.)?([^/]+\/[^/#]+\/[^/#]+?)(?:\/-)?(?:\/(?:tree|blob)\/[^/]+\/([^#]+))?(?:#.*)?$/.exec(url) ??
-          /^(?:[a-z]+:\/\/|[^@\s]+@)?([^#\s]+)#(.+)$/.exec(url);
-        if (!match) throw new Error("That is not a link to a git repository. Paste the address of a skill's folder, like https://github.com/owner/repo/tree/main/skills/name.");
-        const [, repo = "", path = ""] = match;
+        const link = readLink(url);
+        if (!link) throw new Error("That is not a link to a git repository. Paste the address of a skill's folder, like https://github.com/owner/repo/tree/main/skills/name.");
+        const { repo, path } = link;
         const name = path.split("/").filter(Boolean).at(-1) ?? repo.split("/").at(-1) ?? "skill";
         return waitHere({
           kind: "skill",

@@ -635,16 +635,11 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 		defer cancel()
 		_ = httpServer.Shutdown(shutdown)
 	}()
-	// hangar open reads the port from here, since --port may differ from config.json. Another
-	// serve may have written the file since, so only this one's port is removed.
+	// hangar open reads the port from here, since --port may differ from config.json. The file
+	// stays after serve stops, because a newer serve may have written it, and open checks the
+	// port before it trusts it.
 	listening := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-	if err := os.WriteFile(servePortPath(env), []byte(listening), 0o600); err == nil {
-		defer func() {
-			if data, _ := os.ReadFile(servePortPath(env)); string(data) == listening {
-				os.Remove(servePortPath(env))
-			}
-		}()
-	}
+	_ = os.WriteFile(servePortPath(env), []byte(listening), 0o600)
 	fmt.Printf("Agent Hangar is running. Dashboard: http://127.0.0.1:%s\n", listening)
 	if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err

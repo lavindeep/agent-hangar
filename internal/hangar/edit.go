@@ -380,7 +380,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		if folder != "" {
 			given = fmt.Sprintf("its folder is %q and %s", path.Base(folder), given)
 		}
-		return "", fmt.Errorf("the skill has no name the library can use: %s. A name starts with an ASCII letter or digit, then may also hold dots, dashes and underscores. Rename the skill's folder in a copy of the repository, or ask its author to, then import it again", given)
+		return "", fmt.Errorf("the skill has no name the library can use: %s. A name starts with an ASCII letter or digit, then may also hold dots, dashes and underscores. In a copy of the repository, put such a name on the name: line of its SKILL.md, commit it, and import from the copy", given)
 	}
 	release, err := d.lock()
 	if err != nil {

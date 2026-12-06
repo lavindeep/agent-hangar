@@ -20,7 +20,7 @@ func TestAnImportErrorSaysWhatToDoNext(t *testing.T) {
 		filepath.Join(t.TempDir(), "missing"): "git on this machine can clone it",
 		nested:                                "holds 2 skills: skills/docx, skills/pdf",
 		one:                                   "is in template. Paste a link to that folder",
-		spaced:                                `"Root Skill"`,
+		spaced:                                `names it "Root Skill". A name starts with an ASCII letter or digit, then may also hold dots, dashes and underscores. In a copy of the repository, put such a name on the name: line of its SKILL.md`,
 	} {
 		if _, err := a.ImportLink(link); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("importing %s: got %v, want it to say %q", link, err, want)

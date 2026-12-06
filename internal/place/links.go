@@ -272,7 +272,8 @@ func Ignored(name string) bool {
 // a saved instructions file or skill can't load as instructions. The archive is private
 // to this user.
 func (p Placer) Save(path string) error {
-	name := "outside-home/" + strings.TrimLeft(strings.ReplaceAll(filepath.ToSlash(path), ":", ""), "/")
+	volume := filepath.VolumeName(path)
+	name := "outside-home/" + strings.TrimLeft(filepath.ToSlash(strings.TrimSuffix(volume, ":")+path[len(volume):]), "/")
 	if rel, err := filepath.Rel(p.Home, path); err == nil && !strings.HasPrefix(rel, "..") {
 		name = filepath.ToSlash(rel)
 	}

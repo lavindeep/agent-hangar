@@ -505,7 +505,43 @@ func (s *Settings) RemoveAntigravityHooks(path string) {
 	if !realFile(path) {
 		return
 	}
-	s.JSON(path, func(root *Object) { root.Delete("hangar") })
+	s.JSON(path, func(root *Object) {
+		if current, found := root.Get("hangar"); found && isAntigravityEntry(current) {
+			root.Delete("hangar")
+		}
+	})
+}
+
+var antigravityHook = regexp.MustCompile(`^(?:call )?"[^"]+" hook [a-z-]+ --tool antigravity\b`)
+
+// isAntigravityEntry reports whether an entry in Antigravity's hooks.json runs only Agent
+// Hangar's hooks. The entry's name, hangar, could also be one the owner chose.
+func isAntigravityEntry(entry any) bool {
+	var commands []string
+	var walk func(value any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case *Object:
+			for _, key := range typed.Keys() {
+				item, _ := typed.Get(key)
+				if text, isText := item.(string); key == "command" && isText {
+					commands = append(commands, text)
+				}
+				walk(item)
+			}
+		case []any:
+			for _, item := range typed {
+				walk(item)
+			}
+		}
+	}
+	walk(entry)
+	for _, command := range commands {
+		if !antigravityHook.MatchString(command) {
+			return false
+		}
+	}
+	return len(commands) > 0
 }
 
 func realFile(path string) bool {
@@ -598,7 +634,17 @@ func (s *Settings) AntigravityHooks(path string, hooks []Hook) {
 		}
 		entry.Set(hook.Event, []any{handlerObject(hook)})
 	}
-	s.JSON(path, func(root *Object) { root.Set("hangar", entry) })
+	theirs := false
+	s.JSON(path, func(root *Object) {
+		if current, found := root.Get("hangar"); found && !isAntigravityEntry(current) {
+			theirs = true
+			return
+		}
+		root.Set("hangar", entry)
+	})
+	if theirs {
+		s.problem("%s already has an entry named hangar that Agent Hangar didn't write, so Agent Hangar left it alone. Rename that entry, then run hangar sync.", s.Placer.Show(path))
+	}
 }
 
 // MergeJSONFile sets every key of the library's settings file in a tool's settings file.

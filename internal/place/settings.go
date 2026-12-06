@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -56,14 +58,27 @@ func (s *Settings) write(path string, content []byte, existed bool) {
 	s.Changed = append(s.Changed, s.Placer.Show(path))
 }
 
+// read returns a settings file's content and whether it exists. A file that exists but
+// can't be read is reported, and ok is false.
+func (s *Settings) read(path string) (content []byte, existed, ok bool) {
+	content, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.problem("couldn't read %s, so Agent Hangar left it alone: %v", s.Placer.Show(path), err)
+		return nil, false, false
+	}
+	return content, err == nil, true
+}
+
 // JSON applies edit to the object in a JSON file and writes it back when the edit changed it.
 func (s *Settings) JSON(path string, edit func(root *Object)) {
 	if IsLink(path) {
 		s.problem("%s is a link, so Agent Hangar won't write through it.", s.Placer.Show(path))
 		return
 	}
-	original, err := os.ReadFile(path)
-	existed := err == nil
+	original, existed, ok := s.read(path)
+	if !ok {
+		return
+	}
 	root := NewObject()
 	if existed && len(bytes.TrimSpace(original)) > 0 {
 		decoded, err := Decode(original)
@@ -233,8 +248,10 @@ func (s *Settings) TOML(path string, wanted []TOMLEntry) {
 		s.problem("%s is a link, so Agent Hangar won't write through it.", s.Placer.Show(path))
 		return
 	}
-	original, err := os.ReadFile(path)
-	existed := err == nil
+	original, existed, ok := s.read(path)
+	if !ok {
+		return
+	}
 	current := map[string]any{}
 	if err := toml.Unmarshal(original, &current); err != nil {
 		s.problem("%s isn't valid TOML, so Agent Hangar left it alone. Fix it by hand.", s.Placer.Show(path))
@@ -391,12 +408,30 @@ func withHooks(current any, hooks []Hook) (*Object, map[string]int) {
 	return out, positions
 }
 
-// ClaudeHooks puts Agent Hangar's hooks in a Claude Code settings.json.
-func (s *Settings) ClaudeHooks(path string, hooks []Hook) {
+// Claude sets the library's shared keys, when shared isn't nil, and Agent Hangar's hooks in a
+// Claude Code settings.json. Both land in one write, so the backup holds the owner's file.
+func (s *Settings) Claude(path string, shared []byte, hooks []Hook) {
+	var wanted *Object
+	if shared != nil {
+		if decoded, err := Decode(shared); err == nil {
+			wanted, _ = decoded.(*Object)
+		}
+		if wanted == nil {
+			s.problem("settings/claude.json in the library isn't a JSON object, so Agent Hangar didn't apply it.")
+		}
+	}
+	if wanted == nil && hooks == nil {
+		return
+	}
 	s.JSON(path, func(root *Object) {
-		current, _ := root.Get("hooks")
-		merged, _ := withHooks(current, hooks)
-		root.Set("hooks", merged)
+		if wanted != nil {
+			Merge(root, wanted)
+		}
+		if hooks != nil {
+			current, _ := root.Get("hooks")
+			merged, _ := withHooks(current, hooks)
+			root.Set("hooks", merged)
+		}
 	})
 }
 
@@ -529,12 +564,32 @@ func eventLabel(event string) string {
 	return strings.ToLower(strings.TrimPrefix(upperRe.ReplaceAllString(event, "_$1"), "_"))
 }
 
-// CodexHooks puts Agent Hangar's hooks in Codex's hooks.json and records them as trusted and
-// switched on in config.toml, because Codex runs only hooks it trusts.
-//
+// Codex sets the library's shared keys, when shared isn't nil, in Codex's config.toml. It puts
+// Agent Hangar's hooks in hooks.json and records them in config.toml as trusted and switched
+// on, because Codex runs only hooks it trusts. config.toml changes in one write, so the backup
+// holds the owner's file.
+func (s *Settings) Codex(hooksPath, configPath string, shared []byte, hooks []Hook) {
+	var entries []TOMLEntry
+	if shared != nil {
+		wanted := map[string]any{}
+		if err := toml.Unmarshal(shared, &wanted); err != nil {
+			s.problem("settings/codex.toml in the library isn't valid TOML, so Agent Hangar didn't apply it.")
+		} else {
+			entries = FlattenTOML(wanted)
+		}
+	}
+	if hooks != nil {
+		entries = append(entries, s.codexHooks(hooksPath, hooks)...)
+	}
+	if len(entries) > 0 {
+		s.TOML(configPath, entries)
+	}
+}
+
+// codexHooks puts Agent Hangar's hooks in hooks.json and returns their trust records.
 // The trust key and hash mirror hook_key and hook_hash in openai/codex codex-rs/hooks:
 // sha256 of canonical JSON for the event, matcher and normalized handler.
-func (s *Settings) CodexHooks(hooksPath, configPath string, hooks []Hook) {
+func (s *Settings) codexHooks(hooksPath string, hooks []Hook) []TOMLEntry {
 	if runtime.GOOS == "windows" {
 		// Codex on Windows runs hooks through PowerShell, which needs & to start a program
 		// from a quoted path and turns every failing exit code into 1.
@@ -553,7 +608,7 @@ func (s *Settings) CodexHooks(hooksPath, configPath string, hooks []Hook) {
 		root.Set("hooks", merged)
 	})
 	if positions == nil {
-		return // Editing stopped before the hooks could be placed.
+		return nil // Editing stopped before the hooks could be placed.
 	}
 	var trust []TOMLEntry
 	for _, hook := range hooks {
@@ -575,7 +630,7 @@ func (s *Settings) CodexHooks(hooksPath, configPath string, hooks []Hook) {
 			TOMLEntry{Table: table, Key: "enabled", Value: true},
 		)
 	}
-	s.TOML(configPath, trust)
+	return trust
 }
 
 // AntigravityHooks sets Agent Hangar's entry in Antigravity's hooks.json. Antigravity blocks the
@@ -599,25 +654,4 @@ func (s *Settings) AntigravityHooks(path string, hooks []Hook) {
 		entry.Set(hook.Event, []any{handlerObject(hook)})
 	}
 	s.JSON(path, func(root *Object) { root.Set("hangar", entry) })
-}
-
-// MergeJSONFile sets every key of the library's settings file in a tool's settings file.
-func (s *Settings) MergeJSONFile(path string, library []byte, name string) {
-	decoded, err := Decode(library)
-	wanted, isObject := decoded.(*Object)
-	if err != nil || !isObject {
-		s.problem("%s in the library isn't a JSON object, so Agent Hangar didn't apply it.", name)
-		return
-	}
-	s.JSON(path, func(root *Object) { Merge(root, wanted) })
-}
-
-// MergeTOMLFile sets every plain value of the library's settings file in a tool's TOML file.
-func (s *Settings) MergeTOMLFile(path string, library []byte, name string) {
-	wanted := map[string]any{}
-	if err := toml.Unmarshal(library, &wanted); err != nil {
-		s.problem("%s in the library isn't valid TOML, so Agent Hangar didn't apply it.", name)
-		return
-	}
-	s.TOML(path, FlattenTOML(wanted))
 }

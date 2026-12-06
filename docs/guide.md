@@ -61,7 +61,7 @@ A change marked **Newer version in library** was made to an older version of the
 
 A rollback fails when a later change touched the same lines. Roll back the later change first.
 
-Rolling back a file that came from a machine's own files leaves that machine's copy in place. It is not offered again until its content changes. To bring it back, roll back the rollback.
+If a machine was off while one of its own files was accepted and then rolled back, it keeps its copy when it returns. The file is not offered again until its content changes. To bring it back, roll back the rollback.
 
 Agent Hangar saves discarded content to `backup.zip` on the machine where the content was, before it removes it. The file is in Agent Hangar's folder: `~/.config/agent-hangar` on Linux, `~/Library/Application Support/agent-hangar` on macOS, and `%AppData%\agent-hangar` on Windows.
 

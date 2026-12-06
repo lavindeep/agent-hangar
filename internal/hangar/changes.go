@@ -340,6 +340,10 @@ func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) 
 			}
 			p, waiting = findPending(s.State.Pending, item)
 			source, from, targets = s.Snapshot, d.id.Name, s.State.Targets
+			// The library took this offer after this machine last moved, maybe to roll it back.
+			if _, took := d.taken(machine, d.head(), base); took[item+"@"+p.Version] {
+				waiting = false
+			}
 		} else {
 			state, _ := d.readState(machine)
 			p, waiting = findPending(state.Pending, item)

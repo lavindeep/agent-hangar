@@ -505,6 +505,9 @@ func TestARolledBackFoundFileIsNotOfferedAgainWhenItsMachineReturns(t *testing.T
 	a.must(a.Accept([]string{id}, nil))
 	overview := a.Overview()
 	a.must(a.Rollback(overview.History[0].Commit))
+	if b.Accept([]string{id}, nil) == nil {
+		t.Fatal("beta accepted the rolled back skill again from before its sync")
+	}
 
 	b.sync()
 	if _, waiting := b.changes()[id]; waiting {

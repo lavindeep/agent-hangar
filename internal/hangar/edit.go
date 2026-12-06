@@ -31,7 +31,8 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 		return err
 	}
 	defer release()
-	err = d.publish(func(base string) (string, error) {
+	l := d.loadLocal()
+	err = d.publish(&l, func(base string) (string, error) {
 		lib, err := d.accepted(base)
 		if err != nil {
 			return "", err
@@ -46,6 +47,9 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 		})
 	})
 	if err != nil {
+		return err
+	}
+	if err := d.saveLocal(l); err != nil {
 		return err
 	}
 	_, err = d.sync()
@@ -111,18 +115,16 @@ func (d *Hangar) Rollback(commit string) error {
 		return err
 	}
 	defer release()
-	err = d.publish(func(base string) (string, error) {
-		full := d.rev(commit + "^{commit}")
-		if full == "" {
-			return "", fmt.Errorf("%s isn't a commit in the library", commit)
+	l := d.loadLocal()
+	err = d.publish(&l, func(base string) (string, error) {
+		full, err := d.rollbackTarget(commit)
+		if err != nil {
+			return "", err
 		}
 		if _, err := d.repo.Run("merge-base", "--is-ancestor", full, base); err != nil {
 			return "", fmt.Errorf("%s isn't part of the accepted history", short(full))
 		}
 		parent := d.rev(full + "^")
-		if parent == "" {
-			return "", errors.New("the first commit of the library can't be rolled back")
-		}
 		tree, err := d.repo.Run("merge-tree", "--write-tree", "--merge-base="+full, base, parent)
 		if gitx.Code(err) == 1 {
 			return "", errors.New("a later change touched the same lines, so this can't be rolled back cleanly. Roll back the later change first")
@@ -141,8 +143,28 @@ func (d *Hangar) Rollback(commit string) error {
 	if err != nil {
 		return err
 	}
+	if err := d.saveLocal(l); err != nil {
+		return err
+	}
 	_, err = d.sync()
 	return err
+}
+
+// CanRollBack says why commit can't be rolled back, so the owner isn't asked first.
+func (d *Hangar) CanRollBack(commit string) error {
+	_, err := d.rollbackTarget(commit)
+	return err
+}
+
+func (d *Hangar) rollbackTarget(commit string) (string, error) {
+	full := d.rev(commit + "^{commit}")
+	if full == "" {
+		return "", fmt.Errorf("%s isn't a commit in the library", commit)
+	}
+	if d.rev(full+"^") == "" {
+		return "", errors.New("the first commit of the library can't be rolled back")
+	}
+	return full, nil
 }
 
 var safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)

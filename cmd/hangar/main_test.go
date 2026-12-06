@@ -29,7 +29,7 @@ func TestOnlyTheOwnerAllowsANameAndAnyoneCanTakeOneAway(t *testing.T) {
 		t.Fatalf("allow without a person at a terminal should be refused, got %v", err)
 	}
 	config := filepath.Join(root, "hangar", "config.json")
-	if err := os.WriteFile(config, []byte(`{"port": 4747, "hosts": ["box1.ts.net", "Box1.ts.net", "laptop.ts.net"]}`), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte(`{"port": 4747, "hosts": ["box1.ts.net", "Box1.ts.net:4832", "https://box1.ts.net/", "laptop.ts.net"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := run([]string{"disallow", "box1.ts.net"}); err != nil {

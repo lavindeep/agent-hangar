@@ -261,9 +261,9 @@ func run(args []string) error {
 			}
 		}
 		c := loadConfig(env)
-		name := strings.ToLower(rest[0])
+		name := server.AllowedName(rest[0])
 		before := len(c.Hosts)
-		c.Hosts = slices.DeleteFunc(c.Hosts, func(host string) bool { return strings.ToLower(host) == name })
+		c.Hosts = slices.DeleteFunc(c.Hosts, func(host string) bool { return server.AllowedName(host) == name })
 		if command == "disallow" && len(c.Hosts) == before {
 			return fmt.Errorf("the dashboard doesn't answer to %s. The names it answers to are in %s", rest[0], configPath(env))
 		}
@@ -275,10 +275,10 @@ func run(args []string) error {
 			return err
 		}
 		if command == "disallow" {
-			fmt.Printf("The dashboard no longer answers to %s.\n", rest[0])
+			fmt.Printf("The dashboard no longer answers to %s.\n", name)
 			return nil
 		}
-		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d. To undo this: hangar disallow %[1]s\n", rest[0], c.Port)
+		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d. To undo this: hangar disallow %[1]s\n", name, c.Port)
 		return nil
 	case "uninstall":
 		return uninstall(env, d)

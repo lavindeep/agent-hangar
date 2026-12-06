@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/lavindeep/agent-hangar/internal/place"
@@ -53,30 +52,30 @@ func TestLinksToADotfilesFolderAreNamedAndLeftAlone(t *testing.T) {
 	}
 }
 
-func TestAKeptSkillMovedIntoADotfilesFolderIsListed(t *testing.T) {
+func TestAKeptSkillMovedIntoADotfilesFolderIsListedOnlyAsKept(t *testing.T) {
 	w := newWorld(t)
 	w.library()
-	mine := strings.Replace(skill, "Read the diff first.", "Read the tests first.", 1)
-	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": mine})
-	b.must(b.KeepLocal([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
-	dotfiles := filepath.Join(w.root, "beta", "dotfiles", "review")
+	b := w.machine("beta", map[string]string{".claude/skills/mine/SKILL.md": skill})
+	b.must(b.KeepLocal([]string{ChangeID(b.MachineID(), "skills/mine")}, nil))
+	dotfiles := filepath.Join(w.root, "beta", "dotfiles", "mine")
 	if err := os.MkdirAll(filepath.Dir(dotfiles), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(b.path(".claude/skills/review"), dotfiles); err != nil {
+	if err := os.Rename(b.path(".claude/skills/mine"), dotfiles); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(dotfiles, b.path(".claude/skills/review")); err != nil {
+	if err := os.Symlink(dotfiles, b.path(".claude/skills/mine")); err != nil {
 		t.Fatal(err)
 	}
-	report := b.sync()
-	if !slices.Contains(report.LeftAlone, "~/.claude/skills/review links to "+dotfiles) {
-		t.Errorf("the kept skill's link isn't listed: %q", report.LeftAlone)
+	if report := b.sync(); len(report.LeftAlone) != 0 {
+		t.Errorf("a kept skill should be listed once, as kept, not also as left alone: %q", report.LeftAlone)
 	}
-	if got := place.LinkTarget(b.path(".claude/skills/review")); got != dotfiles {
+	for _, machine := range b.Overview().Machines {
+		if machine.Self && !slices.Contains(machine.Kept, "skills/mine") {
+			t.Errorf("the skill isn't listed as kept anymore: %q", machine.Kept)
+		}
+	}
+	if got := place.LinkTarget(b.path(".claude/skills/mine")); got != dotfiles {
 		t.Errorf("the kept skill isn't the owner's link anymore: it points to %q", got)
-	}
-	if got := b.read(".claude/skills/review/SKILL.md"); got != mine {
-		t.Errorf("the kept skill changed: %q", got)
 	}
 }

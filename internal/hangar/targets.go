@@ -245,9 +245,6 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		// A kept item stays this machine's own, even once the library's copy matches it.
 		if keepLocal[item] {
 			if _, err := os.Lstat(dest); err == nil && !d.placer.Owns(dest) {
-				if place.IsLink(dest) {
-					skipped(dest)
-				}
 				return false
 			}
 		}
@@ -341,11 +338,14 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				} else if !strings.HasSuffix(name, ".md") || !(isLink || realFile(path)) {
 					continue
 				}
+				item := group.root + "/" + name
+				// A kept item is listed as kept, and Offer again is its way back.
 				if isLink {
-					skipped(path)
+					if !keepLocal[item] {
+						skipped(path)
+					}
 					continue
 				}
-				item := group.root + "/" + name
 				inLibrary := group.names[name]
 				if inLibrary && place.SameContent(path, d.libraryPath(item)) {
 					continue // a copy of something the library sends elsewhere

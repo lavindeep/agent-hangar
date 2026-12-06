@@ -138,7 +138,7 @@ func lockConfig(env hangar.Env) (func(), error) {
 			continue
 		}
 		if time.Now().After(deadline) {
-			return nil, errors.New("another Agent Hangar run on this machine is changing its settings. Try again in a moment")
+			return nil, errConfigBusy
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -181,6 +181,8 @@ func changePairing(env hangar.Env, change func(*server.Pairing) error) error {
 		return change(&c.Share.Pairing)
 	})
 }
+
+var errConfigBusy = errors.New("another Agent Hangar run on this machine is changing its settings. Try again in a moment")
 
 var errNotShared = errors.New("the dashboard isn't shared from this machine. To share it, run: hangar share")
 
@@ -511,6 +513,15 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	if err := d.CheckUninstall(); err != nil {
 		return err
 	}
+	// Tailscale would keep forwarding the tailnet address to a dashboard that is gone. When
+	// config.json is busy, nothing has changed yet, so the owner can simply run uninstall again.
+	if loadConfig(env).Share != nil {
+		if err := stopSharing(env, os.Stdout); errors.Is(err, errConfigBusy) {
+			return err
+		} else if err != nil {
+			fmt.Println("Needs you: " + err.Error())
+		}
+	}
 	// A pretend machine, like the demo's, has no service of its own. The service manager
 	// would stop the real one.
 	if service.Installed(env.Home) {
@@ -535,12 +546,6 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	}
 	if len(problems) > 0 {
 		return errors.New("Agent Hangar is only partly off this machine. Fix what needs you, then run hangar uninstall again")
-	}
-	// Tailscale would keep forwarding the tailnet address to a dashboard that is gone.
-	if loadConfig(env).Share != nil {
-		if err := stopSharing(env, os.Stdout); err != nil {
-			fmt.Println("Needs you: " + err.Error())
-		}
 	}
 	removeOwnFiles(env)
 	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and your library repository is unchanged.")

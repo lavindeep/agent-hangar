@@ -71,3 +71,17 @@ func TestAFailedImportLeavesNothingBehind(t *testing.T) {
 		t.Fatalf("a failed import left files in the library clone: %v", err)
 	}
 }
+
+func TestADroppedSkillCantHideFilesFromReview(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	a.must(a.ImportFiles("skill", "tool", map[string][]byte{
+		"tool/SKILL.md":    []byte("---\nname: tool\ndescription: A tool.\n---\n"),
+		"tool/.gitignore":  []byte("dist/\n"),
+		"tool/dist/cli.js": []byte("console.log(1)\n"),
+	}))
+
+	if a.rev(pendingRef(a.MachineID())+":skills/tool/dist/cli.js") == "" {
+		t.Fatal("a file the dropped skill's .gitignore names was hidden from review")
+	}
+}

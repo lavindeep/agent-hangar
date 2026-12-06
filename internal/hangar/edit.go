@@ -171,7 +171,8 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 		for rel, content := range files {
 			rel = strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(rel)), "/")
 			rel = strings.TrimPrefix(rel, prefix)
-			if rel == "" || hasIgnoredPart(rel) {
+			// A .gitignore would hide the skill's other files from review.
+			if rel == "" || hasIgnoredPart(rel) || strings.EqualFold(path.Base(rel), ".gitignore") {
 				continue
 			}
 			out[item+"/"+rel] = content

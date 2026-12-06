@@ -104,9 +104,11 @@ To copy a skill from someone else's repository, paste a link in the **Import** s
 hangar import https://github.com/anthropics/skills/tree/main/skills/pdf
 ```
 
-Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own. It leaves out the skill's `.gitignore` files, so nothing in the skill is hidden from your review.
+Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
 
 In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer.
+
+Either way, Agent Hangar leaves out the skill's `.gitignore` files, so their rules can't hide files from your review.
 
 ## Share settings
 

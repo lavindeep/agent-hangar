@@ -82,7 +82,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 ## Agents cannot accept
 
-`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. An agent runs as you, so a determined agent can get around both. The hook and the terminal check stop an agent that follows instructions.
+`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. An agent runs as you, so a determined agent can get around both. The hook and the terminal check stop an agent that follows instructions.
 
 ## Give one tool or machine something different
 

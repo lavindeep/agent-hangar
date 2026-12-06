@@ -828,6 +828,7 @@ func servePortPath(env hangar.Env) string { return filepath.Join(env.Dir, "serve
 func removeOwnFiles(env hangar.Env) {
 	_ = os.Remove(configPath(env))
 	_ = os.Remove(servePortPath(env))
+	_ = os.Remove(listedPath(env))
 }
 
 // open opens the dashboard of this machine's running hangar serve, after it checks that the

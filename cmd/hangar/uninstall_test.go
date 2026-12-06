@@ -9,7 +9,7 @@ import (
 
 func TestUninstallLeavesNoCommandLineFileBehind(t *testing.T) {
 	env := hangar.Env{Dir: t.TempDir()}
-	for _, path := range []string{configPath(env), servePortPath(env)} {
+	for _, path := range []string{configPath(env), servePortPath(env), listedPath(env)} {
 		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}

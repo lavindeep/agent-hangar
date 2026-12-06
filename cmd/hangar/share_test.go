@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -146,6 +147,17 @@ func TestShareServesTheDashboardOnTheTailnetAndOffUndoesOnlyThat(t *testing.T) {
 		t.Errorf("sharing at a second address should say to stop the first: %v", err)
 	}
 
+	// Tailscale can't be asked. The name goes anyway, and a second share --off finishes the job.
+	serving := read(t, filepath.Join(tailscaleDir, "serve.json"))
+	os.Remove(filepath.Join(tailscaleDir, "serve.json"))
+	if err := share(env, d, []string{"--off"}, &out); err == nil || !strings.Contains(err.Error(), "tailscale serve --https=443 --set-path=/ off") {
+		t.Errorf("share --off should say how to stop Tailscale by hand when it can't: %v", err)
+	}
+	if answers("box.tail1234.ts.net") {
+		t.Error("the dashboard should refuse the tailnet name even when Tailscale couldn't be asked")
+	}
+	write(t, filepath.Join(tailscaleDir, "serve.json"), serving)
+
 	out.Reset()
 	if err := share(env, d, []string{"--off"}, &out); err != nil {
 		t.Fatal(err)
@@ -211,19 +223,40 @@ func TestShareLeavesWhatTailscaleAlreadyServes(t *testing.T) {
 }
 
 func TestShareChangesNothingWhenTailscaleCannotServe(t *testing.T) {
-	env, d, tailscaleDir, _ := sharingWorld(t)
-	before := read(t, configPath(env))
+	env, d, tailscaleDir, port := sharingWorld(t)
+	write(t, configPath(env), `{"port": 4747, "hosts": ["laptop.home"]}`)
+	before := loadConfig(env)
 	var out bytes.Buffer
-	refused := func(why, want string) {
+	refused := func(why, want string, args ...string) {
 		t.Helper()
-		err := share(env, d, nil, &out)
+		err := share(env, d, args, &out)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: share should say %q, got %v", why, want, err)
 		}
-		if read(t, configPath(env)) != before {
-			t.Errorf("%s: a share that failed changed the config", why)
+		if !reflect.DeepEqual(loadConfig(env), before) {
+			t.Errorf("%s: a share that failed changed the config:\n%s", why, read(t, configPath(env)))
+		}
+		if calls := read(t, filepath.Join(tailscaleDir, "calls")); strings.Contains(calls, " off") || strings.Count(calls, "--bg") > 1 {
+			t.Errorf("%s: share asked Tailscale for a change it shouldn't have:\n%s", why, calls)
 		}
 	}
+
+	// Tailscale reads port 0 as 443, where it would replace what is there.
+	refused("port 0", "1 to 65535", "--https", "0")
+	if calls := read(t, filepath.Join(tailscaleDir, "calls")); calls != "" {
+		t.Errorf("a port Tailscale can't serve shouldn't reach Tailscale:\n%s", calls)
+	}
+
+	// What the owner set up by hand isn't share's to take over, because share --off would remove it.
+	byHand := `{"TCP": {"443": {"HTTPS": true}}, "Web": {"box.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:` + port + `"}}}}}`
+	write(t, filepath.Join(tailscaleDir, "serve.json"), byHand)
+	refused("a forward the owner made", "tailscale serve --https=443 --set-path=/ off")
+	write(t, filepath.Join(tailscaleDir, "serve.json"), `{}`)
+	write(t, configPath(env), `{"port": 4747, "hosts": ["laptop.home", "Box.tail1234.ts.net"]}`)
+	before = loadConfig(env)
+	refused("a name the owner allowed", "hangar disallow box.tail1234.ts.net")
+	write(t, configPath(env), `{"port": 4747, "hosts": ["laptop.home"]}`)
+	before = loadConfig(env)
 
 	// Tailscale prints where to turn Serve on and exits 0 without serving.
 	write(t, filepath.Join(tailscaleDir, "declines"), "\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=abc\n\n")

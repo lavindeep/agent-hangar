@@ -148,6 +148,10 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 	if *off {
 		return stopSharing(env, out)
 	}
+	// Tailscale reads port 0 as 443.
+	if *https < 1 || *https > 65535 {
+		return errors.New("--https takes a port from 1 to 65535")
+	}
 	port, err := dashboardPort(env, d)
 	if err != nil {
 		return err
@@ -158,12 +162,21 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 	}
 	want := shared{Name: name, HTTPS: *https, Port: port}
 	c := loadConfig(env)
-	if c.Share != nil && *c.Share != want {
+	mine := c.Share != nil && *c.Share == want
+	if c.Share != nil && !mine {
 		return fmt.Errorf("the dashboard is already shared at %s. To share it somewhere else, first run: hangar share --off", c.Share.address())
 	}
 	config, err := served()
 	if err != nil {
 		return err
+	}
+	named := func(host string) bool { return server.AllowedName(host) == name }
+	// share --off removes the forward and the name, so share takes over neither from the owner.
+	if !mine && config.root(want) == want.target() {
+		return fmt.Errorf("Tailscale already forwards %s to the dashboard, and hangar share didn't set that up. Nothing was changed. To let hangar share take over, first run: tailscale %s", want.address(), strings.Join(want.off(), " "))
+	}
+	if !mine && slices.ContainsFunc(c.Hosts, named) {
+		return fmt.Errorf("the dashboard already answers to %s, because you allowed that name yourself. Nothing was changed. To let hangar share take over, first run: hangar disallow %[1]s", name)
 	}
 	if reason := config.taken(want); reason != "" {
 		free := 8443
@@ -174,24 +187,28 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 		}
 		return fmt.Errorf("%s. Nothing was changed. To share the dashboard on another port, run: hangar share --https %d", reason, free)
 	}
+	// The record is saved before Tailscale forwards anything, so share --off can always find
+	// what share set up.
+	next := c
+	next.Hosts = append(slices.DeleteFunc(slices.Clone(c.Hosts), named), name)
+	next.Share = &want
+	if err := saveConfig(env, next); err != nil {
+		return err
+	}
 	if config.root(want) != want.target() {
 		printed, problems, err := tailscale("serve", "--bg", fmt.Sprintf("--https=%d", want.HTTPS), want.target())
 		// Tailscale exits 0 when it only prints where to turn Serve on, so look at what it serves now.
 		now, readErr := served()
-		if readErr != nil {
-			return readErr
-		}
-		if now.root(want) != want.target() {
+		if readErr == nil && now.root(want) != want.target() {
 			if err == nil {
 				err = errors.New("it gave no reason")
 			}
-			return fmt.Errorf("Tailscale didn't start serving the dashboard, and nothing was changed. Tailscale said: %s", said(printed+problems, err))
+			readErr = fmt.Errorf("Tailscale didn't start serving the dashboard, and nothing was changed. Tailscale said: %s", said(printed+problems, err))
 		}
-	}
-	c.Hosts = append(slices.DeleteFunc(c.Hosts, func(host string) bool { return server.AllowedName(host) == name }), name)
-	c.Share = &want
-	if err := saveConfig(env, c); err != nil {
-		return err
+		if readErr != nil {
+			_ = saveConfig(env, c)
+			return readErr
+		}
 	}
 	fmt.Fprintf(out, "The dashboard is on your tailnet at %s\n", want.address())
 	fmt.Fprintln(out, "Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone.")
@@ -201,7 +218,8 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 
 // stopSharing undoes what share set up: the dashboard stops answering to the tailnet name, and
 // Tailscale stops forwarding to it. Anything else Tailscale serves stays. The name goes first,
-// so the address is closed even when Tailscale can't be reached.
+// so the address is closed even when Tailscale can't be reached. The record stays until
+// Tailscale no longer forwards, so share --off can be run again.
 func stopSharing(env hangar.Env, out io.Writer) error {
 	c := loadConfig(env)
 	if c.Share == nil {
@@ -210,7 +228,6 @@ func stopSharing(env hangar.Env, out io.Writer) error {
 	}
 	s := *c.Share
 	c.Hosts = slices.DeleteFunc(c.Hosts, func(host string) bool { return server.AllowedName(host) == s.Name })
-	c.Share = nil
 	if err := saveConfig(env, c); err != nil {
 		return err
 	}
@@ -220,12 +237,12 @@ func stopSharing(env hangar.Env, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%w. If Tailscale still forwards %s to this machine, stop it with: %s", err, s.address(), byHand)
 	}
-	if config.root(s) != s.target() {
-		return nil
+	if config.root(s) == s.target() {
+		if printed, problems, err := tailscale(s.off()...); err != nil {
+			return fmt.Errorf("Tailscale still forwards %s to this machine: %s. Stop it with: %s", s.address(), said(printed+problems, err), byHand)
+		}
+		fmt.Fprintf(out, "Tailscale no longer forwards %s to this machine.\n", s.address())
 	}
-	if printed, problems, err := tailscale(s.off()...); err != nil {
-		return fmt.Errorf("Tailscale still forwards %s to this machine: %s. Stop it with: %s", s.address(), said(printed+problems, err), byHand)
-	}
-	fmt.Fprintf(out, "Tailscale no longer forwards %s to this machine.\n", s.address())
-	return nil
+	c.Share = nil
+	return saveConfig(env, c)
 }

@@ -445,6 +445,11 @@ func withHooks(current any, hooks []Hook) (*Object, map[string]int, bool) {
 	wanted := map[string]Hook{}
 	for _, hook := range hooks {
 		wanted[hook.Event] = hook
+		if value, found := out.Get(hook.Event); found {
+			if _, isList := value.([]any); !isList {
+				return nil, nil, false
+			}
+		}
 	}
 	events := out.Keys()
 	for _, hook := range hooks {
@@ -457,9 +462,6 @@ func withHooks(current any, hooks []Hook) (*Object, map[string]int, bool) {
 		existing, isList := value.([]any)
 		hook, ours := wanted[event]
 		if found && !isList {
-			if ours {
-				return nil, nil, false
-			}
 			continue
 		}
 		var groups []any

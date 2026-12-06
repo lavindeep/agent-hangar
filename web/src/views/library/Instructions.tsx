@@ -104,7 +104,9 @@ function Rules({ files }: { files: string[] }) {
       <div className="px-4 pt-4 sm:px-5">
         <h3 className="font-semibold">Who reads which file</h3>
         <p className="max-w-[70ch] text-sm text-muted">
-          The most specific line wins: one tool on one machine, then a machine, then a tool, then the default.
+          A line for one tool on one machine wins. A tool's line and a machine's line rank the same. When they
+          name different files, Agent Hangar gives that target no instructions file from the library until you
+          add a line for it. The default applies when no line matches.
         </p>
       </div>
       <table className="rows mt-2">

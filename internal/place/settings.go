@@ -179,6 +179,12 @@ func tomlValue(value any) (string, bool) {
 	return line, true
 }
 
+func sameEntries(a, b []TOMLEntry) bool {
+	return slices.EqualFunc(a, b, func(x, y TOMLEntry) bool {
+		return slices.Equal(x.Table, y.Table) && x.Key == y.Key && sameTOML(x.Value, y.Value)
+	})
+}
+
 // sameTOML compares two parsed values as TOML writes them, so 1 and 1.0 differ and nan
 // equals nan.
 func sameTOML(a, b any) bool {
@@ -343,11 +349,12 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 		if len(unwritable) > 0 {
 			s.problem("Agent Hangar can't write %s in %s, because it holds tables inside a list, so it applied none of %s to %s.",
 				strings.Join(unwritable, ", "), edit.Name, edit.Name, s.Placer.Show(path))
-			continue
 		}
 		if len(failed) > 0 {
 			s.problem("couldn't change %s in %s without breaking it, so Agent Hangar applied none of %s. Check how those keys are written there, then try again.",
 				strings.Join(failed, ", "), s.Placer.Show(path), edit.Name)
+		}
+		if len(unwritable) > 0 || len(failed) > 0 {
 			continue
 		}
 		text, current, done = next, after, held
@@ -383,7 +390,7 @@ func editTOML(text string, current map[string]any, done []TOMLEntry, edit TOMLEd
 		}
 		attempt := dropTOML(text, table)
 		result := map[string]any{}
-		if toml.Unmarshal([]byte(attempt), &result) == nil && reflect.DeepEqual(FlattenTOML(result), rest) {
+		if toml.Unmarshal([]byte(attempt), &result) == nil && sameEntries(FlattenTOML(result), rest) {
 			text, current = attempt, result
 		} else {
 			failed = append(failed, self.name())

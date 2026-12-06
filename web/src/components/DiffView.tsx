@@ -85,6 +85,7 @@ function FileDiff({ file }: { file: DiffFile }) {
           <span className="font-medium">{file.path.slice(slash + 1)}</span>
         </span>
         <Chip tone={chip.tone}>{chip.label}</Chip>
+        {file.mode && <Chip tone="warn">{file.mode === "+x" ? "Becomes executable" : "Stops being executable"}</Chip>}
         {!file.binary && (
           <span className="ml-auto flex shrink-0 items-center gap-2 font-mono text-xs tabular-nums">
             <span className="text-add">+{added}</span>
@@ -96,7 +97,7 @@ function FileDiff({ file }: { file: DiffFile }) {
       {file.binary ? (
         <p className="px-4 py-3 text-muted">This is a binary file, so there is no text to compare.</p>
       ) : lines.length === 0 ? (
-        <p className="px-4 py-3 text-muted">The file is empty.</p>
+        <p className="px-4 py-3 text-muted">{file.mode ? "Only whether it can run changed." : "The file is empty."}</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full border-collapse font-mono text-[0.8125rem] leading-[1.6]">

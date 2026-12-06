@@ -94,15 +94,15 @@ export interface Change {
   /** A decision already sent to the machine that it has not carried out yet. */
   request: "discard" | "keep-local" | null;
   /**
-   * Identifies the content this change holds right now. Send it back with a decision, as
-   * `versions: {[id]: version}`, so the decision lands on what the owner looked at. It is
-   * "deleted" when the machine removed the item.
+   * Identifies the content this change holds right now and the library's copy it is compared
+   * with. Send it back with a decision, as `versions: {[id]: version}`, so the decision lands
+   * on what the owner looked at. Its first part is "deleted" when the machine removed the item.
    */
   version: string;
 }
 
 interface Check {
-  name: "secrets" | "skill-format" | "stale";
+  name: "secrets" | "skill-format" | "stale" | "settings" | "import";
   ok: boolean;
   /** One plain sentence. */
   detail: string;
@@ -164,13 +164,16 @@ export interface HistoryEntry {
   commit: string;
   subject: string;
   at: string;
+  /** "you", or "auto mode" for an edit auto mode accepted. */
   by: string;
   /** Machine the change came from, when it came from one. */
   machine: string | null;
   items: string[];
-  kind: "accept" | "rollback" | "assign" | "import" | "other";
+  kind: "accept" | "rollback" | "assign" | "other";
   /** True once a later entry rolled this one back. */
   rolledBack: boolean;
+  /** The commit that started the library. It can't be rolled back. */
+  first: boolean;
 }
 
 /** From GET /api/changes/diff and GET /api/history/diff. */
@@ -184,6 +187,8 @@ export interface DiffFile {
   binary: boolean;
   /** Unified diff hunks, starting at the first "@@" line. Empty for a binary file. */
   patch: string;
+  /** "+x" when the file becomes executable, "-x" when it stops, or "" for no change. */
+  mode: "" | "+x" | "-x";
 }
 
 /** Body of a failed request. */

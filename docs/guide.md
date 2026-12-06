@@ -44,7 +44,7 @@ Run `hangar status` to check that each machine lists the tools you expect.
 
 ## Review changes
 
-An edit to a linked file is live at once on the machine where it was made, in every tool that reads the file. Until you accept it, the edit waits in your repository, where the dashboard on any machine can show it, and no other machine's tools get it. After you accept it, each machine that is on picks it up within about a minute, and a machine that is off picks it up when it next starts. A machine with its own unaccepted edit to the same file keeps that edit, and the edit waits as a change.
+An edit to a linked file is live at once on the machine where it was made, in every tool that reads the file. Until you accept it, the edit waits in your repository, where the dashboard on any machine can show it, and no other machine's tools get it. After you accept it, each machine that is on picks it up within about a minute, and a machine that is off picks it up when it next starts. A machine with its own unaccepted edit to the same file keeps that edit, and the edit waits as a change. If the library deleted a skill that a machine has edited, that machine keeps the whole skill, and it waits as the change. If the library put a folder where a machine has an edited file, or a file where it has an edited folder, that machine stops taking library changes and names the file until you accept or discard the edit.
 
 | You want to | In the dashboard | In a terminal |
 |---|---|---|
@@ -57,7 +57,9 @@ An edit to a linked file is live at once on the machine where it was made, in ev
 | Add a machine's own instructions as a separate file | **Add as a separate file** | Dashboard only |
 | Undo an accepted change everywhere | **History**, then **Roll back** | `hangar history`, then `hangar rollback <commit>` |
 
-The number is the change's place in the `hangar changes` list. You can give the path that `hangar changes` prints instead, such as `skills/review`, when that path appears only once in the list.
+The number is the change's place in the last list that `hangar changes` printed. If that change was edited or stopped waiting since then, the command changes nothing and asks you to list the changes again. You can give the path that `hangar changes` prints instead, such as `skills/review`, when that path appears only once in the list.
+
+An accept applies only to the diff you read. If the change or the library's copy of the same file changes before you confirm, that change is not accepted, and you look at the new diff first.
 
 A change marked **Newer version in library** was made to an older version of the file. Accepting it replaces the newer version, so read the diff first.
 
@@ -69,7 +71,7 @@ Agent Hangar does not upload a change that looks like it holds an API key, a tok
 
 ## Choose review mode or auto mode
 
-In review mode, the default, you accept every change. In auto mode, Agent Hangar accepts an edit on its own when the edit passes every check and has not changed for 30 seconds. A deleted file or skill can be accepted at the next sync, with no wait.
+In review mode, the default, you accept every change. In auto mode, Agent Hangar accepts an edit on its own when the edit passes every check and Agent Hangar has seen it unchanged for 30 seconds. That includes deleting a file or skill.
 
 These changes always wait for you, in both modes:
 
@@ -82,7 +84,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 ## Agents cannot accept
 
-`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. An agent runs as you, so a determined agent can get around both. The hook and the terminal check stop an agent that follows instructions.
+`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
 
 ## Give one tool or machine something different
 
@@ -106,9 +108,9 @@ To copy a skill from someone else's repository, paste a link in the **Import** s
 hangar import https://github.com/anthropics/skills/tree/main/skills/pdf
 ```
 
-Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
+The link can point at any branch, tag or commit, so a GitHub permalink works too. A GitLab page link works the same way. For any other git address, add the skill's folder after `#`, like `git@example.com:owner/repo.git#skills/pdf`. Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
 
-In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer. In auto mode, Agent Hangar accepts these like your own edits, once they pass every check and have not changed for 30 seconds.
+In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer. A browser doesn't say which files are runnable, so on Linux and macOS a dropped file that starts with `#!` is made runnable. In auto mode, Agent Hangar accepts these like your own edits, once they pass every check and have not changed for 30 seconds.
 
 Either way, Agent Hangar leaves out the skill's `.gitignore` files, so their rules can't hide files from your review.
 

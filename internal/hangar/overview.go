@@ -3,6 +3,7 @@ package hangar
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -90,7 +91,7 @@ func (d *Hangar) Overview() api.Overview {
 			change := api.Change{
 				ID: ChangeID(state.ID, p.Item), Machine: state.ID, Item: p.Item, Kind: kind, Name: name,
 				Origin: p.Origin, InLibrary: p.InLibrary, Files: p.Files, Since: p.Since, Held: p.Held,
-				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Version: p.Version,
+				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Version: offerVersion(p.Version, current),
 			}
 			if change.Files == nil {
 				change.Files = []api.FileChange{}
@@ -266,7 +267,7 @@ func onlyOrNil(only []string) []string {
 
 // history lists the newest accepted commits, newest first.
 func (d *Hangar) history(head string) []api.HistoryEntry {
-	format := "%x1e%H%x1f%s%x1f%aI%x1f%an%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f"
+	format := "%x1e%H%x1f%s%x1f%aI%x1f" + trailer("By") + "%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f%P%x1f"
 	out, err := d.repo.Run("log", "-n", "200", "--name-only", "--no-renames", "--format="+format, head)
 	entries := []api.HistoryEntry{}
 	if err != nil {
@@ -274,14 +275,19 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 	}
 	rolledBack := map[string]bool{}
 	for _, record := range strings.Split(out, "\x1e")[1:] {
-		fields := strings.SplitN(record, "\x1f", 8)
-		if len(fields) < 8 {
+		fields := strings.SplitN(record, "\x1f", 9)
+		if len(fields) < 9 {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339, fields[2])
+		// Only the owner and auto mode decide. The git author is whoever set up the clone.
+		by := "you"
+		if strings.TrimSpace(fields[3]) == string(Auto) {
+			by = "auto mode"
+		}
 		entry := api.HistoryEntry{
-			Commit: fields[0], Subject: fields[1], At: at, By: fields[3],
-			Kind: strings.TrimSpace(fields[4]), Items: []string{},
+			Commit: fields[0], Subject: fields[1], At: at, By: by,
+			Kind: strings.TrimSpace(fields[4]), First: fields[7] == "", Items: []string{},
 		}
 		if entry.Kind == "" {
 			entry.Kind = "other"
@@ -295,7 +301,7 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 			rolledBack[target] = true
 		}
 		seen := map[string]bool{}
-		for _, path := range strings.Split(strings.TrimSpace(fields[7]), "\n") {
+		for _, path := range strings.Split(strings.TrimSpace(fields[8]), "\n") {
 			if item := itemOf(strings.TrimSpace(path)); item != "" && !seen[item] {
 				seen[item] = true
 				entry.Items = append(entry.Items, item)
@@ -309,30 +315,61 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 	return entries
 }
 
-// ChangeDiff shows what accepting a change would do to the library.
-func (d *Hangar) ChangeDiff(id string) (api.Diff, error) {
+// offerVersion is what a decision is made on: the content a change offers, and the
+// library's content of the same item that the diff compared it with. Accepting refuses
+// when either one moved on, because the diff the owner read no longer says what happens.
+func offerVersion(offered, library string) string { return offered + ":" + library }
+
+// ChangeDiff shows what accepting a change would do to the library. Given a version, it
+// refuses when the change holds another, so the diff shown always matches what a decision sends.
+func (d *Hangar) ChangeDiff(id, version string) (api.Diff, error) {
+	diff, current, err := d.Offered(id)
+	if err == nil && version != "" && version != current {
+		return api.Diff{}, errors.New("this change moved on since it was listed. It shows again after the next sync")
+	}
+	return diff, err
+}
+
+// Offered is ChangeDiff with the version of what it shows, to pass back with a decision.
+func (d *Hangar) Offered(id string) (api.Diff, string, error) {
 	machine, item, err := splitChangeID(id)
 	if err != nil {
-		return api.Diff{}, err
+		return api.Diff{}, "", err
 	}
 	var source string
+	var p pendingItem
+	waiting := false
 	if machine == d.id.ID {
 		// A read changes nothing, so this machine's diff comes from the state its last sync
 		// wrote, as the list of changes does. A sync replaces that file whole, so reading it
 		// doesn't wait for one.
 		state, _ := d.readState(machine)
 		source = state.Snapshot
+		p, waiting = findPending(state.Pending, item)
 	} else {
+		state, _ := d.readState(machine)
 		source = d.rev(pendingRef(machine))
+		p, waiting = findPending(state.Pending, item)
 	}
-	if source == "" {
-		return api.Diff{Files: []api.DiffFile{}}, nil
+	// Each of these has no diff to show, and no version an accept could be checked against.
+	switch {
+	case !waiting:
+		return api.Diff{}, "", fmt.Errorf("%s is no longer waiting. Run hangar changes", item)
+	case p.Held:
+		return api.Diff{}, "", fmt.Errorf("%s stays on its machine, so there is no diff to show: %s", item, firstFailure(p))
+	case source == "":
+		return api.Diff{}, "", fmt.Errorf("%s hasn't been uploaded yet. Try again after its machine's next sync", item)
 	}
 	base := d.rev(originRef)
 	if base == "" {
 		base = d.head()
 	}
-	return d.diff(base, source, item)
+	offered := d.rev(source + ":" + item)
+	if offered == "" {
+		offered = "deleted"
+	}
+	diff, err := d.diff(base, source, item)
+	return diff, offerVersion(offered, d.rev(base+":"+item)), err
 }
 
 // HistoryDiff shows what one accepted commit changed.
@@ -367,6 +404,10 @@ func (d *Hangar) diff(from, to, path string) (api.Diff, error) {
 				file.Status = "added"
 			case strings.HasPrefix(line, "deleted file mode"):
 				file.Status = "deleted"
+			case line == "new mode 100755":
+				file.Mode = "+x"
+			case line == "new mode 100644":
+				file.Mode = "-x"
 			case strings.HasPrefix(line, "Binary files"), strings.HasPrefix(line, "GIT binary patch"):
 				file.Binary = true
 			case strings.HasPrefix(line, "+++ b/"):

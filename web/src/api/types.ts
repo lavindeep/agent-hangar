@@ -113,7 +113,7 @@ interface Library {
   assignment: Assignment;
 }
 
-/** Which instructions file a target reads. The most specific entry wins. */
+/** Which instructions file a target reads. A target entry wins; a tool and a machine that disagree leave the target without one. */
 interface Assignment {
   default: string;
   tool: Partial<Record<Tool, string>>;

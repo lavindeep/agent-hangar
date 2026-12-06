@@ -104,7 +104,9 @@ function Rules({ files }: { files: string[] }) {
       <div className="px-4 pt-4 sm:px-5">
         <h3 className="font-semibold">Who reads which file</h3>
         <p className="max-w-[70ch] text-sm text-muted">
-          The most specific line wins: one tool on one machine, then a machine, then a tool, then the default.
+          A line for one tool on one machine wins. A tool's line and a machine's line rank the same, so when
+          they name different files, that target reads no instructions until you add a line for it. Everything
+          else reads the default.
         </p>
       </div>
       <table className="rows mt-2">

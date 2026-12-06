@@ -83,6 +83,36 @@ func TestUninstallBacksUpFilesGitIgnoresInTheLibraryFolder(t *testing.T) {
 	}
 }
 
+func TestUninstallKeepsALibraryFolderThatHoldsAStashOrAStagedVersion(t *testing.T) {
+	for _, keep := range [][]string{{"add", "notes.txt"}, {"stash", "push", "--include-untracked"}} {
+		t.Run(keep[0], func(t *testing.T) { uninstallKeeps(t, keep) })
+	}
+}
+
+// uninstallKeeps writes a first draft in the clone, hides it from the files on disk with git,
+// then checks that uninstall keeps it.
+func uninstallKeeps(t *testing.T, hide []string) {
+	w := newWorld(t)
+	a := w.library()
+	notes := filepath.Join(a.Folder(), "notes.txt")
+	write(t, notes, "First draft.\n")
+	run(t, a.Folder(), "git", append([]string{"-c", "user.name=Alpha", "-c", "user.email=alpha@example.net"}, hide...)...)
+	where := "stash@{0}^3:notes.txt"
+	if hide[0] == "add" {
+		write(t, notes, "Second draft.\n")
+		where = ":notes.txt"
+	}
+	if problems, err := a.Uninstall(false); err != nil || len(problems) != 0 || a.setUp() {
+		t.Fatalf("uninstall: %v %v", err, problems)
+	}
+	if _, err := os.Stat(a.KeptFolder()); err != nil {
+		t.Fatalf("git %s: the library folder wasn't kept, so the first draft is gone", hide[0])
+	}
+	if found := run(t, a.KeptFolder(), "git", "show", where); found != "First draft." {
+		t.Fatalf("git %s: the kept folder doesn't hold the first draft, got %q", hide[0], found)
+	}
+}
+
 func TestUninstallStopsBeforeChangingToolsWhenLocalJSONIsUnreadable(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

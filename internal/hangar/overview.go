@@ -13,6 +13,7 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/api"
 	"github.com/lavindeep/agent-hangar/internal/checks"
 	"github.com/lavindeep/agent-hangar/internal/gitx"
+	"github.com/lavindeep/agent-hangar/internal/manifest"
 	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
@@ -106,7 +107,7 @@ func (d *Hangar) Overview() api.Overview {
 			if action, sent := requests[p.Item+"@"+p.Version]; sent {
 				change.Request = &action
 			}
-			change.Reaches = reaches(states, state.ID, p, kind, name, lib.Manifest.Instructions.Default == "")
+			change.Reaches = reaches(states, state.ID, p, kind, name, lib.Manifest)
 			out.Changes = append(out.Changes, change)
 		}
 	}
@@ -115,8 +116,9 @@ func (d *Hangar) Overview() api.Overview {
 	return out
 }
 
-// reaches lists the other machines that get a change once it is accepted.
-func reaches(states []machineState, from string, p pendingItem, kind, name string, noDefault bool) []string {
+// reaches lists the other machines that get a change once it is accepted. An item already
+// in the library goes where the library sends it, whether or not a machine has synced since.
+func reaches(states []machineState, from string, p pendingItem, kind, name string, m manifest.Manifest) []string {
 	out := []string{}
 	for _, state := range states {
 		if state.ID == from {
@@ -124,22 +126,24 @@ func reaches(states []machineState, from string, p pendingItem, kind, name strin
 		}
 		gets := false
 		for _, t := range state.Targets {
+			ref := manifest.Target{ID: t.ID, Machine: state.ID, Tool: tools.Tool(t.Tool)}
 			switch {
 			case kind == "manifest" || kind == "settings":
 				gets = true
 			case !p.InLibrary && kind == "instructions":
 				// The first instructions file becomes everyone's default. A later one stays
 				// with the targets it was found on until the owner assigns it.
-				gets = gets || noDefault
+				gets = gets || m.Instructions.Default == ""
 			case !p.InLibrary:
 				// New to the library, so it goes wherever its kind can go.
 				gets = gets || kind != "agent" || t.Tool == string(tools.Claude)
 			case kind == "instructions":
-				gets = gets || (t.Instructions != nil && *t.Instructions == name)
+				file, _ := m.InstructionsFor(ref)
+				gets = gets || file == name
 			case kind == "skill":
-				gets = gets || slices.Contains(t.Skills, name)
+				gets = gets || manifest.Matches(m.Skills[name].Only, ref)
 			case kind == "agent":
-				gets = gets || slices.Contains(t.Agents, name)
+				gets = gets || (t.Tool == string(tools.Claude) && manifest.Matches(m.Agents[name].Only, ref))
 			}
 		}
 		if gets {
@@ -285,7 +289,9 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 		if machine := strings.TrimSpace(fields[5]); machine != "" {
 			entry.Machine = &machine
 		}
-		if target := strings.TrimSpace(fields[6]); target != "" {
+		// Newer commits come first, so a rollback that was itself rolled back is known by
+		// now, and the change it undid is in effect again.
+		if target := strings.TrimSpace(fields[6]); target != "" && !rolledBack[fields[0]] {
 			rolledBack[target] = true
 		}
 		seen := map[string]bool{}

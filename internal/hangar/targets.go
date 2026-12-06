@@ -231,8 +231,10 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		}
 		claimed[key] = item
 		// A kept item stays this machine's own, even once the library's copy matches it.
-		if _, err := os.Lstat(dest); err == nil && keepLocal[item] && !d.placer.Owns(dest) {
-			return false
+		if keepLocal[item] {
+			if _, err := os.Lstat(dest); err == nil && !d.placer.Owns(dest) {
+				return false
+			}
 		}
 		switch d.placer.Inspect(dest, source) {
 		case place.Linked, place.Inside:

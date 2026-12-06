@@ -303,7 +303,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		rev = "FETCH_HEAD"
 	}
 	if err != nil {
-		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+		return "", fetchFailed(repoURL, err)
 	}
 	commit, err := src.Run("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
@@ -336,8 +336,8 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		if !found || !under || len(fields) != 4 || (fields[0] != "100644" && fields[0] != "100755") {
 			continue
 		}
-		if dir, base, nested := strings.Cut(rel, "/"); nested && base == "SKILL.md" {
-			inside = append(inside, dir)
+		if rel != "SKILL.md" && path.Base(rel) == "SKILL.md" {
+			inside = append(inside, prefix+path.Dir(rel))
 		}
 		local, copied := importPath(rel)
 		if !copied {
@@ -351,10 +351,15 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		}
 	}
 	if skillBlob == "" {
-		if len(inside) > 0 {
+		switch {
+		case len(inside) == 1:
+			return "", fmt.Errorf("there is no SKILL.md at that link, but %s does. Paste a link to that folder", inside[0])
+		case len(inside) > 10:
+			return "", fmt.Errorf("that folder holds %d skills: %s and %d more. Paste a link to one of them", len(inside), strings.Join(inside[:10], ", "), len(inside)-10)
+		case len(inside) > 1:
 			return "", fmt.Errorf("that folder holds %d skills: %s. Paste a link to one of them", len(inside), strings.Join(inside, ", "))
 		}
-		return "", errors.New("there is no SKILL.md at that link, so it isn't a skill")
+		return "", errors.New("there is no SKILL.md at that link or in any folder under it, so it holds no skill")
 	}
 	if total > scanLimit {
 		return "", fmt.Errorf("that skill holds more than %d MiB of files, the most Agent Hangar copies", scanLimit>>20)
@@ -368,7 +373,14 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		name = checks.Frontmatter(skillFile)["name"]
 	}
 	if !safeName.MatchString(name) {
-		return "", fmt.Errorf("couldn't work out the skill's name from %s", link)
+		given := fmt.Sprintf("its SKILL.md names it %q", name)
+		if name == "" {
+			given = "its SKILL.md gives no name"
+		}
+		if folder != "" {
+			given = fmt.Sprintf("its folder is %q and %s", path.Base(folder), given)
+		}
+		return "", fmt.Errorf("the skill has no name the library can use: %s. A name takes only letters, digits, dots, dashes and underscores. Copy the skill into a folder with such a name, and drop that folder on the dashboard's Import", given)
 	}
 	release, err := d.lock()
 	if err != nil {
@@ -432,6 +444,11 @@ func within(target, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// fetchFailed says what to check when git couldn't reach a repository.
+func fetchFailed(repoURL string, err error) error {
+	return fmt.Errorf("couldn't fetch %s. Check the address. For a private repository, Agent Hangar uses git's own login, so make sure git on this machine can clone it: %w", repoURL, err)
+}
+
 // parseLink splits a link into a repository address, the "ref/folder" part of a GitHub
 // page address like github.com/owner/repo/tree/main/skills/pdf, and a folder given as
 // "address#folder", which works for any git host.
@@ -473,7 +490,7 @@ func findRef(repoURL, tree string) (ref, folder string, err error) {
 	}
 	refs, err := (gitx.Repo{}).Run("ls-remote", "--refs", "--", repoURL)
 	if err != nil {
-		return "", "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+		return "", "", fetchFailed(repoURL, err)
 	}
 	ref, folder, _ = strings.Cut(tree, "/")
 	best, bestIsBranch := "", false

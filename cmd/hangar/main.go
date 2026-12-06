@@ -270,7 +270,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Copied the skill %s. It is on this machine only until you accept it: hangar changes\n", name)
+		fmt.Printf("Copied the skill %s. It waits for you to accept it, and no tool reads it until then: hangar changes\n", name)
 		return nil
 	case "target":
 		return targetCommand(d, rest)

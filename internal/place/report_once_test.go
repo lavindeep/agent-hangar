@@ -25,3 +25,14 @@ func TestARepeatedTrustFailureStillStopsUninstall(t *testing.T) {
 		t.Fatalf("the failure should be reported once, got %v", s.Problems)
 	}
 }
+
+// A value TOML can't hold on one line, such as tables inside a list, is a failed edit too.
+func TestTOMLFailsOnAValueItCantWrite(t *testing.T) {
+	p := placer(t)
+	path := write(t, filepath.Join(p.Home, ".codex", "config.toml"), "")
+	s := Settings{Placer: p}
+	edit := TOMLEdit{Name: "a list of tables", Set: []TOMLEntry{{Key: "list", Value: []any{map[string]any{"a": int64(1)}}}}}
+	if s.TOML(path, edit) {
+		t.Fatalf("TOML reported success for a value it couldn't write, problems %v", s.Problems)
+	}
+}

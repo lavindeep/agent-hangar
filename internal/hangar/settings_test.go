@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// backedUp returns the copy of a home-relative file in the machine's backup.zip.
-func (m *machine) backedUp(rel string) string {
+// backupOf returns the copy of a home-relative file in the machine's backup.zip.
+func (m *machine) backupOf(rel string) string {
 	m.t.Helper()
 	archive, err := zip.OpenReader(filepath.Join(m.env.Dir, "backup.zip"))
 	if err != nil {
@@ -90,10 +90,10 @@ func TestSharedSettingsAndHooksBackUpTheOwnersFileOnce(t *testing.T) {
 	if got := b.read(".codex/config.toml"); !strings.Contains(got, `model = "after"`) || !strings.Contains(got, "trusted_hash") {
 		t.Fatalf("config.toml should hold the shared key and the hooks' trust:\n%s", got)
 	}
-	if got := b.backedUp(".claude/settings.json"); got != claude {
+	if got := b.backupOf(".claude/settings.json"); got != claude {
 		t.Fatalf("the backup should be the owner's settings.json as it was:\n%s", got)
 	}
-	if got := b.backedUp(".codex/config.toml"); got != codex {
+	if got := b.backupOf(".codex/config.toml"); got != codex {
 		t.Fatalf("the backup should be the owner's config.toml as it was:\n%s", got)
 	}
 

@@ -202,6 +202,8 @@ func shortHost(host string) string {
 	return name
 }
 
+var errLockHeld = errors.New("another run holds the lock")
+
 // lock keeps the background program and a command from changing the clone at the same
 // time. The system holds the lock for the open file and lets go when the run ends, even
 // when it crashes, so a run that takes long keeps it. The file itself stays.
@@ -213,10 +215,20 @@ func (d *Hangar) lock() (func(), error) {
 		if err != nil {
 			return nil, err
 		}
-		if lockFile(file) == nil {
+		err = lockFile(file)
+		if err == nil {
+			// A run that waited while hangar uninstall worked finds nothing left to change.
+			if _, err := os.Stat(d.env.identityPath()); errors.Is(err, fs.ErrNotExist) {
+				file.Close()
+				os.Remove(path)
+				return nil, ErrNotSetUp
+			}
 			return func() { file.Close() }, nil
 		}
 		file.Close()
+		if !errors.Is(err, errLockHeld) {
+			return nil, fmt.Errorf("couldn't lock %s: %w", path, err)
+		}
 		if time.Now().After(deadline) {
 			return nil, errors.New("another Agent Hangar run on this machine is still working. Try again in a minute")
 		}

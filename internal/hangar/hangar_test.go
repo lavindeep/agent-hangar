@@ -2,6 +2,7 @@ package hangar
 
 import (
 	"archive/zip"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -592,7 +593,7 @@ func TestALongRunKeepsTheLock(t *testing.T) {
 	a.must(err)
 	// The first run has held the lock for longer than any timeout and is still working.
 	old := time.Now().Add(-time.Hour)
-	_ = os.Chtimes(filepath.Join(a.env.Dir, "hangar.lock"), old, old)
+	a.must(os.Chtimes(a.env.lockPath(), old, old))
 	second := make(chan func())
 	go func() {
 		next, err := a.lock()
@@ -656,6 +657,10 @@ func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	}
 	if _, err := os.Stat(b.env.Dir + "/machine.json"); err == nil {
 		t.Fatal("beta still has its identity, so hangar init would refuse to run there again")
+	}
+	// A run that opened beta before the uninstall and waited for the lock finds nothing to do.
+	if _, err := b.lock(); !errors.Is(err, ErrNotSetUp) {
+		t.Fatalf("a run after the uninstall should find beta not set up, got %v", err)
 	}
 	if _, err := os.Stat(b.env.lockPath()); err == nil {
 		t.Fatal("the lock file stayed, so Agent Hangar's folder can't be removed")

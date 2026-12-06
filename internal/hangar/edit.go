@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path"
@@ -362,7 +363,10 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		}
 		target := filepath.Join(dest, file.local)
 		if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-			err = os.WriteFile(target, content, mode)
+			err = createFile(target, content, mode)
+		}
+		if errors.Is(err, fs.ErrExist) {
+			err = fmt.Errorf("%s names a file the import already wrote, as names that differ only in letter case do on this computer. Ask the skill's author to rename it", file.local)
 		}
 	}
 	if err != nil {
@@ -371,6 +375,20 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	}
 	_, err = d.sync()
 	return name, err
+}
+
+// createFile writes a new file and fails if the name already holds one. On some disks two
+// names reach the same file, and an import must not overwrite its own source record.
+func createFile(path string, content []byte, mode os.FileMode) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(content)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 // importPath turns a path inside an imported skill into one to write, or reports false for

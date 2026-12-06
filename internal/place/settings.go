@@ -308,14 +308,16 @@ type TOMLEdit struct {
 
 // TOML makes each edit to a TOML file and writes it once. An edit with a step that would
 // break the file, such as a key the owner keeps in an inline table, is reported and left out.
-func (s *Settings) TOML(path string, edits ...TOMLEdit) {
+// It returns false when it reported a problem, so a caller can stop even when the problem
+// repeats one already reported.
+func (s *Settings) TOML(path string, edits ...TOMLEdit) bool {
 	if IsLink(path) {
 		s.problem("%s is a link, so Agent Hangar won't write through it.", s.Placer.Show(path))
-		return
+		return false
 	}
 	original, existed, ok := s.read(path)
 	if !ok {
-		return
+		return false
 	}
 	// Windows editors can start a file with a byte order mark, which TOML doesn't allow.
 	// It is set aside while editing and put back on write.
@@ -323,15 +325,17 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 	current := map[string]any{}
 	if err := toml.Unmarshal(body, &current); err != nil {
 		s.problem("%s isn't valid TOML, so Agent Hangar left it alone. Fix it by hand.", s.Placer.Show(path))
-		return
+		return false
 	}
 	text := string(body)
 	var done []TOMLEntry
+	ok = true
 	for _, edit := range edits {
 		next, after, held, failed := editTOML(text, current, done, edit)
 		if len(failed) > 0 {
 			s.problem("couldn't change %s in %s without breaking it, so Agent Hangar applied none of %s. Check how those keys are written there, then try again.",
 				strings.Join(failed, ", "), s.Placer.Show(path), edit.Name)
+			ok = false
 			continue
 		}
 		text, current, done = next, after, held
@@ -340,8 +344,9 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 		if marked {
 			text = "\xef\xbb\xbf" + text
 		}
-		s.write(path, []byte(text), existed)
+		ok = s.write(path, []byte(text), existed) && ok
 	}
+	return ok
 }
 
 // editTOML makes one edit to text, whose parsed form is current. Every step is checked by
@@ -623,8 +628,7 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 				}
 			}
 		}
-		before := len(s.Problems)
-		if s.TOML(configPath, TOMLEdit{Name: "the trust records for its hooks", Drop: drop, Set: carried}); len(s.Problems) > before {
+		if !s.TOML(configPath, TOMLEdit{Name: "the trust records for its hooks", Drop: drop, Set: carried}) {
 			return
 		}
 	}

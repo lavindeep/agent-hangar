@@ -348,3 +348,15 @@ func TestRemovingCodexTrustKeepsANanValue(t *testing.T) {
 		t.Fatalf("the trust record should go and nan should stay, got %v:\n%s", s.Problems, got)
 	}
 }
+
+func TestTOMLKeepsLineEndingsAndCommentsOfMultiLineValues(t *testing.T) {
+	p := placer(t)
+	path := write(t, filepath.Join(p.Home, ".codex", "config.toml"),
+		"model = \"a\"\r\napproval_policy = \"never\"\r\nroots = [\r\n  \"/tmp\",\r\n] # keep workspace restriction\r\n")
+	s := Settings{Placer: p}
+	s.Codex(filepath.Join(p.Home, ".codex", "hooks.json"), path, []byte("model = \"b\"\nroots = [\"/var\"]\n"), nil)
+	want := "model = \"b\"\r\napproval_policy = \"never\"\r\nroots = [\"/var\"] # keep workspace restriction\r\n"
+	if got := read(t, path); len(s.Problems) != 0 || got != want {
+		t.Fatalf("got %v:\n%q\nwant:\n%q", s.Problems, got, want)
+	}
+}

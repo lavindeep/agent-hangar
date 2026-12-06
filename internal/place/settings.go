@@ -328,10 +328,7 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 			first := lines[statement.start]
 			_, rest, _ := tomlKey(first)
 			key := strings.TrimRight(first[:len(first)-len(rest)], " \t")
-			comment := ""
-			if statement.end == statement.start+1 {
-				comment = tomlComment(first)
-			}
+			comment := tomlComment(lines[statement.start:statement.end])
 			lines = slices.Replace(lines, statement.start, statement.end, key+" = "+value+comment)
 			return strings.Join(lines, "\n") + "\n"
 		}
@@ -364,18 +361,24 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// tomlComment returns the comment at the end of a one-line `key = value`, with the space
-// before it, or "" when there is none.
-func tomlComment(line string) string {
+// tomlComment returns the comment at the end of a `key = value` statement's last line, with
+// the space before it, or "" when there is none.
+func tomlComment(statement []string) string {
+	last := statement[len(statement)-1]
+	head := strings.Join(statement[:len(statement)-1], "\n")
 	for at := 0; ; at++ {
-		next := strings.IndexByte(line[at:], '#')
+		next := strings.IndexByte(last[at:], '#')
 		if next == -1 {
 			return ""
 		}
 		at += next
-		value := strings.TrimRight(line[:at], " \t")
-		if toml.Unmarshal([]byte(value), &map[string]any{}) == nil {
-			return line[len(value):]
+		value := strings.TrimRight(last[:at], " \t")
+		candidate := value
+		if head != "" {
+			candidate = head + "\n" + value
+		}
+		if toml.Unmarshal([]byte(candidate), &map[string]any{}) == nil {
+			return last[len(value):]
 		}
 	}
 }
@@ -444,7 +447,10 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 		s.problem("%s isn't valid TOML, so Agent Hangar left it alone. Fix it by hand.", s.Placer.Show(path))
 		return
 	}
-	text := string(original)
+	// Lines are edited with \n endings, and a file that uses \r\n gets them back on write.
+	crlf := strings.Contains(string(original), "\r\n")
+	start := strings.ReplaceAll(string(original), "\r\n", "\n")
+	text := start
 	var done []TOMLEntry
 	for _, edit := range edits {
 		next, after, held, unwritable, failed := editTOML(text, current, done, edit)
@@ -461,7 +467,10 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 		}
 		text, current, done = next, after, held
 	}
-	if text != string(original) {
+	if text != start {
+		if crlf {
+			text = strings.ReplaceAll(text, "\n", "\r\n")
+		}
 		s.write(path, []byte(text), existed)
 	}
 }

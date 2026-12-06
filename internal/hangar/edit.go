@@ -274,8 +274,9 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	rev := "HEAD"
 	if ref == "" {
 		_, err = (gitx.Repo{}).Run("clone", "--quiet", "--depth", "1", "--no-checkout", "--", repoURL, temp)
-	} else if _, err = src.Run("init", "--quiet"); err == nil {
-		// git clone --branch takes neither a commit nor a full ref, so a GitHub link's ref is fetched.
+	} else if _, err = src.Run("init", "--quiet", "--object-format=sha1"); err == nil {
+		// git clone --branch takes neither a commit nor a full ref, so a GitHub link's ref is
+		// fetched. GitHub serves only SHA-1 repositories.
 		_, err = src.Run("fetch", "--quiet", "--depth", "1", "--", repoURL, ref)
 		rev = "FETCH_HEAD"
 	}

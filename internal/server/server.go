@@ -107,12 +107,14 @@ func hostName(host string) string {
 }
 
 // AllowedName is the machine name in a name given to hangar allow, which is what the owner
-// typed and may be an address with a scheme, a user, a port or a path.
+// typed and may be an address with a scheme, a user, a port, a path, a query or a fragment.
 func AllowedName(saved string) string {
 	if _, rest, found := strings.Cut(saved, "://"); found {
 		saved = rest
 	}
-	saved, _, _ = strings.Cut(saved, "/")
+	if end := strings.IndexAny(saved, "/?#"); end >= 0 {
+		saved = saved[:end]
+	}
 	if at := strings.LastIndex(saved, "@"); at >= 0 {
 		saved = saved[at+1:]
 	}

@@ -37,19 +37,24 @@ func TestTheNameTheRefusalSuggestsIsTheNameThatWorks(t *testing.T) {
 }
 
 func TestASavedAddressAllowsOnlyItsHost(t *testing.T) {
-	allowed := []string{"https://build.example:pass@box1.tailnet.ts.net/"}
-	handler := New(nil, nil, func() []string { return allowed }).Handler()
-	refused := func(host string) bool {
-		r := httptest.NewRequest("GET", "/api/missing", nil)
-		r.Host = host
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
-		return strings.Contains(w.Body.String(), "doesn't answer")
-	}
-	if refused("box1.tailnet.ts.net") {
-		t.Errorf("%q should allow its host", allowed[0])
-	}
-	if !refused("build.example") {
-		t.Errorf("%q should not allow the user part of the address", allowed[0])
+	for _, saved := range []string{
+		"https://build.example:pass@box1.tailnet.ts.net/",
+		"https://box1.tailnet.ts.net?next=a@build.example",
+		"https://box1.tailnet.ts.net#a@build.example",
+	} {
+		handler := New(nil, nil, func() []string { return []string{saved} }).Handler()
+		refused := func(host string) bool {
+			r := httptest.NewRequest("GET", "/api/missing", nil)
+			r.Host = host
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			return strings.Contains(w.Body.String(), "doesn't answer")
+		}
+		if refused("box1.tailnet.ts.net") {
+			t.Errorf("%q should allow its host", saved)
+		}
+		if !refused("build.example") {
+			t.Errorf("%q should allow only its host, not build.example", saved)
+		}
 	}
 }

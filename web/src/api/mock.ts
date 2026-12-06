@@ -34,9 +34,11 @@ function readLink(url: string) {
   } catch {
     // A broken escape stays as it is.
   }
+  // A host name's letter case doesn't matter, and a folder can hold any character.
+  pagePath = pagePath.replace(/^[^/]*\/\/[^/]*/, (host) => host.toLowerCase());
   const page =
-    /^https?:\/\/(?:[^/@]+@)?(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+(?:\/(.*))?)?\/?$/.exec(pagePath) ??
-    /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/.exec(pagePath);
+    /^https?:\/\/(?:[^/@]+@)?(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+(?:\/(.*))?)?\/?$/s.exec(pagePath) ??
+    /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/s.exec(pagePath);
   const parts = (page?.[3] ?? "").split("/").filter(Boolean);
   const inPage = (page?.[2] === "blob" ? parts.slice(0, -1) : parts).join("/");
   // A page address names its own folder, even the top. "." is the top too.
@@ -52,7 +54,7 @@ function readLink(url: string) {
   const scheme = pageRepo?.startsWith("github.com/") ? "https" : pagePath.split(":")[0];
   return {
     repo: pageRepo ?? address.replace(/^[a-z+]+:\/\/|^[^@/]+@/, "").replace(/\.git$/, ""),
-    url: pageRepo ? `${scheme}://${pageRepo}` : address.replace(/^(https?:\/\/)[^/]*@/, "$1"),
+    url: pageRepo ? `${scheme}://${pageRepo}` : address.replace(/^([a-z+]+:\/\/)[^/]*@/, "$1"),
     path: folder.join("/"),
   };
 }

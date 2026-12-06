@@ -114,6 +114,12 @@ func TestAGitLabLinkToATagReadsTheTag(t *testing.T) {
 		}
 		a.must(a.Discard([]string{ChangeID(a.MachineID(), "skills/pdf")}, nil))
 	}
+
+	// A link to a tag that is gone doesn't fall back to the branch.
+	run(t, repo, "git", "tag", "-d", "v1")
+	if _, err := a.ImportLink(site + "/-/tree/v1/skills/pdf?ref_type=tags"); err == nil || !strings.Contains(err.Error(), "has no tag that this link names") {
+		t.Errorf("a link to a deleted tag should be refused, got %v", err)
+	}
 }
 
 func TestABranchNamedLikeAFullRefStillImports(t *testing.T) {

@@ -673,5 +673,10 @@ func findRef(repoURL, tree, refType string) (ref, folder, format string, err err
 			ref, folder = full, strings.TrimPrefix(tree[len(name):], "/")
 		}
 	}
+	// Fetching the first part as it stands could find a branch where the page showed a tag.
+	if best == "" && refType != "" {
+		kind := map[string]string{"heads": "branch", "tags": "tag"}[refType]
+		return "", "", "", fmt.Errorf("%s has no %s that this link names. It may have been deleted or renamed. Copy the link again from the repository's page", repoURL, kind)
+	}
 	return ref, folder, format, nil
 }

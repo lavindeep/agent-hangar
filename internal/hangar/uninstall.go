@@ -18,19 +18,18 @@ import (
 // Hangar's hooks leave each tool, and this machine's reports leave the repository, so the
 // other machines stop listing it. Settings keys the library set stay. When all of that
 // worked, edits that wait in the clone are saved to the backup, and the clone and this
-// machine's identity go. It returns what it couldn't do, as sentences. leaveReports skips
-// the repository, for when it is gone or refuses this machine.
-func (d *Hangar) Uninstall(leaveReports bool) ([]string, error) {
+// machine's identity go. It returns what it couldn't do, as sentences. unreachable skips the
+// repository, for when it is gone or refuses this machine, and keeps the clone, which may
+// then hold the only copy of the library.
+func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 	release, err := d.lock()
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	// local.json lists the extra tool folders. Without it their links would be left behind.
-	var l local
-	localPath := filepath.Join(d.env.Dir, "local.json")
-	if err := readJSON(localPath, &l); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("couldn't read %s: %v. It lists the tool folders you added, so uninstall stopped before changing any tool. Fix the file, then run hangar uninstall again", localPath, err)
+	l, err := d.uninstallLocal()
+	if err != nil {
+		return nil, err
 	}
 	var problems []string
 	settings := place.Settings{Placer: d.placer}
@@ -87,13 +86,14 @@ func (d *Hangar) Uninstall(leaveReports bool) ([]string, error) {
 		}
 		return nil, d.removeIdentity(nil)
 	}
-	if !leaveReports {
-		if err := d.removeReports(); err != nil {
-			if len(problems) == 0 {
-				return nil, fmt.Errorf("%w: %v.", ErrReportsStay, err)
-			}
-			problems = append(problems, fmt.Sprintf("%v: %v.", ErrReportsStay, err))
+	if unreachable {
+		return problems, d.removeIdentity(problems)
+	}
+	if err := d.removeReports(); err != nil {
+		if len(problems) == 0 {
+			return nil, fmt.Errorf("%w: %v.", ErrUnreachable, err)
 		}
+		problems = append(problems, fmt.Sprintf("%v: %v.", ErrUnreachable, err))
 	}
 	if len(problems) > 0 {
 		return problems, nil
@@ -123,9 +123,27 @@ func (d *Hangar) Uninstall(leaveReports bool) ([]string, error) {
 	return problems, d.removeIdentity(problems)
 }
 
-// ErrReportsStay means Uninstall couldn't reach the repository, which may be gone, and
+// ErrUnreachable means Uninstall couldn't reach the repository, which may be gone, and
 // changed nothing there. Uninstall(true) finishes without it.
-var ErrReportsStay = errors.New("couldn't remove this machine from the repository, so the other machines still list it")
+var ErrUnreachable = errors.New("couldn't remove this machine from the repository, so the other machines still list it")
+
+// CheckUninstall returns the error that would stop Uninstall before it changes anything,
+// so the command line can check before it stops the background program.
+func (d *Hangar) CheckUninstall() error {
+	_, err := d.uninstallLocal()
+	return err
+}
+
+// uninstallLocal reads local.json, which lists the tool folders the owner added. Without it
+// their links and hooks would be left behind.
+func (d *Hangar) uninstallLocal() (local, error) {
+	var l local
+	path := filepath.Join(d.env.Dir, "local.json")
+	if err := readJSON(path, &l); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return l, fmt.Errorf("couldn't read %s: %v. It lists the tool folders you added, so uninstall stopped before changing anything. Fix the file, then run hangar uninstall again", path, err)
+	}
+	return l, nil
+}
 
 func (d *Hangar) removeReports() error {
 	refs, err := d.repo.Run("ls-remote", "--refs", "origin", stateRef(d.id.ID), pendingRef(d.id.ID), requestsRef(d.id.ID))
@@ -145,10 +163,10 @@ func (d *Hangar) removeReports() error {
 }
 
 // ignoredFiles lists the files git ignores in the clone, such as notes the owner keeps out
-// of the library with a .gitignore. The clutter Init excludes is left out.
+// of the library with a .gitignore. The clutter in excludes is left out.
 func (d *Hangar) ignoredFiles() ([]string, error) {
-	list := func(rule string) (map[string]bool, error) {
-		out, err := d.repo.Raw(gitx.Cmd{}, "ls-files", "-z", "--others", "--ignored", rule)
+	list := func(rules ...string) (map[string]bool, error) {
+		out, err := d.repo.Raw(gitx.Cmd{}, append([]string{"ls-files", "-z", "--others", "--ignored"}, rules...)...)
 		files := map[string]bool{}
 		for _, path := range strings.Split(string(out), "\x00") {
 			if path != "" {
@@ -161,7 +179,11 @@ func (d *Hangar) ignoredFiles() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	clutter, err := list("--exclude-from=" + filepath.Join(d.repo.Dir, ".git", "info", "exclude"))
+	var rules []string
+	for _, pattern := range strings.Fields(excludes) {
+		rules = append(rules, "--exclude="+pattern)
+	}
+	clutter, err := list(rules...)
 	if err != nil {
 		return nil, err
 	}

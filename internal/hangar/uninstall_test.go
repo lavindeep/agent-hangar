@@ -34,7 +34,7 @@ func TestUninstallCanFinishOnThisMachineWhenTheRepositoryIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	problems, err := a.Uninstall(false)
-	if !errors.Is(err, ErrReportsStay) || len(problems) != 0 {
+	if !errors.Is(err, ErrUnreachable) || len(problems) != 0 {
 		t.Fatalf("uninstall should stop at the missing repository, got %v %v", problems, err)
 	}
 	if !a.setUp() {
@@ -47,6 +47,9 @@ func TestUninstallCanFinishOnThisMachineWhenTheRepositoryIsGone(t *testing.T) {
 	if a.setUp() || a.isLink(".claude/CLAUDE.md") || a.read(".claude/CLAUDE.md") != "Be brief.\n" {
 		t.Fatal("uninstall on this machine only should leave the tools working without Agent Hangar")
 	}
+	if _, err := os.Stat(filepath.Join(a.Folder(), ".git")); err != nil {
+		t.Fatal("with the repository gone, the clone may be the only copy of the library, and it was deleted")
+	}
 }
 
 func TestUninstallBacksUpFilesGitIgnoresInTheLibraryFolder(t *testing.T) {
@@ -55,12 +58,22 @@ func TestUninstallBacksUpFilesGitIgnoresInTheLibraryFolder(t *testing.T) {
 	write(t, filepath.Join(a.Folder(), ".gitignore"), "*.local\n")
 	write(t, filepath.Join(a.Folder(), "instructions", "notes.local"), "Only copy of my notes.\n")
 	write(t, filepath.Join(a.Folder(), "node_modules", "left-pad", "index.js"), "clutter\n")
+	exclude := filepath.Join(a.Folder(), ".git", "info", "exclude")
+	data, err := os.ReadFile(exclude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, exclude, string(data)+"private.md\n")
+	write(t, filepath.Join(a.Folder(), "private.md"), "Kept out by the owner's own exclude rule.\n")
 	if problems, err := a.Uninstall(false); err != nil || len(problems) != 0 {
 		t.Fatalf("uninstall: %v %v", err, problems)
 	}
 	saved := a.backedUp()
 	if !saved["library/instructions/notes.local"] {
 		t.Fatalf("a file the library's .gitignore hides was deleted without a backup: %v", saved)
+	}
+	if !saved["library/private.md"] {
+		t.Fatalf("a file the owner excluded in the clone was deleted without a backup: %v", saved)
 	}
 	if saved["library/node_modules/left-pad/index.js"] {
 		t.Fatal("clutter Agent Hangar excludes itself shouldn't fill the backup")
@@ -82,6 +95,9 @@ func TestUninstallStopsBeforeChangingToolsWhenLocalJSONIsUnreadable(t *testing.T
 		t.Fatal("the added folder should read the library's instructions")
 	}
 	write(t, filepath.Join(a.env.Dir, "local.json"), "{")
+	if err := a.CheckUninstall(); err == nil {
+		t.Fatal("the check before stopping the background program missed the unreadable local.json")
+	}
 	if _, err := a.Uninstall(false); err == nil {
 		t.Fatal("uninstall went ahead without knowing every folder it links into")
 	}

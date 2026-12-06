@@ -372,6 +372,9 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	if !confirm("Take Agent Hangar off this machine? Each tool keeps a real copy of every file it reads now, and the other machines stop listing this one.") {
 		return errors.New("nothing was changed")
 	}
+	if err := d.CheckUninstall(); err != nil {
+		return err
+	}
 	// A pretend machine, like the demo's, has no service of its own. The service manager
 	// would stop the real one.
 	if service.Installed(env.Home) {
@@ -380,10 +383,10 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 		}
 	}
 	problems, err := d.Uninstall(false)
-	leftReports := errors.Is(err, hangar.ErrReportsStay)
-	if leftReports {
+	unreachable := errors.Is(err, hangar.ErrUnreachable)
+	if unreachable {
 		fmt.Println("Needs you: " + err.Error())
-		if !confirm("The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one.") {
+		if !confirm("The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one, and your copy of the library stays where it is.") {
 			return errors.New("Agent Hangar is only partly off this machine. Run hangar uninstall again when the repository can be reached")
 		}
 		problems, err = d.Uninstall(true)
@@ -399,8 +402,8 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	}
 	_ = os.Remove(configPath(env))
 	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and your library repository is unchanged.")
-	if leftReports {
-		fmt.Println("The other machines still list this one, because the repository couldn't be reached.")
+	if unreachable {
+		fmt.Printf("The other machines still list this one, because the repository couldn't be reached. Your copy of the library, with its history, stays in %s. Delete it when you no longer need it.\n", d.Folder())
 	}
 	if os.Remove(env.Dir) != nil {
 		fmt.Printf("Files Agent Hangar replaced are saved in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))

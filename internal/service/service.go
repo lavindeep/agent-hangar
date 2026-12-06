@@ -144,8 +144,10 @@ func Uninstall(home string) error {
 	case "darwin":
 		// bootout fails for a launch agent that isn't loaded, which is already stopped.
 		agent := fmt.Sprintf("gui/%d/%s", os.Getuid(), label)
-		if err := run("launchctl", "bootout", agent); err != nil && run("launchctl", "print", agent) == nil {
-			return fmt.Errorf("couldn't stop the Agent Hangar launch agent: %w", err)
+		if err := run("launchctl", "bootout", agent); err != nil {
+			if printErr := run("launchctl", "print", agent); printErr == nil || !strings.Contains(printErr.Error(), "Could not find service") {
+				return fmt.Errorf("couldn't stop the Agent Hangar launch agent: %w", err)
+			}
 		}
 		if err := os.Remove(plistPath(home)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

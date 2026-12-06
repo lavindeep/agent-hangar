@@ -26,7 +26,8 @@ func TestUninstallKeepsTheServiceWhenItCantStopIt(t *testing.T) {
 		fake(t, "systemctl", "echo 'Failed to connect to bus: No medium found' >&2; exit 1")
 		installed = unitPath(home)
 	case "darwin":
-		fake(t, "launchctl", `[ "$1" = print ] && exit 0; echo 'Boot-out failed: 5: Input/output error' >&2; exit 5`)
+		// print fails too, but not because the agent is missing.
+		fake(t, "launchctl", "echo 'Boot-out failed: 5: Input/output error' >&2; exit 5")
 		installed = plistPath(home)
 	default:
 		t.Skip("Windows stops every other hangar.exe and has no file to keep")
@@ -47,7 +48,7 @@ func TestUninstallTreatsAStoppedLaunchAgentAsStopped(t *testing.T) {
 		t.Skip("launch agents are macOS only")
 	}
 	home := t.TempDir()
-	fake(t, "launchctl", "echo 'Boot-out failed: 3: No such process' >&2; exit 3")
+	fake(t, "launchctl", `[ "$1" = print ] && { echo 'Could not find service "dev.hangar.serve" in domain for port' >&2; exit 113; }; echo 'Boot-out failed: 3: No such process' >&2; exit 3`)
 	if err := writeFile(plistPath(home), "installed"); err != nil {
 		t.Fatal(err)
 	}

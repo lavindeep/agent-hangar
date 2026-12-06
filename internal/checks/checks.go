@@ -112,8 +112,8 @@ func SkillFormat(skillFile []byte) string {
 func SettingsFormat(path string, content []byte) string {
 	switch {
 	case strings.HasSuffix(path, ".json"):
-		var object map[string]any
-		if json.Unmarshal(content, &object) != nil || object == nil {
+		var object map[string]json.RawMessage
+		if json.Unmarshal(bytes.TrimPrefix(content, []byte("\xef\xbb\xbf")), &object) != nil || object == nil {
 			return path + " isn't a JSON object, so no machine can apply it"
 		}
 	case strings.HasSuffix(path, ".toml"):

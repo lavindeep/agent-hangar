@@ -62,7 +62,7 @@ func TestSettingsFormatNeedsAFileEveryMachineCanRead(t *testing.T) {
 		}
 	}
 	for path, content := range map[string]string{
-		"settings/claude.json": `{"theme": "dark"}`,
+		"settings/claude.json": "\xef\xbb\xbf{\"theme\": \"dark\", \"limit\": 1e400}",
 		"settings/codex.toml":  "model = \"o4\"\n[features]\nmemories = false\n",
 	} {
 		if reason := SettingsFormat(path, []byte(content)); reason != "" {

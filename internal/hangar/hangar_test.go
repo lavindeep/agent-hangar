@@ -645,7 +645,7 @@ func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 func TestASharedSettingsFileNoMachineCanReadShowsWhy(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
-	for file, content := range map[string]string{"claude.json": `{"theme": "dark"}}`, "codex.toml": "model = \n"} {
+	for file, content := range map[string]string{"claude.json": `{"theme": "dark"`, "codex.toml": "model = \n"} {
 		write(t, filepath.Join(a.repo.Dir, "settings", file), content)
 	}
 	a.sync()

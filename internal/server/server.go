@@ -115,7 +115,7 @@ func hostName(host string) string {
 // name or a bracketed IPv6 address, with an optional scheme, port and trailing slash. Anything
 // else, such as a user, a path or a query, allows nothing, because a browser may read it
 // differently.
-var savedAddress = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:([a-zA-Z0-9.-]+)|\[([^\]]*)\])(?::[0-9]+)?/?$`)
+var savedAddress = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:([a-zA-Z0-9._-]+)|\[([^\]]*)\])(?::[0-9]+)?/?$`)
 
 // AllowedName is the machine name in a name given to hangar allow, or "" when it isn't one. An
 // IPv6 address must be one a browser accepts, and is written the way hostName writes it.
@@ -308,7 +308,11 @@ func (s *Server) Handler() http.Handler {
 		// A page on another site can make a browser call 127.0.0.1 under its own name.
 		// Refusing every name but this machine's stops that.
 		if !s.allowedHost(r.Host) {
-			writeJSON(w, http.StatusForbidden, api.Error{Error: fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1. If that name is yours, run this at a terminal on the machine: hangar allow %s", r.Host, hostName(r.Host))})
+			refusal := fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1.", r.Host)
+			if name := AllowedName(hostName(r.Host)); name != "" {
+				refusal += " If that name is yours, run this at a terminal on the machine: hangar allow " + name
+			}
+			writeJSON(w, http.StatusForbidden, api.Error{Error: refusal})
 			return
 		}
 		mux.ServeHTTP(w, r)

@@ -186,12 +186,7 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	get("/api/overview", func(*http.Request) (any, error) { return s.d.Overview(), nil })
-	get("/api/changes/diff", func(r *http.Request) (any, error) {
-		// This machine's diff surveys its tool folders, so it waits for a sync.
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.d.ChangeDiff(r.URL.Query().Get("id"))
-	})
+	get("/api/changes/diff", func(r *http.Request) (any, error) { return s.d.ChangeDiff(r.URL.Query().Get("id")) })
 	get("/api/history/diff", func(r *http.Request) (any, error) { return s.d.HistoryDiff(r.URL.Query().Get("commit")) })
 	get("/api/library/file", func(r *http.Request) (any, error) { return s.d.File(r.URL.Query().Get("path")) })
 

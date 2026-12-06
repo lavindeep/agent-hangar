@@ -23,7 +23,7 @@ func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 	env := hangar.Env{Home: filepath.Join(root, "home"), Dir: filepath.Join(root, "hangar"), Host: "alpha", OS: runtime.GOOS, Version: "test", Now: time.Now}
-	d, err := hangar.Init(env, remote)
+	d, err := hangar.Init(env, remote, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,18 +64,20 @@ func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
 		}
 	}
 
-	answered := make(chan int, 1)
-	go func() {
-		w := httptest.NewRecorder()
-		s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:4747/api/overview", nil))
-		answered <- w.Code
-	}()
-	select {
-	case code := <-answered:
-		if code != 200 {
-			t.Errorf("the overview should answer 200 while a sync waits, got %d", code)
+	for _, path := range []string{"/api/overview", "/api/changes/diff?id=" + d.MachineID() + ":skills/review"} {
+		answered := make(chan int, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:4747"+path, nil))
+			answered <- w.Code
+		}()
+		select {
+		case code := <-answered:
+			if code != 200 {
+				t.Errorf("%s should answer 200 while a sync waits, got %d", path, code)
+			}
+		case <-time.After(3 * time.Second):
+			t.Errorf("%s waited for the sync, so the dashboard looks stuck", path)
 		}
-	case <-time.After(3 * time.Second):
-		t.Error("the overview waited for the sync, so the dashboard looks offline and hangar open says Agent Hangar isn't running")
 	}
 }

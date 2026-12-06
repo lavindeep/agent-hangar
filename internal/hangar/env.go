@@ -166,7 +166,15 @@ func writeJSON(path string, value any) error {
 	if err := os.WriteFile(temporary, append(data, '\n'), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(temporary, path)
+	// Windows refuses to replace a file another reader has open, such as the dashboard
+	// reading state.json. The reader lets go within milliseconds.
+	for try := 0; ; try++ {
+		err := os.Rename(temporary, path)
+		if err == nil || runtime.GOOS != "windows" || try == 20 {
+			return err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 func (d *Hangar) loadLocal() local {

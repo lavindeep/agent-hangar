@@ -44,7 +44,7 @@ Run `hangar status` to check that each machine lists the tools you expect.
 
 ## Review changes
 
-An edit to a linked file is live at once on the machine where it was made, in every tool that reads the file. Until you accept it, the edit waits in your repository, where the dashboard on any machine can show it, and no other machine's tools get it. After you accept it, each machine that is on picks it up within about a minute, and a machine that is off picks it up when it next starts. A machine with its own unaccepted edit to the same file keeps that edit, and the edit waits as a change.
+An edit to a linked file is live at once on the machine where it was made, in every tool that reads the file. Until you accept it, the edit waits in your repository, where the dashboard on any machine can show it, and no other machine's tools get it. After you accept it, each machine that is on picks it up within about a minute, and a machine that is off picks it up when it next starts. A machine with its own unaccepted edit to the same file keeps that edit, and the edit waits as a change. If the library deleted a skill that a machine has edited, that machine keeps the whole skill, and it waits as the change. If the library put a folder where a machine has an edited file, or a file where it has an edited folder, that machine stops taking library changes and names the file until you accept or discard the edit.
 
 | You want to | In the dashboard | In a terminal |
 |---|---|---|
@@ -82,13 +82,13 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 ## Agents cannot accept
 
-`hangar accept`, `hangar rollback`, and `hangar mode auto` or `hangar mode review` need a person at a terminal. Agent Hangar also installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. An agent runs as you, so a determined agent can get around both. The hook and the terminal check stop an agent that follows instructions.
+`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. An agent runs as you, so a determined agent can get around both. The hook and the terminal check stop an agent that follows instructions.
 
 ## Give one tool or machine something different
 
 Every target starts with the same instructions file and every skill. A target is one tool's config folder on one machine.
 
-- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. There is no command for this. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick.
+- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. There is no command for this. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick and gives that target no instructions file from the library until you do.
 - **A skill for some targets only.** On the **Library** page, limit a skill to tools, machines, or targets. There is no command for this.
 - **A second install of the same tool.** Register its config folder, then give it its own instructions or skills. The folder must exist.
 
@@ -133,7 +133,7 @@ To make a setting the same on every machine, add a settings file to a machine's 
 	approval_policy = "on-request"
 	```
 
-The new file waits in **Changes** like any other edit. After you accept it, each machine sets those keys in the tool's own settings file and leaves every other key alone. A list replaces the whole list in the tool's settings.
+The new file waits in **Changes** like any other edit. After you accept it, each machine sets those keys in the tool's own settings file and leaves every other key alone. A list replaces the whole list in the tool's settings. When a machine's `config.toml` holds one of those keys in a form Agent Hangar can't edit, such as an inline table, that machine applies none of `settings/codex.toml` and reports the key to fix.
 
 Agent Hangar sets keys and never removes one. When you take a key out of the library, or roll back the change that added it, each machine keeps the last value until you change it there.
 
@@ -146,7 +146,7 @@ tailscale serve --bg 4747
 hangar allow <machine>.<tailnet>.ts.net
 ```
 
-Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone.
+Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone. `hangar allow` needs a person at a terminal, and `hangar disallow <name>` takes a name off the list.
 
 ## Stop using Agent Hangar
 

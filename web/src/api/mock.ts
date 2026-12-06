@@ -63,6 +63,7 @@ function initialState(now: number) {
       ],
       problems: [],
       kept: [],
+      offered: [],
     },
     {
       id: STUDIO,
@@ -77,6 +78,7 @@ function initialState(now: number) {
       targets: [target(STUDIO, "claude"), target(STUDIO, "codex"), target(STUDIO, "antigravity")],
       problems: [],
       kept: [],
+      offered: [],
     },
     {
       id: GAMING,
@@ -93,6 +95,7 @@ function initialState(now: number) {
         "Codex is running, so its settings file is locked. Close Codex on gaming-pc and it catches up.",
       ],
       kept: ["skills/unity"],
+      offered: [],
     },
     {
       id: THINKPAD,
@@ -107,6 +110,7 @@ function initialState(now: number) {
       targets: [target(THINKPAD, "claude"), target(THINKPAD, "codex")],
       problems: [],
       kept: [],
+      offered: [],
     },
   ];
 
@@ -869,7 +873,9 @@ export function createMockApi({ down = false } = {}): Api {
     offerAgain: (machine, item) =>
       respond(() => {
         const owner = state.machines.find((each) => each.id === machine);
-        if (owner) owner.kept = owner.kept.filter((kept) => kept !== item);
+        // Another machine runs the offer at its next sync, as the real engine does.
+        if (owner?.self) owner.kept = owner.kept.filter((kept) => kept !== item);
+        else if (owner && !owner.offered.includes(item)) owner.offered.push(item);
         return state;
       }),
 
@@ -986,6 +992,34 @@ export function createMockApi({ down = false } = {}): Api {
         for (const machine of state.machines) {
           if (machine.id === THINKPAD) continue;
           Object.assign(machine, { seenAt: now, head: state.head, behind: false });
+          // It runs the offers sent to it, so each kept file waits in Changes again. The mock keeps only skills.
+          for (const item of machine.offered) {
+            const name = item.split("/").at(-1) ?? item;
+            const id = `${machine.id}:${item}`;
+            changeDiffs[id] = {
+              files: [file("SKILL.md", "added", `@@ -0,0 +1,3 @@\n+---\n+name: ${name}\n+---`)],
+            };
+            state.changes.push({
+              id,
+              machine: machine.id,
+              item,
+              kind: "skill",
+              name,
+              origin: "found",
+              inLibrary: state.library.skills.some((skill) => skill.name === name),
+              files: [{ path: "SKILL.md", status: "added" }],
+              since: now,
+              stale: false,
+              held: false,
+              checks: [{ name: "secrets", ok: true, detail: "No keys, tokens or passwords in the file." }],
+              liveOn: machine.targets.map((target) => target.id),
+              reaches: state.machines.filter((other) => other.id !== machine.id).map((other) => other.id),
+              request: null,
+              version: commitId(),
+            });
+          }
+          machine.kept = machine.kept.filter((item) => !machine.offered.includes(item));
+          machine.offered = [];
         }
         return state;
       }),

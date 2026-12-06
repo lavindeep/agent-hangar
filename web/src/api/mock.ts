@@ -20,6 +20,45 @@ const toolTargets: Record<Tool, { name: string; dir: string }> = {
   antigravity: { name: "Antigravity", dir: "~/.gemini" },
 };
 
+// Reads a link as the engine does: a GitHub or GitLab page address names its own folder,
+// and any other address takes the folder after #. The ref is left out.
+function readLink(url: string) {
+  // Only the first # counts, so a folder can hold one.
+  const [address = "", fragment = ""] = url.trim().split(/#(.*)/s);
+  if (!address || /\s/.test(address) || !/[:/@]/.test(address)) return null;
+  // A page address's ?query, such as GitLab's ?ref_type=heads, isn't part of the folder. The
+  // engine reads the path with its escapes decoded, so c%23sharp is c#sharp.
+  let [pagePath = ""] = address.split("?");
+  try {
+    pagePath = decodeURIComponent(pagePath);
+  } catch {
+    // A broken escape stays as it is.
+  }
+  // A host name's letter case doesn't matter, and a folder can hold any character.
+  pagePath = pagePath.replace(/^[^/]*\/\/[^/]*/, (host) => host.toLowerCase());
+  const page =
+    /^https?:\/\/(?:[^/@]+@)?(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+(?:\/(.*))?)?\/?$/s.exec(pagePath) ??
+    /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/s.exec(pagePath);
+  const parts = (page?.[3] ?? "").split("/").filter(Boolean);
+  const inPage = (page?.[2] === "blob" ? parts.slice(0, -1) : parts).join("/");
+  // A page address names its own folder, even the top. "." is the top too.
+  const named = page?.[2] ? inPage : fragment;
+  const folder: string[] = [];
+  for (const part of named.split("/")) {
+    if (part === ".." && !folder.pop()) throw new Error(`${named} is outside the repository. Name a folder inside it, like #skills/pdf.`);
+    if (part && part !== "." && part !== "..") folder.push(part);
+  }
+  // A GitHub page's repository is always https://github.com/owner/repo. A GitLab page keeps its
+  // scheme. The login before @ isn't shown, as the engine shows a source.
+  const pageRepo = page?.[1]?.replace(/^[^/]*@/, "");
+  const scheme = pageRepo?.startsWith("github.com/") ? "https" : pagePath.split(":")[0];
+  return {
+    repo: pageRepo ?? address.replace(/^[a-z+]+:\/\/|^[^@/]+@/, "").replace(/\.git$/, ""),
+    url: pageRepo ? `${scheme}://${pageRepo}` : address.replace(/^([a-z+]+:\/\/)[^/]*@/, "$1"),
+    path: folder.join("/"),
+  };
+}
+
 // Instructions, skills and agents are filled in by settle().
 const target = (machine: string, tool: Tool): Target => ({
   id: `${machine}/${tool}`,
@@ -32,7 +71,7 @@ const target = (machine: string, tool: Tool): Target => ({
 });
 
 function file(path: string, status: DiffFile["status"], patch: string): DiffFile {
-  return { path, status, binary: false, patch: patch.trim() };
+  return { path, status, binary: false, patch: patch.trim(), mode: "" };
 }
 
 function initialState(now: number) {
@@ -261,7 +300,7 @@ function initialState(now: number) {
       commit: "c41f9e2",
       subject: "Give Claude Code (work) on linuxbox work.md",
       at: at(hour + 20 * minute),
-      by: "sam",
+      by: "you",
       machine: null,
       items: ["instructions/work.md"],
       kind: "assign",
@@ -272,7 +311,7 @@ function initialState(now: number) {
       commit: "8a6d0b7",
       subject: "Accept default.md from linuxbox",
       at: at(3 * hour),
-      by: "sam",
+      by: "you",
       machine: LINUXBOX,
       items: ["instructions/default.md"],
       kind: "accept",
@@ -283,7 +322,7 @@ function initialState(now: number) {
       commit: "5d02c8a",
       subject: "Roll back “Accept writing-prs from studio-mac”",
       at: at(day + 2 * hour),
-      by: "sam",
+      by: "you",
       machine: null,
       items: ["skills/writing-prs"],
       kind: "rollback",
@@ -305,7 +344,7 @@ function initialState(now: number) {
       commit: "b7e4410",
       subject: "Accept frontend-design from linuxbox",
       at: at(3 * day),
-      by: "sam",
+      by: "you",
       machine: LINUXBOX,
       items: ["skills/frontend-design"],
       kind: "accept",
@@ -316,7 +355,7 @@ function initialState(now: number) {
       commit: "2e7b310",
       subject: "Accept review from old-thinkpad",
       at: at(5 * day),
-      by: "sam",
+      by: "you",
       machine: THINKPAD,
       items: ["skills/review"],
       kind: "accept",
@@ -327,7 +366,7 @@ function initialState(now: number) {
       commit: "91c0aa6",
       subject: "Start the library from linuxbox",
       at: at(16 * day),
-      by: "sam",
+      by: "you",
       machine: LINUXBOX,
       items: ["instructions/default.md", "skills/review", "skills/unslop", "skills/writing-prs"],
       kind: "other",
@@ -653,7 +692,7 @@ function initialState(now: number) {
 +Ground every design in its subject before you choose a colour or a typeface.
 `,
         ),
-        { path: "skills/frontend-design/examples/cover.png", status: "added", binary: true, patch: "" },
+        { path: "skills/frontend-design/examples/cover.png", status: "added", binary: true, patch: "", mode: "" },
       ],
     },
     "2e7b310": {
@@ -783,12 +822,15 @@ export function createMockApi({ down = false } = {}): Api {
 
   const machineName = (id: string) => state.machines.find((machine) => machine.id === id)?.name ?? id;
 
-  const record = (entry: Pick<HistoryEntry, "subject" | "kind" | "items"> & { machine?: string }, diff: Diff = { files: [] }) => {
+  const record = (
+    entry: Pick<HistoryEntry, "subject" | "kind" | "items"> & Partial<Pick<HistoryEntry, "machine" | "by">>,
+    diff: Diff = { files: [] },
+  ) => {
     const commit = commitId();
     state.history.unshift({
       commit,
       at: new Date().toISOString(),
-      by: "sam",
+      by: "you",
       machine: null,
       rolledBack: false,
       first: false,
@@ -865,7 +907,7 @@ export function createMockApi({ down = false } = {}): Api {
     return settle(state);
   };
 
-  const acceptChange = (change: Change) => {
+  const acceptChange = (change: Change, by = "you") => {
     if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
     drop(change);
     if (change.kind === "skill" && !state.library.skills.some((skill) => skill.name === change.name)) {
@@ -890,6 +932,7 @@ export function createMockApi({ down = false } = {}): Api {
         kind: "accept",
         items: [change.item],
         machine: change.machine,
+        by,
       },
       { files: files.map((each) => ({ ...each, path: pathInLibrary(change, each.path) })) },
     );
@@ -960,7 +1003,7 @@ export function createMockApi({ down = false } = {}): Api {
               change.kind !== "manifest" &&
               change.checks.every((check) => check.ok),
           );
-          for (const change of ready) acceptChange(change);
+          for (const change of ready) acceptChange(change, "auto mode");
         }
         return state;
       }),
@@ -1012,16 +1055,16 @@ export function createMockApi({ down = false } = {}): Api {
 
     importLink: (url) =>
       respond(() => {
-        const match = /^https?:\/\/([^/]+\/[^/]+\/[^/]+)(?:\/(?:tree|blob)\/[^/]+\/(.+))?/.exec(url);
-        if (!match) throw new Error("That is not a link to a git repository. Paste the address of a skill's folder, like https://github.com/owner/repo/tree/main/skills/name.");
-        const [, repo = "", path = ""] = match;
+        const link = readLink(url);
+        if (!link) throw new Error("That is not a link to a git repository. Paste the address of a skill's folder, like https://github.com/owner/repo/tree/main/skills/name.");
+        const { repo, url: repoURL, path } = link;
         const name = path.split("/").filter(Boolean).at(-1) ?? repo.split("/").at(-1) ?? "skill";
         return waitHere({
           kind: "skill",
           item: `skills/${name}`,
           name,
           paths: ["SKILL.md", ".hangar-source.json"],
-          source: { url: `https://${repo}`, path, commit: commitId() },
+          source: { url: repoURL, path, commit: commitId() },
         });
       }),
 

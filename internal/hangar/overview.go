@@ -266,7 +266,7 @@ func onlyOrNil(only []string) []string {
 
 // history lists the newest accepted commits, newest first.
 func (d *Hangar) history(head string) []api.HistoryEntry {
-	format := "%x1e%H%x1f%s%x1f%aI%x1f%an%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f%P%x1f"
+	format := "%x1e%H%x1f%s%x1f%aI%x1f" + trailer("By") + "%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f%P%x1f"
 	out, err := d.repo.Run("log", "-n", "200", "--name-only", "--no-renames", "--format="+format, head)
 	entries := []api.HistoryEntry{}
 	if err != nil {
@@ -279,8 +279,13 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339, fields[2])
+		// Only the owner and auto mode decide. The git author is whoever set up the clone.
+		by := "you"
+		if strings.TrimSpace(fields[3]) == string(Auto) {
+			by = "auto mode"
+		}
 		entry := api.HistoryEntry{
-			Commit: fields[0], Subject: fields[1], At: at, By: fields[3],
+			Commit: fields[0], Subject: fields[1], At: at, By: by,
 			Kind: strings.TrimSpace(fields[4]), First: fields[7] == "", Items: []string{},
 		}
 		if entry.Kind == "" {
@@ -367,6 +372,10 @@ func (d *Hangar) diff(from, to, path string) (api.Diff, error) {
 				file.Status = "added"
 			case strings.HasPrefix(line, "deleted file mode"):
 				file.Status = "deleted"
+			case line == "new mode 100755":
+				file.Mode = "+x"
+			case line == "new mode 100644":
+				file.Mode = "-x"
 			case strings.HasPrefix(line, "Binary files"), strings.HasPrefix(line, "GIT binary patch"):
 				file.Binary = true
 			case strings.HasPrefix(line, "+++ b/"):

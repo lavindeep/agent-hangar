@@ -164,6 +164,7 @@ export interface HistoryEntry {
   commit: string;
   subject: string;
   at: string;
+  /** "you", or "auto mode" for an edit auto mode accepted. */
   by: string;
   /** Machine the change came from, when it came from one. */
   machine: string | null;
@@ -186,6 +187,8 @@ export interface DiffFile {
   binary: boolean;
   /** Unified diff hunks, starting at the first "@@" line. Empty for a binary file. */
   patch: string;
+  /** "+x" when the file becomes executable, "-x" when it stops, or "" for no change. */
+  mode: "" | "+x" | "-x";
 }
 
 /** Body of a failed request. */

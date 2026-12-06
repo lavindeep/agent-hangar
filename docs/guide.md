@@ -82,7 +82,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 ## Agents cannot accept
 
-`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. An agent runs as you, so a determined agent can get around both. The hook and the terminal check stop an agent that follows instructions.
+`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
 
 ## Give one tool or machine something different
 
@@ -106,7 +106,7 @@ To copy a skill from someone else's repository, paste a link in the **Import** s
 hangar import https://github.com/anthropics/skills/tree/main/skills/pdf
 ```
 
-The link can point at any branch, tag or commit, so a GitHub permalink works too. Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
+The link can point at any branch, tag or commit, so a GitHub permalink works too. A GitLab page link works the same way. For any other git address, add the skill's folder after `#`, like `git@example.com:owner/repo.git#skills/pdf`. Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
 
 In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer. A browser doesn't say which files are runnable, so on Linux and macOS a dropped file that starts with `#!` is made runnable. In auto mode, Agent Hangar accepts these like your own edits, once they pass every check and have not changed for 30 seconds.
 

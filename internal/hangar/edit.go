@@ -18,6 +18,7 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
 	"github.com/lavindeep/agent-hangar/internal/place"
+	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
 // sourceFile sits inside an imported skill and records where it came from and which
@@ -60,12 +61,12 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 // AssignInstructions sets which instructions file a scope reads. scope is default, tool,
 // machine or target, and an empty file clears the assignment.
 func (d *Hangar) AssignInstructions(scope, key, file string) error {
-	subject := fmt.Sprintf("Set instructions for %s %s to %s", scope, key, file)
+	subject := fmt.Sprintf("Set instructions for %s to %s", d.label(scope, key), file)
 	switch {
 	case scope == "default":
 		subject = "Set the default instructions to " + file
 	case file == "":
-		subject = fmt.Sprintf("Clear the instructions set for %s %s", scope, key)
+		subject = fmt.Sprintf("Clear the instructions set for %s", d.label(scope, key))
 	}
 	return d.editManifest(subject, func(m *manifest.Manifest, lib accepted) error {
 		if file != "" && !lib.Instructions[file] {
@@ -81,9 +82,14 @@ func (d *Hangar) AssignInstructions(scope, key, file string) error {
 // AssignOnly limits a skill or subagent to the targets matching any selector. An empty
 // list sends it everywhere.
 func (d *Hangar) AssignOnly(kind, name string, only []string) error {
-	subject := fmt.Sprintf("Send %s %s everywhere", kind, name)
+	subject := fmt.Sprintf("Send %s everywhere", name)
 	if len(only) > 0 {
-		subject = fmt.Sprintf("Limit %s %s to %s", kind, name, strings.Join(only, ", "))
+		labels := make([]string, len(only))
+		for i, selector := range only {
+			scope, key, _ := strings.Cut(selector, ":")
+			labels[i] = d.label(scope, key)
+		}
+		subject = fmt.Sprintf("Limit %s to %s", name, strings.Join(labels, ", "))
 	}
 	return d.editManifest(subject, func(m *manifest.Manifest, lib accepted) error {
 		known := lib.Skills[name]
@@ -95,6 +101,31 @@ func (d *Hangar) AssignOnly(kind, name string, only []string) error {
 		}
 		return m.SetOnly(kind, name, only)
 	})
+}
+
+// label names a tool, machine or target the way the owner knows it, for a history subject.
+func (d *Hangar) label(scope, key string) string {
+	switch scope {
+	case "tool":
+		if layout, known := tools.For(tools.Tool(key)); known {
+			return layout.Label
+		}
+	case "machine", "target":
+		machine, _, _ := strings.Cut(key, "/")
+		state, known := d.readState(machine)
+		if !known {
+			break
+		}
+		if scope == "machine" {
+			return state.Name
+		}
+		for _, target := range state.Targets {
+			if target.ID == key {
+				return target.Name + " on " + state.Name
+			}
+		}
+	}
+	return key
 }
 
 // SetMode switches between review, where a person accepts every change, and auto.
@@ -178,8 +209,8 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 		return errors.New("nothing was dropped")
 	}
 	name = strings.TrimSuffix(strings.TrimSpace(name), ".md")
-	if !safeName.MatchString(name) {
-		return fmt.Errorf("%q can't be a name. Use letters, digits, dots, dashes and underscores", name)
+	if problem := nameProblem(name); problem != "" {
+		return errors.New(problem)
 	}
 	release, err := d.lock()
 	if err != nil {
@@ -248,9 +279,43 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 	return err
 }
 
+// nameProblem says why name can't name a library item on every system, or returns "".
+func nameProblem(name string) string {
+	stem, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	device := len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && stem[3] >= '0' && stem[3] <= '9'
+	switch {
+	case !safeName.MatchString(name):
+		return fmt.Sprintf("%q can't be a name. Use letters, digits, dots, dashes and underscores", name)
+	case strings.HasSuffix(name, "."):
+		return fmt.Sprintf("%q ends with a dot, which Windows drops from a name. Pick a name without one", name)
+	case device || stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL":
+		return fmt.Sprintf("%q is reserved on Windows. Pick another name", name)
+	}
+	return ""
+}
+
 func (d *Hangar) mustBeNew(item string) error {
 	if d.rev(d.head()+":"+item) != "" {
 		return fmt.Errorf("%s is already in the library. Edit it in place, and the edit will wait here for you", item)
+	}
+	// macOS and Windows read two names that differ only in letter case as one name.
+	dir, base := path.Split(item)
+	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "--name-only", "-z", d.head(), "--", dir)
+	if err != nil {
+		return err
+	}
+	others := strings.Split(string(listing), "\x00")
+	entries, err := os.ReadDir(d.libraryPath(dir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, entry := range entries {
+		others = append(others, dir+entry.Name())
+	}
+	for _, other := range others {
+		if name := path.Base(other); name != base && strings.EqualFold(name, base) {
+			return fmt.Errorf("%s differs from %s only in letter case, which macOS and Windows read as the same name. Pick another name", item, dir+name)
+		}
 	}
 	if _, err := os.Lstat(d.libraryPath(item)); err == nil {
 		return fmt.Errorf("%s is already waiting for your review on this machine", item)
@@ -290,16 +355,21 @@ func commonFolder(files map[string][]byte) string {
 // clone, records the commit it was copied at, and leaves it waiting for review. link is a
 // repository address, optionally a GitHub page address that points at a folder in it.
 func (d *Hangar) ImportLink(link string) (string, error) {
-	repoURL, tree, folder, err := parseLink(link)
+	repoURL, tree, refType, folder, err := parseLink(link)
 	if err != nil {
 		return "", err
 	}
-	ref, inTree, err := findRef(repoURL, tree)
+	ref, inTree, format, err := findRef(repoURL, tree, refType)
 	if err != nil {
 		return "", err
 	}
-	if folder == "" {
+	// A page address names its own folder, even the top. What follows # there is a place on
+	// the page, such as #readme.
+	if tree != "" {
 		folder = inTree
+	}
+	if folder, err = insideRepository(folder); err != nil {
+		return "", err
 	}
 	temp, err := os.MkdirTemp("", "hangar-import-*")
 	if err != nil {
@@ -313,14 +383,14 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	rev := "HEAD"
 	if ref == "" {
 		_, err = (gitx.Repo{}).Run("clone", "--quiet", "--depth", "1", "--no-checkout", "--", repoURL, temp)
-	} else if _, err = src.Run("init", "--quiet", "--object-format=sha1"); err == nil {
-		// git clone --branch takes neither a commit nor a full ref, so a GitHub link's ref is
-		// fetched. GitHub serves only SHA-1 repositories.
+	} else if _, err = src.Run("init", "--quiet", "--object-format="+format); err == nil {
+		// git clone --branch takes neither a commit nor a full ref, so a page link's ref is
+		// fetched, into a repository of the same object format as the one it comes from.
 		_, err = src.Run("fetch", "--quiet", "--depth", "1", "--", repoURL, ref)
 		rev = "FETCH_HEAD"
 	}
 	if err != nil {
-		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+		return "", fetchFailed(repoURL, err)
 	}
 	commit, err := src.Run("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
@@ -353,8 +423,8 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		if !found || !under || len(fields) != 4 || (fields[0] != "100644" && fields[0] != "100755") {
 			continue
 		}
-		if dir, base, nested := strings.Cut(rel, "/"); nested && base == "SKILL.md" {
-			inside = append(inside, dir)
+		if rel != "SKILL.md" && path.Base(rel) == "SKILL.md" {
+			inside = append(inside, prefix+path.Dir(rel))
 		}
 		local, copied := importPath(rel)
 		if !copied {
@@ -368,10 +438,15 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		}
 	}
 	if skillBlob == "" {
-		if len(inside) > 0 {
-			return "", fmt.Errorf("that folder holds %d skills: %s. Paste a link to one of them", len(inside), strings.Join(inside, ", "))
+		switch {
+		case len(inside) == 1:
+			return "", fmt.Errorf("there is no SKILL.md at that link. The one below it is in %s. Import %s instead", inside[0], linkTo(repoURL, tree != "", commit, inside[0]))
+		case len(inside) > 10:
+			return "", fmt.Errorf("that folder holds %d skills: %s and %d more. A link such as %s imports one of them", len(inside), strings.Join(inside[:10], ", "), len(inside)-10, linkTo(repoURL, tree != "", commit, inside[0]))
+		case len(inside) > 1:
+			return "", fmt.Errorf("that folder holds %d skills: %s. A link such as %s imports one of them", len(inside), strings.Join(inside, ", "), linkTo(repoURL, tree != "", commit, inside[0]))
 		}
-		return "", errors.New("there is no SKILL.md at that link, so it isn't a skill")
+		return "", errors.New("there is no SKILL.md at that link or in any folder under it, so it holds no skill. Paste a link to the folder that holds the skill's SKILL.md")
 	}
 	if total > scanLimit {
 		return "", fmt.Errorf("that skill holds more than %d MiB of files, the most Agent Hangar copies", scanLimit>>20)
@@ -381,11 +456,22 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		return "", fmt.Errorf("couldn't read %s: %w", repoURL, err)
 	}
 	name := path.Base(folder)
-	if folder == "" || !safeName.MatchString(name) {
+	if folder == "" || nameProblem(name) != "" {
 		name = checks.Frontmatter(skillFile)["name"]
 	}
 	if !safeName.MatchString(name) {
-		return "", fmt.Errorf("couldn't work out the skill's name from %s", link)
+		given := fmt.Sprintf("its SKILL.md names it %q", name)
+		if name == "" {
+			given = "its SKILL.md gives no name"
+		}
+		if folder != "" {
+			given = fmt.Sprintf("its folder is %q and %s", path.Base(folder), given)
+		}
+		return "", fmt.Errorf("the skill has no name the library can use: %s. A name starts with an ASCII letter or digit, then may also hold dots, dashes and underscores. In a copy of the repository, put such a name on the name: line of its SKILL.md, commit it, and import from the copy", given)
+	}
+	// A folder name that fails here was swapped for the SKILL.md name above, so SKILL.md is what to fix.
+	if problem := nameProblem(name); problem != "" {
+		return "", fmt.Errorf("%s. In a copy of the repository, put that name on the name: line of its SKILL.md, commit it, and import from the copy", problem)
 	}
 	release, err := d.lock()
 	if err != nil {
@@ -480,59 +566,128 @@ func within(target, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// parseLink splits a link into a repository address, the "ref/folder" part of a GitHub
-// page address like github.com/owner/repo/tree/main/skills/pdf, and a folder given as
-// "address#folder", which works for any git host.
-func parseLink(link string) (repoURL, tree, folder string, err error) {
-	link = strings.TrimSpace(link)
-	if link == "" {
-		return "", "", "", errors.New("paste a link to a skill in a git repository")
-	}
-	if strings.HasPrefix(link, "-") {
-		return "", "", "", fmt.Errorf("%q isn't a repository address", link)
-	}
-	link, folder, _ = strings.Cut(link, "#")
-	parsed, parseErr := url.Parse(link)
-	if parseErr == nil && parsed.Host == "github.com" {
-		parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
-		if len(parts) < 2 {
-			return "", "", "", fmt.Errorf("%s doesn't name a repository", link)
-		}
-		repoURL = "https://github.com/" + parts[0] + "/" + strings.TrimSuffix(parts[1], ".git")
-		if len(parts) >= 4 && (parts[2] == "tree" || parts[2] == "blob") {
-			rest := parts[3:]
-			if parts[2] == "blob" && len(rest) > 1 {
-				rest = rest[:len(rest)-1] // a link to SKILL.md itself
-			}
-			tree = strings.Join(rest, "/")
-		}
-		return repoURL, tree, strings.Trim(folder, "/"), nil
-	}
-	return link, "", strings.Trim(folder, "/"), nil
+// fetchFailed says what to check when git couldn't reach a repository.
+func fetchFailed(repoURL string, err error) error {
+	return fmt.Errorf("couldn't fetch %s. Check the address. For a private repository, Agent Hangar uses git's own login, so make sure git on this machine can clone it: %w", repoURL, err)
 }
 
-// findRef splits "ref/folder" from a GitHub page address into a ref to fetch and a folder.
+// gitlabPage finds the first "/-/tree/" or "/-/blob/", which GitLab puts between the
+// repository and the page, as in group/repo/-/tree/main/skills/pdf.
+var gitlabPage = regexp.MustCompile(`(?s)^(.+?)/-/((?:tree|blob)/.+)$`)
+
+var fullCommit = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// parseLink splits a link into a repository address, the "ref/folder" part of a GitHub or
+// GitLab page address like github.com/owner/repo/tree/main/skills/pdf or
+// gitlab.com/group/repo/-/tree/main/skills/pdf, and a folder given as "address#folder",
+// which works for any git address. refType is GitLab's ?ref_type=heads or tags, which says
+// whether the page shows a branch or a tag.
+func parseLink(link string) (repoURL, tree, refType, folder string, err error) {
+	link = strings.TrimSpace(link)
+	if link == "" {
+		return "", "", "", "", errors.New("paste a link to a skill in a git repository")
+	}
+	if strings.HasPrefix(link, "-") {
+		return "", "", "", "", fmt.Errorf("%q isn't a repository address", link)
+	}
+	link, folder, _ = strings.Cut(link, "#")
+	repoURL, page := link, ""
+	parsed, parseErr := url.Parse(link)
+	if parseErr == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") {
+		host := strings.TrimPrefix(strings.ToLower(parsed.Host), "www.")
+		urlPath := strings.Trim(parsed.Path, "/")
+		if host == "github.com" {
+			parts := strings.SplitN(urlPath, "/", 3)
+			if len(parts) < 2 {
+				return "", "", "", "", fmt.Errorf("%s doesn't name a repository", link)
+			}
+			repoURL = "https://github.com/" + parts[0] + "/" + strings.TrimSuffix(parts[1], ".git")
+			if len(parts) == 3 {
+				page = parts[2]
+			}
+		}
+		if match := gitlabPage.FindStringSubmatch(urlPath); match != nil && host != "github.com" {
+			repoURL = (&url.URL{Scheme: parsed.Scheme, User: parsed.User, Host: parsed.Host, Path: "/" + match[1]}).String()
+			page, refType = match[2], strings.ToLower(parsed.Query().Get("ref_type"))
+			if refType != "heads" && refType != "tags" {
+				refType = "" // GitLab reads any other value as no ref_type
+			}
+		}
+	}
+	if kind, rest, found := strings.Cut(page, "/"); found && (kind == "tree" || kind == "blob") {
+		parts := strings.Split(rest, "/")
+		if kind == "blob" && len(parts) > 1 {
+			parts = parts[:len(parts)-1] // a link to SKILL.md itself
+		}
+		tree = strings.Join(parts, "/")
+	}
+	return repoURL, tree, refType, folder, nil
+}
+
+// insideRepository cleans a folder named in a link. "." and "" both mean the top.
+func insideRepository(folder string) (string, error) {
+	folder = path.Clean("./" + strings.Trim(folder, "/"))
+	switch {
+	case folder == ".":
+		return "", nil
+	case folder == ".." || strings.HasPrefix(folder, "../"):
+		return "", fmt.Errorf("%s is outside the repository. Name a folder inside it, like #skills/pdf", folder)
+	}
+	return folder, nil
+}
+
+// linkTo is a link to dir in the repository. A page link names the commit that was read,
+// since a branch name followed by a folder can read as a longer tag. The closing slash
+// keeps a space at the end of dir.
+func linkTo(repoURL string, page bool, commit, dir string) string {
+	link, err := url.Parse(repoURL)
+	if !page || err != nil {
+		return repoURL + "#" + dir + "/"
+	}
+	if link.Host == "github.com" {
+		link.Path += "/tree/" + commit + "/" + dir
+	} else {
+		link.Path += "/-/tree/" + commit + "/" + dir
+	}
+	return link.String()
+}
+
+// findRef splits "ref/folder" from a page address into a ref to fetch and a folder.
 // A branch or tag name can hold slashes, so the longest one the repository has that starts
 // tree wins, and a branch beats a tag of the same name, as in git clone --branch. Otherwise
 // the first part is the ref, which can be a commit. An empty tree means the default branch.
-func findRef(repoURL, tree string) (ref, folder string, err error) {
+// refType "heads" or "tags" keeps only branches or only tags. format is the repository's
+// object format, read from the length of the ids it lists.
+func findRef(repoURL, tree, refType string) (ref, folder, format string, err error) {
 	if tree == "" {
-		return "", "", nil
+		return "", "", "", nil
+	}
+	// A full commit id is that commit, before any branch or tag, as GitLab reads it.
+	if first, rest, _ := strings.Cut(tree, "/"); refType == "" && fullCommit.MatchString(first) {
+		format = "sha1"
+		if len(first) == 64 {
+			format = "sha256"
+		}
+		return first, rest, format, nil
 	}
 	refs, err := (gitx.Repo{}).Run("ls-remote", "--refs", "--", repoURL)
 	if err != nil {
-		return "", "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+		return "", "", "", fetchFailed(repoURL, err)
 	}
 	ref, folder, _ = strings.Cut(tree, "/")
+	format = "sha1"
 	best, bestIsBranch := "", false
 	for _, line := range strings.Split(refs, "\n") {
-		_, full, _ := strings.Cut(line, "\t")
+		id, full, _ := strings.Cut(line, "\t")
+		if len(id) == 64 {
+			format = "sha256"
+		}
 		name, branch := strings.CutPrefix(full, "refs/heads/")
 		tag := false
 		if !branch {
 			name, tag = strings.CutPrefix(full, "refs/tags/")
 		}
-		if !(branch || tag) || !strings.HasPrefix(tree+"/", name+"/") {
+		if !(branch || tag) || (refType == "heads" && !branch) || (refType == "tags" && !tag) || !strings.HasPrefix(tree+"/", name+"/") {
 			continue
 		}
 		if len(name) > len(best) || (len(name) == len(best) && branch && !bestIsBranch) {
@@ -540,5 +695,10 @@ func findRef(repoURL, tree string) (ref, folder string, err error) {
 			ref, folder = full, strings.TrimPrefix(tree[len(name):], "/")
 		}
 	}
-	return ref, folder, nil
+	// Fetching the first part as it stands could find a branch where the page showed a tag.
+	if best == "" && refType != "" {
+		kind := map[string]string{"heads": "branch", "tags": "tag"}[refType]
+		return "", "", "", fmt.Errorf("%s has no %s that this link names. It may have been deleted or renamed. Copy the link again from the repository's page", repoURL, kind)
+	}
+	return ref, folder, format, nil
 }

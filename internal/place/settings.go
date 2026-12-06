@@ -28,7 +28,9 @@ type Settings struct {
 }
 
 func (s *Settings) problem(format string, args ...any) {
-	s.Problems = append(s.Problems, fmt.Sprintf(format, args...))
+	if message := fmt.Sprintf(format, args...); !slices.Contains(s.Problems, message) {
+		s.Problems = append(s.Problems, message)
+	}
 }
 
 func (s *Settings) write(path string, content []byte, existed bool) bool {
@@ -459,23 +461,28 @@ type TOMLEdit struct {
 
 // TOML makes each edit to a TOML file and writes it once. An edit with a step that would
 // break the file, such as a key the owner keeps in an inline table, is reported and left out.
-func (s *Settings) TOML(path string, edits ...TOMLEdit) {
+// It returns false when it reported a problem, so a caller can stop even when the problem
+// repeats one already reported.
+func (s *Settings) TOML(path string, edits ...TOMLEdit) bool {
 	if IsLink(path) {
 		s.problem("%s is a link, so Agent Hangar won't write through it.", s.Placer.Show(path))
-		return
+		return false
 	}
 	original, existed, ok := s.read(path)
 	if !ok {
-		return
+		return false
 	}
+	// Windows editors can start a file with a byte order mark, which TOML doesn't allow.
+	// It is set aside while editing and put back on write.
+	body, marked := bytes.CutPrefix(original, []byte("\xef\xbb\xbf"))
 	current := map[string]any{}
-	if err := toml.Unmarshal(original, &current); err != nil {
+	if err := toml.Unmarshal(body, &current); err != nil {
 		s.problem("%s isn't valid TOML, so Agent Hangar left it alone. Fix it by hand.", s.Placer.Show(path))
-		return
+		return false
 	}
-	start := string(original)
-	text := start
+	text := string(body)
 	var done []TOMLEntry
+	ok = true
 	for _, edit := range edits {
 		next, after, held, unwritable, failed := editTOML(text, current, done, edit)
 		if len(unwritable) > 0 {
@@ -487,13 +494,18 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 				strings.Join(failed, ", "), s.Placer.Show(path), edit.Name)
 		}
 		if len(unwritable) > 0 || len(failed) > 0 {
+			ok = false
 			continue
 		}
 		text, current, done = next, after, held
 	}
-	if text != start {
-		s.write(path, []byte(text), existed)
+	if text != string(body) {
+		if marked {
+			text = "\xef\xbb\xbf" + text
+		}
+		ok = s.write(path, []byte(text), existed) && ok
 	}
+	return ok
 }
 
 // editTOML makes one edit to text, whose parsed form is current. Every step is checked by
@@ -779,7 +791,7 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 		if !ok {
 			return
 		}
-		if err := toml.Unmarshal(original, &config); err != nil {
+		if err := toml.Unmarshal(bytes.TrimPrefix(original, []byte("\xef\xbb\xbf")), &config); err != nil {
 			s.problem("%s isn't valid TOML, so Agent Hangar left it and %s alone. Fix it by hand, then run hangar uninstall again.", s.Placer.Show(configPath), s.Placer.Show(hooksPath))
 			return
 		}
@@ -796,8 +808,7 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 				}
 			}
 		}
-		before := len(s.Problems)
-		if s.TOML(configPath, TOMLEdit{Name: "the trust records for its hooks", Drop: drop, Set: carried}); len(s.Problems) > before {
+		if !s.TOML(configPath, TOMLEdit{Name: "the trust records for its hooks", Drop: drop, Set: carried}) {
 			return
 		}
 	}

@@ -258,6 +258,11 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 			{Event: "PreToolUse", Matcher: "Bash|PowerShell", Command: exe + " hook guard --tool " + string(tool), Timeout: 10},
 		}
 	}
+	for _, file := range sortedKeys(lib.Settings) {
+		if file != "claude.json" && file != "codex.toml" {
+			settings.Problems = append(settings.Problems, fmt.Sprintf("settings/%s in the library isn't a file Agent Hangar applies, so no tool gets it. Shared settings go in settings/claude.json or settings/codex.toml.", file))
+		}
+	}
 	for _, t := range targets {
 		hooks := hookFor(t.Layout.Tool)
 		switch t.Layout.Tool {
@@ -268,10 +273,9 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 			shared, _ := readSettings("codex.toml")
 			settings.Codex(filepath.Join(t.Dir, "hooks.json"), filepath.Join(t.Dir, "config.toml"), shared, hooks)
 		case tools.Antigravity:
+			// apply already reports a linked config folder, because the skills folder is in it.
 			path := filepath.Join(t.Dir, "config", "hooks.json")
-			if blocked := d.placer.ForeignParent(t.Dir, path); blocked != "" {
-				settings.Problems = append(settings.Problems, fmt.Sprintf("%s links to %s, so Agent Hangar won't write into it.", d.placer.Show(blocked), place.LinkTarget(blocked)))
-			} else if hooks != nil {
+			if d.placer.ForeignParent(t.Dir, path) == "" && hooks != nil {
 				settings.AntigravityHooks(path, hooks)
 			}
 		}
@@ -338,6 +342,12 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 				}
 			}
 		}
+		first, known := l.Seen[item]
+		if !known {
+			first = noticed{At: now, Base: d.rev(head + ":" + item)}
+		}
+		p.Since, p.Base = first.At, first.Base
+		seen[item] = first
 		files := readFiles(root, item)
 		// An edit is judged on the files it touched. An accepted file is not judged again.
 		changed := map[string]bool{}
@@ -383,7 +393,11 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 			}
 			p.Checks = append(p.Checks, api.Check{Name: "settings", OK: false, Detail: detail})
 		}
-		if p.Origin == "edit" && changed[item+"/"+sourceFile] {
+		// An item new to the library with a source record is an import, even when an ignore
+		// rule keeps git from listing the record.
+		record, err := os.Lstat(filepath.Join(root, sourceFile))
+		recorded := err == nil && record.Mode().IsRegular()
+		if p.Origin == "edit" && (changed[item+"/"+sourceFile] || (first.Base == "" && recorded)) {
 			p.Checks = append(p.Checks, api.Check{Name: "import", OK: false, Detail: importNote(filepath.Join(root, sourceFile))})
 		}
 		if p.Origin == "found" && p.Held {
@@ -391,12 +405,6 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 				p.Files = append(p.Files, api.FileChange{Path: file.Path, Status: "added"})
 			}
 		}
-		first, known := l.Seen[item]
-		if !known {
-			first = noticed{At: now, Base: d.rev(head + ":" + item)}
-		}
-		p.Since, p.Base = first.At, first.Base
-		seen[item] = first
 		p.LiveOn = orEmpty(p.LiveOn)
 		out = append(out, *p)
 	}

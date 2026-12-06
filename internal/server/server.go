@@ -35,8 +35,8 @@ type Server struct {
 	hosts func() []string
 	token string
 	// One change or sync at a time. The engine also holds a file lock against other processes.
-	// Reads take neither, so the dashboard answers while a sync waits on the network. The
-	// engine replaces each file whole, so a read sees it before or after a change.
+	// Other reads take neither, so the dashboard answers while a sync waits on the network.
+	// The engine replaces each file whole, so a read sees it before or after a change.
 	mu sync.Mutex
 }
 
@@ -145,7 +145,12 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	get("/api/overview", func(*http.Request) (any, error) { return s.d.Overview(), nil })
-	get("/api/changes/diff", func(r *http.Request) (any, error) { return s.d.ChangeDiff(r.URL.Query().Get("id")) })
+	get("/api/changes/diff", func(r *http.Request) (any, error) {
+		// This machine's diff surveys its tool folders, so it waits for a sync.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.d.ChangeDiff(r.URL.Query().Get("id"))
+	})
 	get("/api/history/diff", func(r *http.Request) (any, error) { return s.d.HistoryDiff(r.URL.Query().Get("commit")) })
 	get("/api/library/file", func(r *http.Request) (any, error) { return s.d.File(r.URL.Query().Get("path")) })
 

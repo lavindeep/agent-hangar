@@ -301,6 +301,28 @@ func TestDiscardFromAnotherMachineRestoresAndBacksUp(t *testing.T) {
 	}
 }
 
+func TestDiscardRemovesAStagedNewFile(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	// The second name matches the first as a git pattern, and must be left alone.
+	for _, name := range []string{"draft[1].md", "draft1.md"} {
+		write(t, filepath.Join(a.Folder(), "instructions", name), "A new draft.\n")
+		run(t, a.Folder(), "git", "add", "--", "instructions/"+name)
+	}
+	a.sync()
+	id := ChangeID(a.MachineID(), "instructions/draft[1].md")
+	a.must(a.Discard([]string{id}, nil))
+	if _, waiting := a.changes()[id]; waiting {
+		t.Fatal("the discarded file still waits")
+	}
+	if _, err := os.Stat(filepath.Join(a.Folder(), "instructions", "draft[1].md")); err == nil {
+		t.Fatal("the discarded file is still in the library clone")
+	}
+	if _, waiting := a.changes()[ChangeID(a.MachineID(), "instructions/draft1.md")]; !waiting {
+		t.Fatal("discarding one file removed another")
+	}
+}
+
 func TestAMachinesOwnVersionIsNeverOverwritten(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
@@ -325,6 +347,30 @@ func TestAMachinesOwnVersionIsNeverOverwritten(t *testing.T) {
 	b.sync()
 	if _, offered := b.changes()[id]; !offered {
 		t.Fatal("offering it again should bring the choice back")
+	}
+}
+
+func TestAKeptSkillStaysTheMachinesOwnWhenTheLibraryCatchesUp(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	mine := strings.Replace(skill, "Read the diff first.", "Read the tests first.", 1)
+	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": mine})
+	a.sync()
+	a.must(a.KeepLocal([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+	b.sync()
+
+	// The library takes the same text from alpha, then moves on.
+	for _, text := range []string{mine, mine + "A later library edit.\n"} {
+		write(t, a.path(".claude/skills/review/SKILL.md"), text)
+		a.sync()
+		a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+		b.sync()
+	}
+	if b.isLink(".claude/skills/review") {
+		t.Fatal("beta's kept skill became a link into the library")
+	}
+	if got := b.read(".claude/skills/review/SKILL.md"); got != mine {
+		t.Fatalf("beta's kept skill changed: %q", got)
 	}
 }
 
@@ -458,6 +504,28 @@ func TestRollbackUndoesOneChangeAndKeepsLaterOnes(t *testing.T) {
 	for _, entry := range overview.History {
 		if entry.Commit == bad && !entry.RolledBack {
 			t.Fatal("history should mark the commit as rolled back")
+		}
+	}
+}
+
+func TestRollingBackARollbackShowsTheChangeAsActive(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nSkip the tests.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
+	accepted := a.Overview().History[0].Commit
+	a.must(a.Rollback(accepted))
+	rollback := a.Overview().History[0].Commit
+	a.must(a.Rollback(rollback))
+
+	history := a.Overview().History
+	if len(history) < 3 || history[1].Commit != rollback || history[2].Commit != accepted {
+		t.Fatalf("history should list the acceptance and both rollbacks, got %+v", history)
+	}
+	for _, entry := range history {
+		if want := entry.Commit == rollback; entry.RolledBack != want {
+			t.Fatalf("%s should show rolled back: %v, got %v", entry.Subject, want, entry.RolledBack)
 		}
 	}
 }

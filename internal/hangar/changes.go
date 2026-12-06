@@ -159,13 +159,30 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
 		}
 	}
+	// The index goes back too, so a file staged with git add doesn't stay behind. The
+	// path is literal, so a name like draft[1].md doesn't also match draft1.md.
+	literal := ":(literal)" + p.Item
+	if _, err := d.repo.Run("reset", "--quiet", "HEAD", "--", literal); err != nil {
+		return err
+	}
 	if d.rev(d.head()+":"+p.Item) != "" {
-		if _, err := d.repo.Run("checkout", "--quiet", "HEAD", "--", p.Item); err != nil {
+		if _, err := d.repo.Run("checkout", "--quiet", "HEAD", "--", literal); err != nil {
 			return err
 		}
 	}
-	_, err := d.repo.Run("clean", "-fdq", "--", p.Item)
-	return err
+	if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
+		return err
+	}
+	edits, err := d.localEdits()
+	if err != nil {
+		return err
+	}
+	for _, entry := range edits {
+		if itemOf(entry.Path) == p.Item {
+			return fmt.Errorf("%s still differs from the library after the discard. It is saved in the backup", entry.Path)
+		}
+	}
+	return nil
 }
 
 // keepHere stops offering a file this machine has of its own. It stays where it is.

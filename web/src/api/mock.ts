@@ -30,8 +30,16 @@ function readLink(url: string) {
   const [pagePath = ""] = address.split("?");
   const page =
     /^https?:\/\/(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+(?:\/(.*))?)?\/?$/.exec(pagePath) ??
-    /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/.exec(pagePath);
-  const parts = (page?.[3] ?? "").split("/").filter(Boolean);
+    // An address that ends in .git is a clone address, even if its path holds /-/tree/.
+    (pagePath.endsWith(".git") ? null : /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/.exec(pagePath));
+  // The engine reads a page's path with its escapes decoded, so c%23sharp is c#sharp.
+  let inAddress = page?.[3] ?? "";
+  try {
+    inAddress = decodeURIComponent(inAddress);
+  } catch {
+    // A broken escape stays as it is.
+  }
+  const parts = inAddress.split("/").filter(Boolean);
   const inPage = (page?.[2] === "blob" ? parts.slice(0, -1) : parts).join("/");
   // A page address names its own folder, even the top. "." is the top too.
   const named = page?.[2] ? inPage : fragment;
@@ -40,9 +48,13 @@ function readLink(url: string) {
     if (part === ".." && !folder.pop()) throw new Error(`${named} is outside the repository. Name a folder inside it, like #skills/pdf.`);
     if (part && part !== "." && part !== "..") folder.push(part);
   }
+  // A GitHub page's repository is always https://github.com/owner/repo. A GitLab page keeps its
+  // scheme. The login before @ isn't shown, as the engine shows a source.
+  const pageRepo = page?.[1]?.replace(/^[^/]*@/, "");
+  const scheme = pageRepo?.startsWith("github.com/") ? "https" : pagePath.split(":")[0];
   return {
-    repo: page?.[1] ?? address.replace(/^[a-z+]+:\/\/|^[^@/]+@/, "").replace(/\.git$/, ""),
-    url: page ? `https://${page[1]}` : address,
+    repo: pageRepo ?? address.replace(/^[a-z+]+:\/\/|^[^@/]+@/, "").replace(/\.git$/, ""),
+    url: pageRepo ? `${scheme}://${pageRepo}` : address.replace(/^(https?:\/\/)[^/]*@/, "$1"),
     path: folder.join("/"),
   };
 }

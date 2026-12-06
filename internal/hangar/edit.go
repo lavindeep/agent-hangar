@@ -594,7 +594,8 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 				page = parts[2]
 			}
 		}
-		if match := gitlabPage.FindStringSubmatch(urlPath); match != nil && host != "github.com" {
+		// An address that ends in .git is a clone address, even if its path holds /-/tree/.
+		if match := gitlabPage.FindStringSubmatch(urlPath); match != nil && host != "github.com" && !strings.HasSuffix(urlPath, ".git") {
 			repoURL = (&url.URL{Scheme: parsed.Scheme, User: parsed.User, Host: parsed.Host, Path: "/" + match[1]}).String()
 			page, refType = match[2], parsed.Query().Get("ref_type")
 		}
@@ -645,8 +646,8 @@ func linkTo(repoURL string, page bool, commit, dir string) string {
 // A branch or tag name can hold slashes, so the longest one the repository has that starts
 // tree wins, and a branch beats a tag of the same name, as in git clone --branch. Otherwise
 // the first part is the ref, which can be a commit. An empty tree means the default branch.
-// A tree that starts with refs/ names a full ref. format is the repository's object format,
-// read from the length of the ids it lists.
+// The tree can also start with a full ref. format is the repository's object format, read
+// from the length of the ids it lists.
 func findRef(repoURL, tree string) (ref, folder, format string, err error) {
 	if tree == "" {
 		return "", "", "", nil
@@ -668,15 +669,15 @@ func findRef(repoURL, tree string) (ref, folder, format string, err error) {
 		if !branch {
 			name, tag = strings.CutPrefix(full, "refs/tags/")
 		}
-		if strings.HasPrefix(tree, "refs/") {
-			name = full
-		}
-		if !(branch || tag) || !strings.HasPrefix(tree+"/", name+"/") {
+		if !(branch || tag) {
 			continue
 		}
-		if len(name) > len(best) || (len(name) == len(best) && branch && !bestIsBranch) {
-			best, bestIsBranch = name, branch
-			ref, folder = full, strings.TrimPrefix(tree[len(name):], "/")
+		// A GitLab ?ref_type makes the tree start with the full ref.
+		for _, given := range []string{name, full} {
+			if strings.HasPrefix(tree+"/", given+"/") && (len(given) > len(best) || (len(given) == len(best) && branch && !bestIsBranch)) {
+				best, bestIsBranch = given, branch
+				ref, folder = full, strings.TrimPrefix(tree[len(given):], "/")
+			}
 		}
 	}
 	return ref, folder, format, nil

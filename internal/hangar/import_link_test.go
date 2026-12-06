@@ -15,6 +15,7 @@ func TestALinkCanBeAnyPageAddressPeopleCopy(t *testing.T) {
 		"https://gitlab.com/group/sub/repo/-/tree/main/skills/pdf":           {"https://gitlab.com/group/sub/repo", "main/skills/pdf"},
 		"https://gitlab.com/group/repo/-/blob/main/skills/pdf/SKILL.md":      {"https://gitlab.com/group/repo", "main/skills/pdf"},
 		"https://github.com/owner/repo/tree/main/skills/-/pdf":               {"https://github.com/owner/repo", "main/skills/-/pdf"},
+		"https://git.example/team/-/tree/legacy.git":                         {"https://git.example/team/-/tree/legacy.git", ""},
 		"https://git.example/team/-/repo.git":                                {"https://git.example/team/-/repo.git", ""},
 		"https://gitlab.com/g/repo/-/blob/main/examples/-/tree/pdf/SKILL.md": {"https://gitlab.com/g/repo", "main/examples/-/tree/pdf"},
 		"https://alice@git.example/team/repo/-/tree/main/skills/pdf":         {"https://alice@git.example/team/repo", "main/skills/pdf"},
@@ -111,5 +112,17 @@ func TestAGitLabLinkToATagReadsTheTag(t *testing.T) {
 			t.Errorf("importing with %q copied %q, %v, want it to say %q", query, got, err, want)
 		}
 		a.must(a.Discard([]string{ChangeID(a.MachineID(), "skills/pdf")}, nil))
+	}
+}
+
+func TestABranchNamedLikeAFullRefStillImports(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	repo := w.sourceRepo(map[string]string{"skills/pdf/SKILL.md": "---\nname: pdf\ndescription: Read PDFs.\n---\n"})
+	run(t, repo, "git", "branch", "refs/release")
+	site := fakeSite(t, repo, "https://github.com/hangar-test/")
+
+	if name, err := a.ImportLink(site + "/tree/refs/release/skills/pdf"); err != nil || name != "pdf" {
+		t.Errorf("a link to the branch refs/release imported %q, %v, want pdf", name, err)
 	}
 }

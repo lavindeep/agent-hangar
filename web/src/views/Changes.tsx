@@ -55,7 +55,7 @@ export function Changes({ selected }: { selected: string | null }) {
   // decided under them unseen.
   const gone = selected !== null && !picked ? goneTitle(selected, hangar) : null;
   const sent = gone && lastSeen.current?.id === selected && lastSeen.current.request ? lastSeen.current : null;
-  const reason = sent ? carriedOut(sent, hangar) : decidedElsewhere;
+  const reason = sent ? requestSent(sent, hangar) : decidedElsewhere;
   const shown = picked ?? (gone ? undefined : changes[0]);
   // The address names the change on screen, so the page moves on from it and tells when it goes.
   const wide = useMedia(wideQuery);
@@ -132,7 +132,8 @@ export function Changes({ selected }: { selected: string | null }) {
 }
 
 const goneTitle = (id: string, index: Index) => {
-  const [machine = "", item = id] = id.split(":");
+  const at = id.indexOf(":");
+  const [machine, item] = at < 0 ? ["", id] : [id.slice(0, at), id.slice(at + 1)];
   // Named as the list names it: a subagent goes without its .md.
   const name = item.replace(/^agents\/(.+)\.md$/, "$1").split("/").at(-1);
   return `${name} from ${machineName(machine, index)} no longer waits`;
@@ -140,11 +141,12 @@ const goneTitle = (id: string, index: Index) => {
 
 const decidedElsewhere = "It was decided somewhere else, such as another dashboard, a terminal or auto mode.";
 
-const carriedOut = (change: Change, index: Index) => {
+// The page knows only that the request went out. The machine may still be off.
+const requestSent = (change: Change, index: Index) => {
   const origin = machineName(change.machine, index);
   return change.request === "discard"
-    ? `${origin} carried out the discard sent to it, and is back on the library's version.`
-    : `${origin} carried out the request sent to it, and keeps this to itself.`;
+    ? `A discard was sent to ${origin}, which goes back to the library's version when it syncs.`
+    : `${origin} was asked to keep this to itself, which takes effect when it syncs.`;
 };
 
 const isNewFile = (change: Change) =>

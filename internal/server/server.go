@@ -238,10 +238,14 @@ func (s *Server) Handler() http.Handler {
 			if err != nil {
 				return err
 			}
-			content, err := io.ReadAll(io.LimitReader(file, 8<<20))
+			const limit = 8 << 20
+			content, err := io.ReadAll(io.LimitReader(file, limit+1))
 			file.Close()
 			if err != nil {
 				return err
+			}
+			if len(content) > limit {
+				return fmt.Errorf("nothing was imported, because %s is larger than 8 MiB", name)
 			}
 			files[name] = content
 		}

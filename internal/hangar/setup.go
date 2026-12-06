@@ -3,6 +3,7 @@ package hangar
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,11 +105,17 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 func CheckInit(env Env) error {
 	if _, err := os.Stat(env.identityPath()); err == nil {
 		return fmt.Errorf("Agent Hangar is already set up on this machine, in %s", env.Dir)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	// A library folder without an identity is left by an earlier setup, and may hold edits
 	// nobody accepted that the tools still read.
-	if entries, err := os.ReadDir(env.libraryDir()); err == nil && len(entries) > 0 {
+	entries, err := os.ReadDir(env.libraryDir())
+	if len(entries) > 0 {
 		return fmt.Errorf("%s is left from an earlier setup and may hold edits nobody accepted. Move it somewhere else, then run hangar init again", env.libraryDir())
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
 }

@@ -26,7 +26,13 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer func() {
+		release()
+		// Once this machine's identity is gone, there is nothing left for the lock to guard.
+		if _, err := os.Stat(d.env.identityPath()); errors.Is(err, fs.ErrNotExist) {
+			os.Remove(d.env.lockPath())
+		}
+	}()
 	l, err := d.uninstallLocal()
 	if err != nil {
 		return nil, err

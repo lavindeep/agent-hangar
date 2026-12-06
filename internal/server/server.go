@@ -106,19 +106,18 @@ func hostName(host string) string {
 	return strings.ToLower(strings.Trim(host, "[]"))
 }
 
-var scheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
+// savedAddress is the only shape a saved name may take: a host name or a bracketed IP
+// address, with an optional scheme, port and trailing slash. Anything else, such as a user,
+// a path or a query, allows nothing, because a browser may read it differently.
+var savedAddress = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?([a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]+)?/?$`)
 
-// AllowedName is the machine name in a name given to hangar allow, which is what the owner
-// typed and may be an address with a scheme, a user, a port, a path, a query or a fragment.
+// AllowedName is the machine name in a name given to hangar allow, or "" when it isn't one.
 func AllowedName(saved string) string {
-	saved = scheme.ReplaceAllString(strings.TrimSpace(saved), "")
-	if end := strings.IndexAny(saved, "/?#"); end >= 0 {
-		saved = saved[:end]
+	match := savedAddress.FindStringSubmatch(strings.TrimSpace(saved))
+	if match == nil {
+		return ""
 	}
-	if at := strings.LastIndex(saved, "@"); at >= 0 {
-		saved = saved[at+1:]
-	}
-	return hostName(saved)
+	return strings.ToLower(strings.Trim(match[1], "[]"))
 }
 
 // Loopback reports whether name reaches only this machine. The dashboard always answers to it.
@@ -132,7 +131,7 @@ func (s *Server) allowedHost(host string) bool {
 		return true
 	}
 	for _, allowed := range s.hosts() {
-		if name == AllowedName(allowed) {
+		if saved := AllowedName(allowed); saved != "" && name == saved {
 			return true
 		}
 	}

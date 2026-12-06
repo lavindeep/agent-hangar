@@ -36,27 +36,37 @@ func TestTheNameTheRefusalSuggestsIsTheNameThatWorks(t *testing.T) {
 	}
 }
 
-func TestASavedAddressAllowsOnlyItsHost(t *testing.T) {
+func TestASavedNameAllowsOnlyAHostItNamesPlainly(t *testing.T) {
+	refused := func(saved, host string) bool {
+		handler := New(nil, nil, func() []string { return []string{saved} }).Handler()
+		r := httptest.NewRequest("GET", "/api/missing", nil)
+		r.Host = host
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return strings.Contains(w.Body.String(), "doesn't answer")
+	}
+	for _, saved := range []string{"box1.tailnet.ts.net", " Box1.tailnet.ts.net:4832 ", "https://box1.tailnet.ts.net/"} {
+		if refused(saved, "box1.tailnet.ts.net") {
+			t.Errorf("%q should allow box1.tailnet.ts.net", saved)
+		}
+	}
+	if refused("http://[fd7a::1]:4747/", "[fd7a::1]:4747") {
+		t.Error("a bracketed IPv6 address should allow itself")
+	}
+	// A browser and a hand-written parser can disagree on any of these, so they allow nothing.
 	for _, saved := range []string{
 		"https://build.example:pass@box1.tailnet.ts.net/",
 		"https://box1.tailnet.ts.net?next=a@build.example",
 		"https://box1.tailnet.ts.net#a@build.example",
 		"box1.tailnet.ts.net?next=https://build.example",
-		" box1.tailnet.ts.net ",
+		`https://box1.tailnet.ts.net\@build.example`,
+		"https://box1.tailnet.ts.net/path",
+		"https://",
 	} {
-		handler := New(nil, nil, func() []string { return []string{saved} }).Handler()
-		refused := func(host string) bool {
-			r := httptest.NewRequest("GET", "/api/missing", nil)
-			r.Host = host
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, r)
-			return strings.Contains(w.Body.String(), "doesn't answer")
-		}
-		if refused("box1.tailnet.ts.net") {
-			t.Errorf("%q should allow its host", saved)
-		}
-		if !refused("build.example") {
-			t.Errorf("%q should allow only its host, not build.example", saved)
+		for _, host := range []string{"box1.tailnet.ts.net", "build.example", ""} {
+			if !refused(saved, host) {
+				t.Errorf("%q should allow nothing, but let in %q", saved, host)
+			}
 		}
 	}
 }

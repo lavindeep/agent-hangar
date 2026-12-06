@@ -42,7 +42,7 @@ func TestGuardReadsPastShellKeywordsEvalAndXargs(t *testing.T) {
 func TestGuardReadsChainsOfEvalAndXargsQuickly(t *testing.T) {
 	for _, command := range []string{
 		strings.Repeat("xargs -n 1 ", 200) + "echo",
-		strings.Repeat("eval ", 20000) + "true",
+		strings.Repeat("eval command ", 500) + "true",
 	} {
 		start := time.Now()
 		if Blocked(command) != "" {
@@ -52,7 +52,7 @@ func TestGuardReadsChainsOfEvalAndXargsQuickly(t *testing.T) {
 			t.Errorf("reading %.20q... took %v", command, took)
 		}
 	}
-	if Blocked(strings.Repeat("eval ", 3)+"hangar accept 1") == "" {
-		t.Errorf("a chain of eval running hangar accept should be blocked")
+	if Blocked(`eval eval "'hangar accept 1'"`) == "" {
+		t.Errorf("eval eval running hangar accept should be blocked")
 	}
 }

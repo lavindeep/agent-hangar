@@ -128,10 +128,6 @@ func ownerDecision(words []string) bool {
 			}
 		}
 	case name == "eval":
-		// eval eval runs the same words, so one reading covers a chain of them.
-		for len(args) > 0 && args[0] == "eval" {
-			args = args[1:]
-		}
 		return Blocked(strings.Join(args, " ")) != ""
 	case name == "xargs":
 		// Any later word may be the program xargs runs, so hangar anywhere after it counts.

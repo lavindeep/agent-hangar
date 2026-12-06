@@ -99,13 +99,15 @@ func (d *Hangar) AddTarget(tool, dir, name string) (string, error) {
 	return d.id.ID + "/" + tool + "." + entry.Slug, d.saveLocal(l)
 }
 
+// samePath compares the folders themselves, so another spelling of one on a file system
+// that ignores case, such as macOS's, still matches.
 func samePath(a, b string) bool {
-	resolvedA, errA := filepath.EvalSymlinks(a)
-	resolvedB, errB := filepath.EvalSymlinks(b)
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
 	if errA != nil || errB != nil {
 		return filepath.Clean(a) == filepath.Clean(b)
 	}
-	return resolvedA == resolvedB
+	return os.SameFile(infoA, infoB)
 }
 
 // accepted is what the newest accepted commit holds, which is all that gets linked into

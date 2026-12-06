@@ -245,6 +245,9 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		// A kept item stays this machine's own, even once the library's copy matches it.
 		if keepLocal[item] {
 			if _, err := os.Lstat(dest); err == nil && !d.placer.Owns(dest) {
+				if place.IsLink(dest) {
+					skipped(dest)
+				}
 				return false
 			}
 		}
@@ -330,7 +333,9 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				}
 				isLink := place.IsLink(path)
 				if group.isFolder {
-					if !realFile(filepath.Join(path, "SKILL.md")) {
+					// Inside a linked skill folder, SKILL.md may be a link too, as some dotfiles tools make it.
+					skillFile := filepath.Join(path, "SKILL.md")
+					if !realFile(skillFile) && !(isLink && resolvesToFile(skillFile)) {
 						continue
 					}
 				} else if !strings.HasSuffix(name, ".md") || !(isLink || realFile(path)) {
@@ -360,6 +365,11 @@ func sortedKeys[V any](set map[string]V) []string {
 
 func realFile(path string) bool {
 	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func resolvesToFile(path string) bool {
+	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()
 }
 

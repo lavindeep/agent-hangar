@@ -92,7 +92,7 @@ func set(names ...string) map[string]bool {
 // the way a shell does, so hangar counts only where a command starts, and text inside a
 // quoted argument, like a commit message, is data.
 func Blocked(command string) string {
-	for _, words := range commands(command) {
+	for _, words := range commands(command, 0) {
 		if ownerDecision(words) {
 			return refusal
 		}
@@ -124,8 +124,8 @@ func ownerDecision(words []string) bool {
 	case shells[name]:
 		for i, arg := range args {
 			if shellScript.MatchString(arg) && i+1 < len(args) {
-				if restIsScript[name] {
-					return Blocked(strings.Join(args[i+1:], " ")) != ""
+				if rest := args[i+1:]; restIsScript[name] && len(rest) > 1 {
+					return ownerDecision(rest)
 				}
 				return Blocked(args[i+1]) != ""
 			}
@@ -146,13 +146,17 @@ func program(word string) string {
 	return strings.TrimSuffix(word, ".exe")
 }
 
+// hereBody is the quote state of a here-document body under an unquoted delimiter. It
+// expands like text in double quotes, but a double quote in it is just a character.
+const hereBody rune = -1
+
 // commands splits a shell command line into its simple commands, each a list of words with
 // the quotes removed. Command substitutions, $(...) and backticks, count as commands of their
 // own, even inside double quotes. A here-document's body is data, apart from the substitutions
 // in a body whose delimiter isn't quoted, which the shell runs. A backslash escapes only a
 // quote, a backslash, a dollar sign, a backtick or a space, so a Windows path keeps its
 // backslashes.
-func commands(line string) [][]string {
+func commands(line string, quote rune) [][]string {
 	type frame struct {
 		quote, close rune
 		words        []string
@@ -167,7 +171,6 @@ func commands(line string) [][]string {
 		words     []string
 		word      strings.Builder
 		in        bool // a word has started, even an empty quoted one
-		quote     rune
 		outer     []frame
 		delimiter []heredoc // here-documents whose bodies start at the next line
 	)
@@ -221,8 +224,8 @@ func commands(line string) [][]string {
 			outer = outer[:len(outer)-1]
 			quote, words, in = f.quote, f.words, true
 			word.WriteString(f.word)
-		case quote == '"':
-			if c == '"' {
+		case quote == '"' || quote == hereBody:
+			if c == quote {
 				quote = 0
 			} else {
 				word.WriteRune(c)
@@ -276,9 +279,8 @@ func commands(line string) [][]string {
 					}
 					body.WriteString(text + "\n")
 				}
-				// An unquoted delimiter makes the body expand like text in double quotes.
 				if !doc.quoted {
-					all = append(all, commands(`"`+strings.ReplaceAll(body.String(), `"`, `\"`)+`"`)...)
+					all = append(all, commands(body.String(), hereBody)...)
 				}
 			}
 			delimiter = nil

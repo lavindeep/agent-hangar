@@ -216,6 +216,12 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		foundAt[item] = len(result.Found)
 		result.Found = append(result.Found, found{Item: item, Source: source, InLibrary: inLibrary, Targets: []string{t.ID}})
 	}
+	// A link the owner made to somewhere else, such as a dotfiles folder, is theirs. It is
+	// named, so a fresh library doesn't look like it took nothing.
+	skipped := func(path string) {
+		problem("%s links to %s, outside Agent Hangar, so Agent Hangar left it alone. To offer it to the library, replace the link with a real copy.",
+			d.placer.Show(path), place.LinkTarget(path))
+	}
 	// Two targets can read the same physical folder. Then they can't be given different things.
 	claimed := map[string]string{}
 	link := func(t target, dest, item string) bool {
@@ -267,6 +273,8 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			}
 		} else if d.placer.Owns(dest) {
 			os.Remove(dest)
+		} else if place.IsLink(dest) {
+			skipped(dest)
 		} else if realFile(dest) && !blank(dest) && err == nil {
 			addFound(d.proposeInstructions(lib, t, dest, result.Found), dest, false, t)
 		}
@@ -305,14 +313,19 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			entries, _ := os.ReadDir(group.dir)
 			for _, entry := range entries {
 				name, path := entry.Name(), filepath.Join(group.dir, entry.Name())
-				if wanted[name] || place.Ignored(name) || place.IsLink(path) {
+				if wanted[name] || place.Ignored(name) {
 					continue
 				}
+				isLink := place.IsLink(path)
 				if group.isFolder {
 					if !realFile(filepath.Join(path, "SKILL.md")) {
 						continue
 					}
-				} else if !strings.HasSuffix(name, ".md") || !realFile(path) {
+				} else if !strings.HasSuffix(name, ".md") || !(isLink || realFile(path)) {
+					continue
+				}
+				if isLink {
+					skipped(path)
 					continue
 				}
 				item := group.root + "/" + name

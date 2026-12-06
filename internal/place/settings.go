@@ -310,12 +310,15 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 	if !ok {
 		return
 	}
+	// Windows editors can start a file with a byte order mark, which TOML doesn't allow.
+	// It is set aside while editing and put back on write.
+	body, marked := bytes.CutPrefix(original, []byte("\xef\xbb\xbf"))
 	current := map[string]any{}
-	if err := toml.Unmarshal(original, &current); err != nil {
+	if err := toml.Unmarshal(body, &current); err != nil {
 		s.problem("%s isn't valid TOML, so Agent Hangar left it alone. Fix it by hand.", s.Placer.Show(path))
 		return
 	}
-	text := string(original)
+	text := string(body)
 	var done []TOMLEntry
 	for _, edit := range edits {
 		next, after, held, failed := editTOML(text, current, done, edit)
@@ -326,7 +329,10 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) {
 		}
 		text, current, done = next, after, held
 	}
-	if text != string(original) {
+	if text != string(body) {
+		if marked {
+			text = "\xef\xbb\xbf" + text
+		}
 		s.write(path, []byte(text), existed)
 	}
 }

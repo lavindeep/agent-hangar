@@ -241,6 +241,11 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 			{Event: "PreToolUse", Matcher: "Bash|PowerShell", Command: exe + " hook guard --tool " + string(tool), Timeout: 10},
 		}
 	}
+	for _, file := range sortedKeys(lib.Settings) {
+		if file != "claude.json" && file != "codex.toml" {
+			settings.Problems = append(settings.Problems, fmt.Sprintf("settings/%s in the library isn't a file Agent Hangar applies, so no tool gets it. Shared settings go in settings/claude.json or settings/codex.toml.", file))
+		}
+	}
 	for _, t := range targets {
 		hooks := hookFor(t.Layout.Tool)
 		switch t.Layout.Tool {
@@ -251,10 +256,9 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 			shared, _ := readSettings("codex.toml")
 			settings.Codex(filepath.Join(t.Dir, "hooks.json"), filepath.Join(t.Dir, "config.toml"), shared, hooks)
 		case tools.Antigravity:
+			// apply already reports a linked config folder, because the skills folder is in it.
 			path := filepath.Join(t.Dir, "config", "hooks.json")
-			if blocked := d.placer.ForeignParent(t.Dir, path); blocked != "" {
-				settings.Problems = append(settings.Problems, fmt.Sprintf("%s links to %s, so Agent Hangar won't write into it.", d.placer.Show(blocked), place.LinkTarget(blocked)))
-			} else if hooks != nil {
+			if d.placer.ForeignParent(t.Dir, path) == "" && hooks != nil {
 				settings.AntigravityHooks(path, hooks)
 			}
 		}

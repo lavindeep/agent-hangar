@@ -44,4 +44,11 @@ func TestSettingsPolish(t *testing.T) {
 	if !strings.Contains(problems, "settings/antigravity.json") {
 		t.Fatalf("a settings file no tool reads should be reported, got %v", report.Problems)
 	}
+
+	if _, err := b.Uninstall(); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.read(".codex/config.toml"); got != bom+"[features]\nmemories = true\n" {
+		t.Fatalf("uninstall should take Agent Hangar's trust out of a config.toml with a byte order mark:\n%q", got)
+	}
 }

@@ -28,7 +28,9 @@ type Settings struct {
 }
 
 func (s *Settings) problem(format string, args ...any) {
-	s.Problems = append(s.Problems, fmt.Sprintf(format, args...))
+	if message := fmt.Sprintf(format, args...); !slices.Contains(s.Problems, message) {
+		s.Problems = append(s.Problems, message)
+	}
 }
 
 func (s *Settings) write(path string, content []byte, existed bool) {
@@ -598,7 +600,7 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 		if !ok {
 			return
 		}
-		if err := toml.Unmarshal(original, &config); err != nil {
+		if err := toml.Unmarshal(bytes.TrimPrefix(original, []byte("\xef\xbb\xbf")), &config); err != nil {
 			s.problem("%s isn't valid TOML, so Agent Hangar left it and %s alone. Fix it by hand, then run hangar uninstall again.", s.Placer.Show(configPath), s.Placer.Show(hooksPath))
 			return
 		}

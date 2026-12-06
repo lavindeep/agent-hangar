@@ -181,6 +181,8 @@ export interface DiffFile {
   binary: boolean;
   /** Unified diff hunks, starting at the first "@@" line. Empty for a binary file. */
   patch: string;
+  /** "+x" when the file becomes executable, "-x" when it stops, or "" for no change. */
+  mode: "" | "+x" | "-x";
 }
 
 /** Body of a failed request. */

@@ -80,6 +80,10 @@ type extraTarget struct {
 type noticed struct {
 	At   time.Time `json:"at"`
 	Base string    `json:"base"`
+	// Version is the change's content when this machine last saw it change, at VersionAt.
+	// Auto mode's quiet period runs from then.
+	Version   string    `json:"version,omitempty"`
+	VersionAt time.Time `json:"versionAt"`
 }
 
 // local is local.json: what this machine remembers between runs. None of it is shared.
@@ -87,6 +91,9 @@ type local struct {
 	Targets []extraTarget `json:"targets,omitempty"`
 	// KeepLocal lists library paths this machine keeps its own version of.
 	KeepLocal []string `json:"keepLocal,omitempty"`
+	// KeptOn lists the targets whose copy of a kept item was kept. A different copy in
+	// another target is still offered. An item missing here is kept on every target.
+	KeptOn map[string][]string `json:"keptOn,omitempty"`
 	// Seen is when each waiting change was first noticed, and what the accepted version of
 	// its item was then.
 	Seen      map[string]noticed `json:"seen,omitempty"`
@@ -163,7 +170,15 @@ func writeJSON(path string, value any) error {
 	if err := os.WriteFile(temporary, append(data, '\n'), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(temporary, path)
+	// Windows refuses to replace a file another reader has open, such as the dashboard
+	// reading state.json. The reader lets go within milliseconds.
+	for try := 0; ; try++ {
+		err := os.Rename(temporary, path)
+		if err == nil || runtime.GOOS != "windows" || try == 20 {
+			return err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 func (d *Hangar) loadLocal() local {

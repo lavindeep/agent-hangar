@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -16,7 +17,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -60,12 +60,13 @@ Every day
 Other
   hangar sync                 Sync this machine now.
   hangar serve                Run the background program in this terminal.
-  hangar share                Put the dashboard on your tailnet with Tailscale, and print its address.
-                              --https <port> uses another port when Tailscale serves something
-                              already. --off stops sharing. Needs a person at a terminal.
-  hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
-                              Needs a person at a terminal.
-  hangar disallow <name>      Stop the dashboard answering to a name you allowed.
+  hangar share                Put the dashboard on your tailnet with Tailscale, and print its address
+                              and a code that pairs one device. --https <port> uses another port
+                              when Tailscale serves something already. --off stops sharing and
+                              unpairs every device. Needs a person at a terminal.
+  hangar pair                 Print a code that pairs one more device. Needs a person at a terminal.
+  hangar devices              List the paired devices.
+  hangar unpair <device>      Take a device's access away. Needs a person at a terminal.
   hangar service uninstall    Stop running in the background until hangar service install.
   hangar uninstall            Take Agent Hangar off this machine. Each tool keeps its files.
                               Needs a person at a terminal.
@@ -83,9 +84,8 @@ func listed(command string) bool {
 }
 
 type config struct {
-	Port  int      `json:"port"`
-	Hosts []string `json:"hosts,omitempty"`
-	Share *shared  `json:"share,omitempty"`
+	Port  int     `json:"port"`
+	Share *shared `json:"share,omitempty"`
 }
 
 func configPath(env hangar.Env) string { return filepath.Join(env.Dir, "config.json") }
@@ -101,10 +101,46 @@ func loadConfig(env hangar.Env) config {
 	return c
 }
 
+// saveConfig replaces config.json whole, because the background program reads it on every
+// request from another device and saves it when a device pairs.
 func saveConfig(env hangar.Env, c config) error {
 	data, _ := json.MarshalIndent(c, "", "  ")
-	return os.WriteFile(configPath(env), append(data, '\n'), 0o600)
+	temporary := configPath(env) + ".tmp"
+	if err := os.WriteFile(temporary, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	// Windows refuses to replace a file a reader has open. The reader lets go within milliseconds.
+	for try := 0; ; try++ {
+		err := os.Rename(temporary, configPath(env))
+		if err == nil || runtime.GOOS != "windows" || try == 20 {
+			return err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
+
+// newServer is the background program, reading and saving pairings in config.json.
+func newServer(env hangar.Env, d *hangar.Hangar, assets fs.FS) *server.Server {
+	return server.New(d, assets, func() *server.Pairing {
+		if share := loadConfig(env).Share; share != nil {
+			return &share.Pairing
+		}
+		return nil
+	}, func(change func(*server.Pairing)) error { return changePairing(env, change) })
+}
+
+// changePairing saves a change to who may use the shared dashboard. It reads config.json first,
+// so a change the other program just saved isn't lost.
+func changePairing(env hangar.Env, change func(*server.Pairing)) error {
+	c := loadConfig(env)
+	if c.Share == nil {
+		return errNotShared
+	}
+	change(&c.Share.Pairing)
+	return saveConfig(env, c)
+}
+
+var errNotShared = errors.New("the dashboard isn't shared from this machine. To share it, run: hangar share")
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -303,41 +339,21 @@ func run(args []string) error {
 			return err
 		}
 		return share(env, d, rest, os.Stdout)
-	case "allow", "disallow":
-		if len(rest) != 1 {
-			return errors.New("give one name, like laptop.example.ts.net")
-		}
-		name := server.AllowedName(rest[0])
-		if name == "" {
-			return fmt.Errorf("%q isn't a machine name. Give one name, like laptop.example.ts.net, with a port or https:// if you like", rest[0])
-		}
-		if server.Loopback(name) {
-			return fmt.Errorf("the dashboard always answers to %s on this machine, so there is nothing to %s", name, command)
-		}
-		// Anyone who can open an allowed name can accept changes, so only the owner adds one.
-		if command == "allow" {
-			if err := ownerOnly("allow"); err != nil {
-				return err
-			}
-		}
-		c := loadConfig(env)
-		before := len(c.Hosts)
-		c.Hosts = slices.DeleteFunc(c.Hosts, func(host string) bool { return server.AllowedName(host) == name })
-		if command == "disallow" && len(c.Hosts) == before {
-			return fmt.Errorf("the dashboard doesn't answer to %s. The names it answers to are in %s", rest[0], configPath(env))
-		}
-		if command == "allow" {
-			c.Hosts = append(c.Hosts, name)
-		}
-		if err := saveConfig(env, c); err != nil {
+	case "pair":
+		if err := ownerOnly("pair"); err != nil {
 			return err
 		}
-		if command == "disallow" {
-			fmt.Printf("The dashboard no longer answers to %s.\n", name)
-			return nil
+		return pair(env, os.Stdout)
+	case "devices":
+		return devices(env, os.Stdout)
+	case "unpair":
+		if len(rest) != 1 {
+			return errors.New("give one device. Run hangar devices to list them")
 		}
-		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d. To undo this: hangar disallow %[1]s\n", name, c.Port)
-		return nil
+		if err := ownerOnly("unpair"); err != nil {
+			return err
+		}
+		return unpair(env, rest[0], os.Stdout)
 	case "uninstall":
 		return uninstall(env, d)
 	case "service":
@@ -745,9 +761,10 @@ func interactive() bool {
 // An agent's shell has no terminal on stdin, so this stops an agent that didn't mean harm.
 func ownerOnly(action string) error {
 	if os.Getenv("CLAUDECODE") != "" || !interactive() {
-		where := "at a terminal or in the dashboard"
-		if action == "uninstall" || action == "share" {
-			where = "at a terminal" // the dashboard has neither
+		where := "at a terminal"
+		switch action {
+		case "accept", "rollback", "mode": // the dashboard has only these
+			where += " or in the dashboard"
 		}
 		return fmt.Errorf("%s is the owner's decision, so it needs a person %s. "+
 			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action, where)
@@ -811,7 +828,7 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 	if err != nil {
 		return fmt.Errorf("couldn't open 127.0.0.1:%d. Is Agent Hangar already running? %w", *port, err)
 	}
-	s := server.New(d, web.Assets(), func() []string { return loadConfig(env).Hosts })
+	s := newServer(env, d, web.Assets())
 	// systemd and launchd stop the program with SIGTERM. Letting the loop finish its sync
 	// releases the lock, so the next run, such as hangar uninstall, doesn't wait for it.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

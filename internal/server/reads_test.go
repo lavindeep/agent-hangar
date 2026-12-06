@@ -43,7 +43,7 @@ func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
 	t.Setenv("GIT_SSH_COMMAND", ssh)
 	t.Setenv("GIT_SSH_VARIANT", "simple")
 
-	s := New(d, nil, func() []string { return nil })
+	s := New(d, nil, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	looped := make(chan struct{})
 	go func() {

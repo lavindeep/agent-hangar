@@ -18,11 +18,13 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/server"
 )
 
-// shared is what hangar share set up, so hangar share --off undoes that and nothing else.
+// shared is what hangar share set up, so hangar share --off undoes that and nothing else, and
+// the devices paired with the dashboard there.
 type shared struct {
 	Name  string `json:"name"`  // this machine's name on the tailnet
 	HTTPS int    `json:"https"` // the port Tailscale serves the dashboard on
 	Port  int    `json:"port"`  // the dashboard's own port, which Tailscale forwards to
+	server.Pairing
 }
 
 func (s shared) address() string {
@@ -72,7 +74,7 @@ func tailnetName() (string, error) {
 	if status.BackendState != "Running" {
 		return "", errors.New("Tailscale isn't connected on this machine. Run tailscale up, then run hangar share again")
 	}
-	name := server.AllowedName(strings.TrimSuffix(status.Self.DNSName, "."))
+	name := strings.ToLower(strings.TrimSuffix(status.Self.DNSName, "."))
 	if name == "" {
 		return "", errors.New("this machine has no name on your tailnet. Turn on MagicDNS in the Tailscale admin console, then run hangar share again")
 	}
@@ -162,7 +164,7 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 	}
 	want := shared{Name: name, HTTPS: *https, Port: port}
 	c := loadConfig(env)
-	mine := c.Share != nil && *c.Share == want
+	mine := c.Share != nil && c.Share.address() == want.address() && c.Share.Port == want.Port
 	if c.Share != nil && !mine {
 		return fmt.Errorf("the dashboard is already shared at %s. To share it somewhere else, first run: hangar share --off", c.Share.address())
 	}
@@ -170,13 +172,9 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 	if err != nil {
 		return err
 	}
-	named := func(host string) bool { return server.AllowedName(host) == name }
-	// share --off removes the forward and the name, so share takes over neither from the owner.
+	// share --off removes the forward, so share doesn't take over one the owner made.
 	if !mine && config.root(want) == want.target() {
 		return fmt.Errorf("Tailscale already forwards %s to the dashboard, and hangar share didn't set that up. Nothing was changed. To let hangar share take over, first run: tailscale %s", want.address(), strings.Join(want.off(), " "))
-	}
-	if !mine && slices.ContainsFunc(c.Hosts, named) {
-		return fmt.Errorf("the dashboard already answers to %s, because you allowed that name yourself. Nothing was changed. To let hangar share take over, first run: hangar disallow %[1]s", name)
 	}
 	if reason := config.taken(want); reason != "" {
 		free := 8443
@@ -187,10 +185,14 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 		}
 		return fmt.Errorf("%s. Nothing was changed. To share the dashboard on another port, run: hangar share --https %d", reason, free)
 	}
+	if mine {
+		want.Devices = c.Share.Devices
+	}
+	code, waiting := server.NewCode()
+	want.Code = waiting
 	// The record is saved before Tailscale forwards anything, so share --off can always find
 	// what share set up.
 	next := c
-	next.Hosts = append(slices.DeleteFunc(slices.Clone(c.Hosts), named), name)
 	next.Share = &want
 	if err := saveConfig(env, next); err != nil {
 		return err
@@ -215,27 +217,32 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 		}
 	}
 	fmt.Fprintf(out, "The dashboard is on your tailnet at %s\n", want.address())
-	fmt.Fprintln(out, "Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone.")
-	fmt.Fprintln(out, "Tailscale keeps serving it after a restart. To stop sharing: hangar share --off")
+	printCode(out, want, code)
+	fmt.Fprintln(out, "Tailscale keeps serving the address after a restart. To stop sharing and unpair every device: hangar share --off")
 	return nil
 }
 
-// stopSharing undoes what share set up: the dashboard stops answering to the tailnet name, and
-// Tailscale stops forwarding to it. Anything else Tailscale serves stays. The name goes first,
-// so the address is closed even when Tailscale can't be reached. The record stays until
-// Tailscale no longer forwards, so share --off can be run again.
+func printCode(out io.Writer, s shared, code string) {
+	fmt.Fprintf(out, "Open %s on another device and type this code to pair it: %s\n", s.address(), code)
+	fmt.Fprintln(out, "The code works once, for 10 minutes. For one more device, run: hangar pair")
+}
+
+// stopSharing undoes what share set up: every device is unpaired, and Tailscale stops
+// forwarding to the dashboard. Anything else Tailscale serves stays. The devices go first, so
+// nothing gets in even when Tailscale can't be reached. The record stays until Tailscale no
+// longer forwards, so share --off can be run again.
 func stopSharing(env hangar.Env, out io.Writer) error {
 	c := loadConfig(env)
 	if c.Share == nil {
 		fmt.Fprintln(out, "The dashboard isn't shared from this machine.")
 		return nil
 	}
-	s := *c.Share
-	c.Hosts = slices.DeleteFunc(c.Hosts, func(host string) bool { return server.AllowedName(host) == s.Name })
+	c.Share.Pairing = server.Pairing{}
 	if err := saveConfig(env, c); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "The dashboard no longer answers at %s.\n", s.address())
+	s := *c.Share
+	fmt.Fprintf(out, "No device can use the dashboard at %s anymore.\n", s.address())
 	byHand := "tailscale " + strings.Join(s.off(), " ")
 	config, err := served()
 	if err != nil {
@@ -249,4 +256,59 @@ func stopSharing(env hangar.Env, out io.Writer) error {
 	}
 	c.Share = nil
 	return saveConfig(env, c)
+}
+
+// pair prints a code that pairs one more device. It replaces a code that still waits.
+func pair(env hangar.Env, out io.Writer) error {
+	c := loadConfig(env)
+	if c.Share == nil {
+		return errNotShared
+	}
+	code, waiting := server.NewCode()
+	if err := changePairing(env, func(pairing *server.Pairing) { pairing.Code = waiting }); err != nil {
+		return err
+	}
+	printCode(out, *c.Share, code)
+	return nil
+}
+
+func devices(env hangar.Env, out io.Writer) error {
+	c := loadConfig(env)
+	if c.Share == nil || len(c.Share.Devices) == 0 {
+		fmt.Fprintln(out, "No device is paired with this machine's dashboard.")
+		return nil
+	}
+	for index, device := range c.Share.Devices {
+		fmt.Fprintf(out, "%2d  %-12s paired %s\n", index+1, device.Name, device.Paired.Local().Format("2006-01-02 15:04"))
+	}
+	fmt.Fprintln(out, "\nUse the number or the name with unpair. For example: hangar unpair 1")
+	return nil
+}
+
+// unpair takes one device's access away. The device is the number or the name hangar devices
+// printed.
+func unpair(env hangar.Env, given string, out io.Writer) error {
+	c := loadConfig(env)
+	if c.Share == nil {
+		return errNotShared
+	}
+	var gone *server.Device
+	number, err := strconv.Atoi(given)
+	for index, device := range c.Share.Devices {
+		if err == nil && number == index+1 || strings.EqualFold(device.Name, given) {
+			gone = &device
+			break
+		}
+	}
+	if gone == nil {
+		return fmt.Errorf("no paired device matches %q. Run hangar devices to list them", given)
+	}
+	err = changePairing(env, func(pairing *server.Pairing) {
+		pairing.Devices = slices.DeleteFunc(pairing.Devices, func(device server.Device) bool { return device.Hash == gone.Hash })
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s is unpaired. It needs a new code to use the dashboard again.\n", gone.Name)
+	return nil
 }

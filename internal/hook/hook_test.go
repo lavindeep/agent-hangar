@@ -17,8 +17,9 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		"sudo hangar accept 1",
 		"bash -c 'hangar accept 1'",
 		"hangar uninstall",
-		"hangar allow evil.example",
 		"hangar share",
+		"hangar pair",
+		"hangar unpair 1",
 		"sudo hangar share --off",
 		"env hangar accept 1",
 		"./hangar rollback 123",
@@ -49,7 +50,7 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		"hangar diff 1",
 		"hangar discard 1",
 		"hangar mode",
-		"hangar disallow evil.example",
+		"hangar devices",
 		"git commit -m 'docs: hangar share'",
 		"git commit -m 'hangar accept is owner only'",
 		"curl http://127.0.0.1:4747/api/overview",
@@ -75,7 +76,7 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 }
 
 func TestTheRefusalNamesEveryOwnerDecision(t *testing.T) {
-	for _, word := range []string{"accept", "roll", "mode", "sharing", "name", "uninstall"} {
+	for _, word := range []string{"accept", "roll", "mode", "sharing", "pairing", "uninstall"} {
 		if !strings.Contains(Blocked("hangar uninstall"), word) {
 			t.Errorf("the refusal should name %q: %s", word, Blocked("hangar uninstall"))
 		}
@@ -86,7 +87,7 @@ func TestEverySessionHearsWhichDecisionsAreTheOwners(t *testing.T) {
 	for _, report := range []hangar.Report{{}, {Waiting: 2}} {
 		lines := notice(report, nil)
 		text := strings.Join(lines, "\n")
-		for _, word := range []string{"accept", "roll", "mode", "sharing", "name", "uninstall"} {
+		for _, word := range []string{"accept", "roll", "mode", "sharing", "pairing", "uninstall"} {
 			if !strings.Contains(text, word) {
 				t.Errorf("with %d waiting, the notice should name %q: %q", report.Waiting, word, text)
 			}

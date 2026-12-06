@@ -84,7 +84,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 ## Agents cannot accept
 
-`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar share`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
+`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar share`, `hangar pair`, `hangar unpair`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
 
 ## Give one tool or machine something different
 
@@ -147,13 +147,17 @@ The dashboard listens on `127.0.0.1:4747` only. You do not need Tailscale to use
 hangar share
 ```
 
-It asks Tailscale for the machine's tailnet name, has Tailscale Serve forward `https://<machine>.<tailnet>.ts.net` to the dashboard, and prints that address. It needs a person at a terminal. Anyone who can open the address can accept changes, so share it only on a tailnet that is yours alone.
+It asks Tailscale for the machine's tailnet name, has Tailscale Serve forward `https://<machine>.<tailnet>.ts.net` to the dashboard, and prints that address with a code. It needs a person at a terminal.
+
+Open the address on your phone or laptop. It shows a page that asks for the code and nothing else. Type the code, and that device is paired. It keeps a cookie and sees the dashboard from then on. A paired device can do everything the dashboard on the machine can, such as accept changes.
+
+A code works once, for 10 minutes, and five wrong tries use it up. For the next device, run `hangar pair` for a new code. `hangar devices` lists the paired devices, and `hangar unpair <device>` takes one device's access away. Both `hangar pair` and `hangar unpair` need a person at a terminal. A device pairs again after 400 days, because browsers keep a cookie no longer.
+
+The idea comes from [T3 Code](https://github.com/pingdotgg/t3code), which pairs each device with a one-time code instead of trusting the name it was opened under.
 
 When Tailscale already serves something at that address, `hangar share` changes nothing and names a free port. `hangar share --https 8443` then shares the dashboard at `https://<machine>.<tailnet>.ts.net:8443`. It never uses an address that Tailscale Funnel puts on the internet.
 
-Tailscale keeps serving the address after a restart. `hangar share --off` stops it, and leaves everything else Tailscale serves as it is. `hangar uninstall` does the same.
-
-To use an address you forward yourself, such as one from another proxy, run `hangar allow <name>`. It needs a person at a terminal, and `hangar disallow <name>` takes the name off the list.
+Tailscale keeps serving the address after a restart. `hangar share --off` unpairs every device and stops Tailscale serving the address. It leaves everything else Tailscale serves as it is. `hangar uninstall` does the same.
 
 ## Stop using Agent Hangar
 

@@ -8,12 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
-	"github.com/lavindeep/agent-hangar/internal/server"
 )
 
 // standIn is a tailscale that answers from files in $TAILSCALE_STANDIN and lists each call in
@@ -59,7 +59,7 @@ func sharingWorld(t *testing.T) (env hangar.Env, d *hangar.Hangar, tailscaleDir,
 	if d, err = hangar.Open(env); err != nil {
 		t.Fatal(err)
 	}
-	dashboard := httptest.NewServer(server.New(d, nil, func() []string { return loadConfig(env).Hosts }).Handler())
+	dashboard := httptest.NewServer(newServer(env, d, nil).Handler())
 	t.Cleanup(dashboard.Close)
 	port = dashboard.URL[strings.LastIndex(dashboard.URL, ":")+1:]
 	write(t, servePortPath(env), port)
@@ -93,7 +93,7 @@ func read(t *testing.T, path string) string {
 func TestShareNeedsAPersonAtATerminal(t *testing.T) {
 	env, _, tailscaleDir, _ := sharingWorld(t)
 	// A test has no terminal, as an agent's command doesn't.
-	for _, args := range [][]string{{"share"}, {"share", "--off"}} {
+	for _, args := range [][]string{{"share"}, {"share", "--off"}, {"pair"}, {"unpair", "1"}} {
 		err := run(args)
 		if err == nil || !strings.Contains(err.Error(), "owner's decision") || strings.Contains(err.Error(), "dashboard") {
 			t.Errorf("hangar %s without a person at a terminal should be refused, and the dashboard can't do it either: %v", strings.Join(args, " "), err)
@@ -107,21 +107,46 @@ func TestShareNeedsAPersonAtATerminal(t *testing.T) {
 	}
 }
 
-func TestShareServesTheDashboardOnTheTailnetAndOffUndoesOnlyThat(t *testing.T) {
+var printedCode = regexp.MustCompile(`[A-Z2-9]{4}-[A-Z2-9]{4}`)
+
+func TestShareServesTheDashboardToPairedDevicesAndOffUndoesOnlyThat(t *testing.T) {
 	env, d, tailscaleDir, port := sharingWorld(t)
-	write(t, configPath(env), `{"port": 4747, "hosts": ["laptop.home"]}`)
-	answers := func(host string) bool {
-		r, _ := http.NewRequest("GET", "http://127.0.0.1:"+port+"/api/overview", nil)
-		r.Host = host
+	// device sends a request the way Tailscale Serve passes one on, and returns the status and
+	// the cookie the dashboard set.
+	device := func(method, path, body string, cookie *http.Cookie) (int, *http.Cookie) {
+		t.Helper()
+		r, _ := http.NewRequest(method, "http://127.0.0.1:"+port+path, strings.NewReader(body))
+		r.Host = "box.tail1234.ts.net"
+		r.Header.Set("X-Forwarded-Host", r.Host)
+		r.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X)")
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
 		response, err := http.DefaultClient.Do(r)
 		if err != nil {
 			t.Fatal(err)
 		}
 		response.Body.Close()
-		return response.StatusCode == http.StatusOK
+		if set := response.Cookies(); len(set) == 1 {
+			return response.StatusCode, set[0]
+		}
+		return response.StatusCode, nil
+	}
+	sees := func(cookie *http.Cookie) bool {
+		status, _ := device("GET", "/api/overview", "", cookie)
+		return status == http.StatusOK
+	}
+	var out bytes.Buffer
+	pairs := func(why string) *http.Cookie {
+		t.Helper()
+		status, cookie := device("POST", "/pair", `{"code": "`+printedCode.FindString(out.String())+`"}`, nil)
+		if status != http.StatusOK || cookie == nil || !sees(cookie) {
+			t.Fatalf("%s: the printed code should pair a device, got %d:\n%s", why, status, out.String())
+		}
+		out.Reset()
+		return cookie
 	}
 
-	var out bytes.Buffer
 	if err := share(env, d, nil, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -132,29 +157,51 @@ func TestShareServesTheDashboardOnTheTailnetAndOffUndoesOnlyThat(t *testing.T) {
 	if !strings.Contains(out.String(), "https://box.tail1234.ts.net\n") || !strings.Contains(out.String(), "hangar share --off") {
 		t.Errorf("share should print the address and how to undo it:\n%s", out.String())
 	}
-	if !answers("box.tail1234.ts.net") {
-		t.Error("after share, the dashboard should answer to the tailnet name")
+	if sees(nil) {
+		t.Error("a device that isn't paired shouldn't see the dashboard's data")
 	}
+	phone := pairs("hangar share")
 
-	// A second share finds everything in place and asks Tailscale for nothing new.
+	// A second share finds everything in place, asks Tailscale for nothing new, and prints another code.
 	if err := share(env, d, nil, &out); err != nil {
 		t.Fatalf("sharing twice should work: %v", err)
 	}
 	if again := read(t, filepath.Join(tailscaleDir, "calls")); strings.Count(again, "serve --bg") != 1 {
 		t.Errorf("a second share shouldn't serve again:\n%s", again)
 	}
+	if !sees(phone) {
+		t.Error("a second share should keep the devices that are paired")
+	}
 	if err := share(env, d, []string{"--https", "8443"}, &out); err == nil || !strings.Contains(err.Error(), "hangar share --off") {
 		t.Errorf("sharing at a second address should say to stop the first: %v", err)
 	}
+	out.Reset()
+	if err := pair(env, &out); err != nil {
+		t.Fatal(err)
+	}
+	laptop := pairs("hangar pair")
 
-	// Tailscale can't be asked. The name goes anyway, and a second share --off finishes the job.
+	if err := devices(env, &out); err != nil || !strings.Contains(out.String(), " 1  iPhone") || !strings.Contains(out.String(), " 2  iPhone-2") {
+		t.Errorf("devices should list both devices: %v\n%s", err, out.String())
+	}
+	if config := read(t, configPath(env)); strings.Contains(config, phone.Value) || strings.Contains(config, laptop.Value) {
+		t.Error("config.json should keep a hash of each cookie, not the cookie")
+	}
+	if err := unpair(env, "iphone", &out); err != nil || sees(phone) || !sees(laptop) {
+		t.Errorf("unpair should take away the one device it names: %v", err)
+	}
+	if err := unpair(env, "2", &out); err == nil || !strings.Contains(err.Error(), "hangar devices") {
+		t.Errorf("unpairing a device that isn't listed should say so: %v", err)
+	}
+
+	// Tailscale can't be asked. Every device goes anyway, and a second share --off finishes the job.
 	serving := read(t, filepath.Join(tailscaleDir, "serve.json"))
 	os.Remove(filepath.Join(tailscaleDir, "serve.json"))
 	if err := share(env, d, []string{"--off"}, &out); err == nil || !strings.Contains(err.Error(), "tailscale serve --https=443 --set-path=/ off") {
 		t.Errorf("share --off should say how to stop Tailscale by hand when it can't: %v", err)
 	}
-	if answers("box.tail1234.ts.net") {
-		t.Error("the dashboard should refuse the tailnet name even when Tailscale couldn't be asked")
+	if sees(laptop) {
+		t.Error("share --off should unpair every device even when Tailscale couldn't be asked")
 	}
 	write(t, filepath.Join(tailscaleDir, "serve.json"), serving)
 
@@ -165,17 +212,14 @@ func TestShareServesTheDashboardOnTheTailnetAndOffUndoesOnlyThat(t *testing.T) {
 	if calls := read(t, filepath.Join(tailscaleDir, "calls")); !strings.Contains(calls, "serve --https=443 --set-path=/ off\n") {
 		t.Errorf("share --off should remove the one path it added:\n%s", calls)
 	}
-	if answers("box.tail1234.ts.net") {
-		t.Error("after share --off, the dashboard should refuse the tailnet name")
-	}
-	if !answers("laptop.home") {
-		t.Error("share --off should leave a name the owner allowed themselves")
-	}
 	if config := read(t, configPath(env)); strings.Contains(config, "share") {
 		t.Errorf("share --off should forget what it set up:\n%s", config)
 	}
 	if err := share(env, d, []string{"--off"}, &out); err != nil || !strings.Contains(out.String(), "isn't shared") {
 		t.Errorf("a second share --off should say there is nothing to stop: %v\n%s", err, out.String())
+	}
+	if err := pair(env, &out); err == nil || !strings.Contains(err.Error(), "hangar share") {
+		t.Errorf("pair on a dashboard that isn't shared should say to share it first: %v", err)
 	}
 }
 
@@ -224,7 +268,6 @@ func TestShareLeavesWhatTailscaleAlreadyServes(t *testing.T) {
 
 func TestShareChangesNothingWhenTailscaleCannotServe(t *testing.T) {
 	env, d, tailscaleDir, port := sharingWorld(t)
-	write(t, configPath(env), `{"port": 4747, "hosts": ["laptop.home"]}`)
 	before := loadConfig(env)
 	var out bytes.Buffer
 	refused := func(why, want string, args ...string) {
@@ -252,11 +295,6 @@ func TestShareChangesNothingWhenTailscaleCannotServe(t *testing.T) {
 	write(t, filepath.Join(tailscaleDir, "serve.json"), byHand)
 	refused("a forward the owner made", "tailscale serve --https=443 --set-path=/ off")
 	write(t, filepath.Join(tailscaleDir, "serve.json"), `{}`)
-	write(t, configPath(env), `{"port": 4747, "hosts": ["laptop.home", "Box.tail1234.ts.net"]}`)
-	before = loadConfig(env)
-	refused("a name the owner allowed", "hangar disallow box.tail1234.ts.net")
-	write(t, configPath(env), `{"port": 4747, "hosts": ["laptop.home"]}`)
-	before = loadConfig(env)
 
 	// Tailscale prints where to turn Serve on and exits 0 without serving.
 	write(t, filepath.Join(tailscaleDir, "declines"), "\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=abc\n\n")

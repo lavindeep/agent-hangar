@@ -158,9 +158,28 @@ export function futureInstalls(only: Selector[] | null, index: Index): string {
   return sentences.length > 0 ? sentences.join(" ") : "Nothing you add later gets it.";
 }
 
+/** An edit that removed the whole item from its machine. */
+export const isRemoval = (change: Change) => change.origin === "edit" && change.version === "deleted";
+
+/**
+ * "Claude Code" for a found instructions file. It goes by the library file it differs from, so the
+ * tool that reads it is named too. A second install keeps the name the owner gave it, beside its tool.
+ */
+export const foundBy = (change: Change, index: Index) =>
+  list(
+    change.liveOn.map((id) => {
+      const target = index.targets.get(id)?.target;
+      if (!target) return id;
+      const tool = toolNames[target.tool];
+      if (target.standard) return tool;
+      return target.name.includes(tool) ? target.name : `${tool} (${target.name})`;
+    }),
+  );
+
 /** Where a change is live now and where a decision would send it. */
 export function whereSentence(change: Change, index: Index, now: number, checkedAt: string | null): string {
   const origin = machineName(change.machine, index);
+  const removal = isRemoval(change);
   const live = places(change.liveOn, index).join("; ");
   const others = change.reaches.filter((id) => id !== change.machine);
   const otherNames =
@@ -173,16 +192,26 @@ export function whereSentence(change: Change, index: Index, now: number, checked
   });
   const later =
     sleeping.length > 0
-      ? ` It reaches ${list(sleeping)} when ${sleeping.length === 1 ? "that machine is" : "those machines are"} next switched on.`
+      ? ` It ${removal ? "leaves" : "reaches"} ${list(sleeping)} when ${sleeping.length === 1 ? "that machine is" : "those machines are"} next switched on.`
       : "";
 
   if (change.origin === "found" && change.inLibrary) {
     const spread = others.length > 0 ? ` and sends it to ${otherNames}` : "";
-    return `${origin} has its own version of ${change.name}, and the library has a different one. Using ${origin}'s version puts it in the library${spread}. Using the library's version replaces the copy on ${origin} and saves that copy to a backup first.${
-      change.kind === "instructions"
-        ? ` Adding it as a separate file puts ${origin}'s text in the library under its own name, read only by the tool it was found in.`
+    const instructions = change.kind === "instructions";
+    const where = instructions ? ` in ${foundBy(change, index)}` : "";
+    return `${origin} has its own version of ${change.name}${where}, and the library has a different one. Using ${origin}'s version puts it in the library${spread}. Using the library's version replaces the copy on ${origin} and saves that copy to a backup first.${
+      instructions
+        ? ` Adding it as a separate file puts ${origin}'s text in the library under its own name, read only by ${foundBy(change, index)} on ${origin}.`
         : ""
     }`;
+  }
+
+  if (removal) {
+    const spread =
+      others.length > 0
+        ? `Accepting removes it from the library and from ${otherNames}.${later}`
+        : "Accepting removes it from the library.";
+    return `Already deleted on ${origin}. ${spread}`;
   }
 
   const liveNow =

@@ -65,7 +65,7 @@ func (d *Hangar) Overview() api.Overview {
 		out.Machines = append(out.Machines, api.Machine{
 			ID: state.ID, Name: state.Name, OS: state.OS, Self: state.ID == d.id.ID, SeenAt: state.SeenAt,
 			Head: short(state.Head), Behind: state.Head != head, Version: state.Hangar, Tag: index % 6,
-			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept),
+			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept), Offered: d.offered(state),
 		})
 	}
 	origin := d.rev(originRef)
@@ -98,8 +98,11 @@ func (d *Hangar) Overview() api.Overview {
 			// The accepted version moved on after this machine made its edit.
 			if p.Origin == "edit" && origin != "" && current != p.Base {
 				change.Stale = true
-				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false,
-					Detail: "The accepted version changed after this edit was made. Accepting replaces it."})
+				detail := "The accepted version changed after this edit was made. Accepting replaces it."
+				if p.Version == "deleted" {
+					detail = "The accepted version changed after this machine deleted it. Accepting deletes it."
+				}
+				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false, Detail: detail})
 			}
 			if action, sent := requests[p.Item+"@"+p.Version]; sent {
 				change.Request = &action
@@ -238,6 +241,20 @@ func orEmptyMap(m map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	return m
+}
+
+// offered lists the files a machine keeps that an offer was sent for, which it has not run yet.
+func (d *Hangar) offered(state machineState) []string {
+	out := []string{}
+	if len(state.Kept) == 0 {
+		return out
+	}
+	for _, req := range d.readRequests(state.ID) {
+		if req.Action == "offer" && slices.Contains(state.Kept, req.Item) {
+			out = append(out, req.Item)
+		}
+	}
+	return out
 }
 
 func onlyOrNil(only []string) []string {

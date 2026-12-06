@@ -104,7 +104,7 @@ func TestAGitLabLinkToATagReadsTheTag(t *testing.T) {
 	site := fakeSite(t, repo, "https://gitlab.com/hangar-test/")
 
 	// GitLab marks which one a page shows. Without the mark, the branch wins.
-	for query, want := range map[string]string{"?ref_type=tags": "From the tag.", "?ref_type=heads": "From the branch.", "": "From the branch."} {
+	for query, want := range map[string]string{"?ref_type=tags": "From the tag.", "?ref_type=TAGS": "From the tag.", "?ref_type=heads": "From the branch.", "": "From the branch."} {
 		if _, err := a.ImportLink(site + "/-/tree/v1/skills/pdf" + query); err != nil {
 			t.Fatalf("importing with %q: %v", query, err)
 		}
@@ -131,5 +131,27 @@ func TestABranchNamedLikeAFullRefStillImports(t *testing.T) {
 
 	if name, err := a.ImportLink(site + "/tree/refs/release/skills/pdf"); err != nil || name != "pdf" {
 		t.Errorf("a link to the branch refs/release imported %q, %v, want pdf", name, err)
+	}
+}
+
+func TestACommitInALinkWinsOverABranchNamedLikeIt(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	repo := w.sourceRepo(map[string]string{"skills/pdf/SKILL.md": "---\nname: pdf\ndescription: From the commit.\n---\n"})
+	commit := strings.TrimSpace(run(t, repo, "git", "rev-parse", "HEAD"))
+	// A branch whose name starts with the commit id, holding another pdf/SKILL.md.
+	run(t, repo, "git", "checkout", "--quiet", "-b", commit+"/skills")
+	write(t, filepath.Join(repo, "pdf", "SKILL.md"), "---\nname: pdf\ndescription: From the branch.\n---\n")
+	run(t, repo, "git", "add", "-A")
+	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Branch")
+	run(t, repo, "git", "checkout", "--quiet", "main")
+	site := fakeSite(t, repo, "https://gitlab.com/hangar-test/")
+
+	if _, err := a.ImportLink(site + "/-/tree/" + commit + "/skills/pdf"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"))
+	if err != nil || !strings.Contains(string(got), "From the commit.") {
+		t.Errorf("a link to a commit copied %q, %v, want the commit's SKILL.md", got, err)
 	}
 }

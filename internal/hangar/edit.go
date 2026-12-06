@@ -566,6 +566,8 @@ func fetchFailed(repoURL string, err error) error {
 // repository and the page, as in group/repo/-/tree/main/skills/pdf.
 var gitlabPage = regexp.MustCompile(`(?s)^(.+?)/-/((?:tree|blob)/.+)$`)
 
+var fullCommit = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
 // parseLink splits a link into a repository address, the "ref/folder" part of a GitHub or
 // GitLab page address like github.com/owner/repo/tree/main/skills/pdf or
 // gitlab.com/group/repo/-/tree/main/skills/pdf, and a folder given as "address#folder",
@@ -597,7 +599,7 @@ func parseLink(link string) (repoURL, tree, refType, folder string, err error) {
 		}
 		if match := gitlabPage.FindStringSubmatch(urlPath); match != nil && host != "github.com" {
 			repoURL = (&url.URL{Scheme: parsed.Scheme, User: parsed.User, Host: parsed.Host, Path: "/" + match[1]}).String()
-			page, refType = match[2], parsed.Query().Get("ref_type")
+			page, refType = match[2], strings.ToLower(parsed.Query().Get("ref_type"))
 		}
 	}
 	if kind, rest, found := strings.Cut(page, "/"); found && (kind == "tree" || kind == "blob") {
@@ -647,6 +649,14 @@ func linkTo(repoURL string, page bool, commit, dir string) string {
 func findRef(repoURL, tree, refType string) (ref, folder, format string, err error) {
 	if tree == "" {
 		return "", "", "", nil
+	}
+	// A full commit id is that commit, before any branch or tag, as GitLab reads it.
+	if first, rest, _ := strings.Cut(tree, "/"); refType == "" && fullCommit.MatchString(first) {
+		format = "sha1"
+		if len(first) == 64 {
+			format = "sha256"
+		}
+		return first, rest, format, nil
 	}
 	refs, err := (gitx.Repo{}).Run("ls-remote", "--refs", "--", repoURL)
 	if err != nil {

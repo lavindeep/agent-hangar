@@ -245,19 +245,21 @@ type stillForwarded struct{ error }
 // longer forwards, so share --off can be run again.
 func stopSharing(env hangar.Env, out io.Writer) error {
 	var s shared
+	// With no record, nothing is saved, so a config.json the owner broke by hand stays as it was.
 	err := updateConfig(env, func(c *config) error {
-		if c.Share != nil {
-			c.Share.Pairing = server.Pairing{}
-			s = *c.Share
+		if c.Share == nil {
+			return errNotShared
 		}
+		c.Share.Pairing = server.Pairing{}
+		s = *c.Share
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	if s.Name == "" {
+	if errors.Is(err, errNotShared) {
 		fmt.Fprintln(out, "The dashboard isn't shared from this machine.")
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	fmt.Fprintf(out, "No device can use the dashboard at %s anymore.\n", s.address())
 	byHand := "tailscale " + strings.Join(s.off(), " ")

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -338,5 +339,21 @@ func TestAChangeToPairingsWaitsForTheOtherAndKeepsIt(t *testing.T) {
 	devices := loadConfig(env).Share.Devices
 	if len(devices) != 1 || devices[0].Name != "Mac" {
 		t.Errorf("the pairing should keep the unpair it waited for and add only itself: %+v", devices)
+	}
+}
+
+// The owner left a typo in config.json. share --off must not replace it, or the record of what
+// Tailscale forwards is lost before the owner can fix the typo and try again.
+func TestShareOffKeepsAConfigItCannotRead(t *testing.T) {
+	env := hangar.Env{Dir: t.TempDir()}
+	broken := `{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 4747},}`
+	if err := os.WriteFile(configPath(env), []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopSharing(env, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, configPath(env)); got != broken {
+		t.Errorf("config.json is now %s", got)
 	}
 }

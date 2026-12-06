@@ -27,7 +27,7 @@ func TestADroppedFileOverTheLimitIsRefusedWhole(t *testing.T) {
 	}
 	env := hangar.Env{Home: filepath.Join(root, "home"), Dir: filepath.Join(root, "hangar"), Host: "alpha.example.net",
 		OS: runtime.GOOS, Version: "test", Now: time.Now}
-	d, err := hangar.Init(env, remote)
+	d, err := hangar.Init(env, remote, "")
 	if err != nil {
 		t.Fatal(err)
 	}

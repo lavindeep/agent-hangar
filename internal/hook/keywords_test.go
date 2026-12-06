@@ -1,6 +1,10 @@
 package hook
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestGuardReadsPastShellKeywordsEvalAndXargs(t *testing.T) {
 	blocked := []string{
@@ -32,5 +36,16 @@ func TestGuardReadsPastShellKeywordsEvalAndXargs(t *testing.T) {
 		if Blocked(command) != "" {
 			t.Errorf("%q should be allowed", command)
 		}
+	}
+}
+
+func TestGuardReadsNestedXargsQuickly(t *testing.T) {
+	command := strings.Repeat("xargs -n 1 ", 200) + "echo"
+	start := time.Now()
+	if Blocked(command) != "" {
+		t.Errorf("nested xargs running echo should be allowed")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("reading nested xargs took %v", took)
 	}
 }

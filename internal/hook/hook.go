@@ -116,13 +116,8 @@ func ownerDecision(words []string) bool {
 	}
 	name, args := program(words[0]), words[1:]
 	switch {
-	case name == "hangar" && len(args) > 0:
-		switch strings.ToLower(args[0]) {
-		case "accept", "rollback", "uninstall":
-			return true
-		case "mode":
-			return len(args) > 1 && (strings.EqualFold(args[1], "auto") || strings.EqualFold(args[1], "review"))
-		}
+	case name == "hangar":
+		return hangarDecision(args)
 	case shells[name]:
 		for i, arg := range args {
 			if shellScript.MatchString(arg) && i+1 < len(args) {
@@ -135,9 +130,9 @@ func ownerDecision(words []string) bool {
 	case name == "eval":
 		return Blocked(strings.Join(args, " ")) != ""
 	case name == "xargs":
-		// Any later word may be the program xargs runs, so each one is checked as a start.
-		for i := range args {
-			if ownerDecision(args[i:]) {
+		// Any later word may be the program xargs runs, so hangar anywhere after it counts.
+		for i, arg := range args {
+			if program(arg) == "hangar" && hangarDecision(args[i+1:]) {
 				return true
 			}
 		}
@@ -147,6 +142,20 @@ func ownerDecision(words []string) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// hangarDecision reports whether hangar's arguments make an owner's decision.
+func hangarDecision(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch strings.ToLower(args[0]) {
+	case "accept", "rollback", "uninstall":
+		return true
+	case "mode":
+		return len(args) > 1 && (strings.EqualFold(args[1], "auto") || strings.EqualFold(args[1], "review"))
 	}
 	return false
 }

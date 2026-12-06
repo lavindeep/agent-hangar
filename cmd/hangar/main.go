@@ -60,7 +60,8 @@ Other
   hangar sync                 Sync this machine now.
   hangar serve                Run the background program in this terminal.
   hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
-                              Needs a person at a terminal. hangar disallow <name> undoes it.
+                              Needs a person at a terminal.
+  hangar disallow <name>      Stop the dashboard answering to a name you allowed.
   hangar service uninstall    Stop running in the background until hangar service install.
   hangar uninstall            Take Agent Hangar off this machine. Each tool keeps its files.
   hangar version

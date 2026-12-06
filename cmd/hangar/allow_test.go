@@ -41,8 +41,10 @@ func TestOnlyTheOwnerAllowsANameAndAnyoneCanTakeOneAway(t *testing.T) {
 	if err := run([]string{"disallow", "box1.ts.net"}); err == nil {
 		t.Fatal("disallowing a name that isn't allowed should say so")
 	}
-	if err := run([]string{"allow", "https://"}); err == nil || !strings.Contains(err.Error(), "no machine name") {
-		t.Fatalf("allowing an address with no name in it should say so, got %v", err)
+	for _, empty := range []string{"https://", "  "} {
+		if err := run([]string{"allow", empty}); err == nil || !strings.Contains(err.Error(), "no machine name") {
+			t.Fatalf("allowing %q, which has no name in it, should say so, got %v", empty, err)
+		}
 	}
 	if err := run([]string{"disallow", "[::1]:4747"}); err == nil || !strings.Contains(err.Error(), "always answers to ::1") {
 		t.Fatalf("taking away a name of this machine should say the dashboard keeps answering to it, got %v", err)

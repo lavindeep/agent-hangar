@@ -44,6 +44,9 @@ func TestInitLeavesALibraryFolderFromAnEarlierSetupAlone(t *testing.T) {
 	if err := os.Remove(filepath.Join(a.env.Dir, "machine.json")); err != nil {
 		t.Fatal(err)
 	}
+	if err := CheckInit(a.env); err == nil || !strings.Contains(err.Error(), a.env.libraryDir()) {
+		t.Fatalf("the check before creating a repository should refuse and name the folder, got %v", err)
+	}
 	if _, err := Init(a.env, w.remote+".missing", ""); err == nil || !strings.Contains(err.Error(), a.env.libraryDir()) {
 		t.Fatalf("init should refuse and name the folder, got %v", err)
 	}

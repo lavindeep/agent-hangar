@@ -309,6 +309,9 @@ func initMachine(env hangar.Env, args []string) error {
 	if err := gitx.CheckVersion(); err != nil {
 		return err
 	}
+	if err := hangar.CheckInit(env); err != nil {
+		return err
+	}
 	if address == "" {
 		if _, err := exec.LookPath("gh"); err != nil {
 			return errors.New("give the address of an empty private git repository: hangar init <address>. With the GitHub CLI installed, hangar init creates one for you")

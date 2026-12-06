@@ -23,8 +23,8 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 	if err := gitx.CheckVersion(); err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(env.identityPath()); err == nil {
-		return nil, fmt.Errorf("Agent Hangar is already set up on this machine, in %s", env.Dir)
+	if err := CheckInit(env); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(repoURL) == "" {
 		return nil, errors.New("give the address of a private git repository to keep your library in")
@@ -33,11 +33,6 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 		return nil, err
 	}
 	library := env.libraryDir()
-	// A library folder without an identity is left by an earlier setup, and may hold edits
-	// nobody accepted that the tools still read.
-	if entries, err := os.ReadDir(library); err == nil && len(entries) > 0 {
-		return nil, fmt.Errorf("%s is left from an earlier setup and may hold edits nobody accepted. Move it somewhere else, then run hangar init again", library)
-	}
 	if _, err := (gitx.Repo{}).Run("clone", "--quiet", "--no-checkout", "--", repoURL, library); err != nil {
 		return nil, fmt.Errorf("couldn't clone %s: %w", repoURL, err)
 	}
@@ -102,6 +97,20 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 		return fail(err)
 	}
 	return d, nil
+}
+
+// CheckInit returns the error that stops Init before it reaches the repository, so the
+// command line can check before it creates one.
+func CheckInit(env Env) error {
+	if _, err := os.Stat(env.identityPath()); err == nil {
+		return fmt.Errorf("Agent Hangar is already set up on this machine, in %s", env.Dir)
+	}
+	// A library folder without an identity is left by an earlier setup, and may hold edits
+	// nobody accepted that the tools still read.
+	if entries, err := os.ReadDir(env.libraryDir()); err == nil && len(entries) > 0 {
+		return fmt.Errorf("%s is left from an earlier setup and may hold edits nobody accepted. Move it somewhere else, then run hangar init again", env.libraryDir())
+	}
+	return nil
 }
 
 func (d *Hangar) firstCommit() (string, error) {

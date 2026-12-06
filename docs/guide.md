@@ -53,6 +53,8 @@ An edit to a linked file is live at once on the machine where it was made, in ev
 | Send a change to every machine | **Accept change** | `hangar accept 1` |
 | Undo an edit | **Discard edit** | `hangar discard 1` |
 | Keep a machine's own file on that machine only | **Keep on** *machine* **only** | `hangar keep 1` |
+| Offer a kept file again | **Machines**, then **Offer again** | Dashboard only |
+| Add a machine's own instructions as a separate file | **Add as a separate file** | Dashboard only |
 | Undo an accepted change everywhere | **History**, then **Roll back** | `hangar history`, then `hangar rollback <commit>` |
 
 The number is the change's place in the `hangar changes` list. You can give the path that `hangar changes` prints instead, such as `skills/review`, when that path appears only once in the list.
@@ -86,8 +88,8 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 Every target starts with the same instructions file and every skill. A target is one tool's config folder on one machine.
 
-- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick and gives that target no instructions file from the library until you do.
-- **A skill for some targets only.** On the **Library** page, limit a skill to tools, machines, or targets.
+- **Different instructions.** On the **Library** page, set a different instructions file for one tool, one machine, or one target. There is no command for this. The most specific choice wins. When a tool's choice and a machine's choice disagree for a target, Agent Hangar asks you to pick and gives that target no instructions file from the library until you do.
+- **A skill for some targets only.** On the **Library** page, limit a skill to tools, machines, or targets. There is no command for this.
 - **A second install of the same tool.** Register its config folder, then give it its own instructions or skills. The folder must exist.
 
 	```sh
@@ -107,6 +109,8 @@ hangar import https://github.com/anthropics/skills/tree/main/skills/pdf
 Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
 
 In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer.
+
+Either way, Agent Hangar leaves out the skill's `.gitignore` files, so their rules can't hide files from your review.
 
 ## Share settings
 
@@ -155,5 +159,11 @@ To take Agent Hangar off a machine, run `hangar uninstall`:
 - This machine's reports leave the repository, so the other machines stop listing it and its waiting changes.
 - Settings keys the library set stay.
 - Files Agent Hangar replaced stay in `backup.zip` in Agent Hangar's folder. The command prints where.
+- Edits nobody accepted in this machine's copy of the library, and files a `.gitignore` hides there, go to `backup.zip` too. If you stashed or staged anything there with git, the whole copy is kept instead, and the command prints where.
 
 To join again later, run `hangar init <address>`.
+
+### If the binary or the repository is already gone
+
+- If you deleted the `hangar` binary first, each tool's hooks fail when a session starts. Install Agent Hangar again at any path, then run `hangar uninstall`. It removes the hooks that run the old binary.
+- If the repository is gone, or this machine can't reach it anymore, `hangar uninstall` says so and asks whether to finish on this machine only. Type `yes`. The other machines keep listing this one, because its report stays in the repository. This machine's copy of the library is kept with its history, because it may be the only copy left. The command prints where.

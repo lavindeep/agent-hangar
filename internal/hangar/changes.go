@@ -231,7 +231,7 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 			if !known || !waiting {
 				return fmt.Errorf("%s is no longer waiting on that machine", item)
 			}
-			if seen, _, _ := strings.Cut(versions[id], ":"); seen != "" && seen != p.Version {
+			if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 				return fmt.Errorf("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
 			}
 			if err := d.sendRequest(machine, request{Action: action, Item: item, Version: p.Version, At: d.env.Now().UTC()}); err != nil {
@@ -247,7 +247,7 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 		if !waiting {
 			return fmt.Errorf("%s is no longer waiting on this machine", item)
 		}
-		if seen, _, _ := strings.Cut(versions[id], ":"); seen != "" && seen != p.Version {
+		if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 			return fmt.Errorf("%s changed after you opened it. Look at it again, then decide", item)
 		}
 		if action == "discard" {
@@ -357,7 +357,7 @@ func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) 
 			return "", fmt.Errorf("%s can't be accepted: %s", item, firstFailure(p))
 		case source == "":
 			return "", fmt.Errorf("%s hasn't been uploaded by %s yet. Try again after its next sync", item, from)
-		case offered != "" && offered != p.Version:
+		case version != "" && offered != p.Version:
 			return "", fmt.Errorf("%s changed on %s after you opened it. Look at it again, then accept", item, from)
 		case version != "" && d.rev(base+":"+item) != library:
 			return "", fmt.Errorf("the library's copy of %s changed after you opened it, so the diff you read is out of date. Look at it again, then accept", item)

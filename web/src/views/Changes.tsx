@@ -294,7 +294,7 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   const origin = machine?.name ?? change.machine;
   // Keyed on the version too, so an edit made while the owner reads brings the new diff.
   const diff = useLoaded(change.held ? "" : `${change.id}@${change.version}`, () =>
-    change.held ? Promise.resolve({ files: [] }) : api.changeDiff(change.id),
+    change.held ? Promise.resolve({ files: [] }) : api.changeDiff(change),
   );
   const [asking, setAsking] = useState<Action | null>(null);
   const actions = actionsFor(change, origin);

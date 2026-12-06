@@ -145,7 +145,9 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	get("/api/overview", func(*http.Request) (any, error) { return s.d.Overview(), nil })
-	get("/api/changes/diff", func(r *http.Request) (any, error) { return s.d.ChangeDiff(r.URL.Query().Get("id")) })
+	get("/api/changes/diff", func(r *http.Request) (any, error) {
+		return s.d.ChangeDiff(r.URL.Query().Get("id"), r.URL.Query().Get("version"))
+	})
 	get("/api/history/diff", func(r *http.Request) (any, error) { return s.d.HistoryDiff(r.URL.Query().Get("commit")) })
 	get("/api/library/file", func(r *http.Request) (any, error) { return s.d.File(r.URL.Query().Get("path")) })
 

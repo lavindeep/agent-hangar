@@ -848,7 +848,7 @@ export function createMockApi({ down = false } = {}): Api {
         return state;
       }),
 
-    changeDiff: (id) => respond(() => changeDiffs[id] ?? { files: [] }),
+    changeDiff: ({ id }) => respond(() => changeDiffs[id] ?? { files: [] }),
 
     accept: (decided) =>
       respond(() => {

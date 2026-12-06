@@ -3,6 +3,7 @@ package hangar
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -291,9 +292,13 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 // when either one moved on, because the diff the owner read no longer says what happens.
 func offerVersion(offered, library string) string { return offered + ":" + library }
 
-// ChangeDiff shows what accepting a change would do to the library.
-func (d *Hangar) ChangeDiff(id string) (api.Diff, error) {
-	diff, _, err := d.Offered(id)
+// ChangeDiff shows what accepting a change would do to the library. Given a version, it
+// refuses when the change holds another, so the diff shown always matches what a decision sends.
+func (d *Hangar) ChangeDiff(id, version string) (api.Diff, error) {
+	diff, current, err := d.Offered(id)
+	if err == nil && version != "" && version != current {
+		return api.Diff{}, errors.New("this change moved on since it was listed. It shows again after the next sync")
+	}
 	return diff, err
 }
 

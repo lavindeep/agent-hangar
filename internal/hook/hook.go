@@ -108,6 +108,7 @@ func ownerDecision(words []string) bool {
 			return true
 		}
 	}
+	words = unredirected(words)
 	for len(words) > 0 && (wrappers[program(words[0])] || keywords[words[0]] || strings.HasPrefix(words[0], "-") || strings.Contains(words[0], "=")) {
 		words = words[1:]
 	}
@@ -152,6 +153,21 @@ func ownerDecision(words []string) bool {
 		}
 	}
 	return false
+}
+
+// unredirected drops redirections, like < ids or 2>/dev/null, which the shell removes
+// before it runs a command, wherever they stand.
+func unredirected(words []string) []string {
+	var kept []string
+	for i := 0; i < len(words); i++ {
+		word := strings.TrimLeft(words[i], "0123456789")
+		if !strings.HasPrefix(word, "<") && !strings.HasPrefix(word, ">") {
+			kept = append(kept, words[i])
+		} else if strings.Trim(word, "<>&|") == "" {
+			i++
+		}
+	}
+	return kept
 }
 
 // program is the name a command runs, without its folder or .exe.

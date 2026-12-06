@@ -19,6 +19,10 @@ func TestGuardReadsPastShellKeywordsAndCommandRunners(t *testing.T) {
 		"xargs -P 2 -I {} sudo hangar accept {} < ids",
 		"xargs --max-args 1 hangar accept < ids",
 		"xargs -rn 1 hangar accept < ids",
+		"xargs -n 1 < ids hangar accept",
+		"< ids xargs hangar accept",
+		"2>/dev/null hangar accept 1",
+		"> log hangar mode auto",
 	}
 	for _, command := range blocked {
 		if Blocked(command) == "" {
@@ -32,6 +36,7 @@ func TestGuardReadsPastShellKeywordsAndCommandRunners(t *testing.T) {
 		"xargs -n 1 echo hangar accept < ids",
 		"xargs grep -l hangar < files",
 		"xargs -0 -n 1 grep -l hangar < files",
+		"grep -c accept < hangar.log > counts",
 	}
 	for _, command := range allowed {
 		if reason := Blocked(command); reason != "" {

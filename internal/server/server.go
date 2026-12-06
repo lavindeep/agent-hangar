@@ -106,19 +106,18 @@ func hostName(host string) string {
 	return strings.ToLower(strings.Trim(host, "[]"))
 }
 
-var scheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
+// savedAddress is the only shape a saved name may take: a host name or a bracketed IP
+// address, with an optional scheme, port and trailing slash. Anything else, such as a user,
+// a path or a query, allows nothing, because a browser may read it differently.
+var savedAddress = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?([a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]+)?/?$`)
 
-// savedName is the machine name in what hangar allow saved, which is what the owner typed
-// and may be an address with a scheme, a user, a port, a path, a query or a fragment.
+// savedName is the machine name in what hangar allow saved, or "" when it isn't one.
 func savedName(saved string) string {
-	saved = scheme.ReplaceAllString(strings.TrimSpace(saved), "")
-	if end := strings.IndexAny(saved, "/?#"); end >= 0 {
-		saved = saved[:end]
+	match := savedAddress.FindStringSubmatch(strings.TrimSpace(saved))
+	if match == nil {
+		return ""
 	}
-	if at := strings.LastIndex(saved, "@"); at >= 0 {
-		saved = saved[at+1:]
-	}
-	return hostName(saved)
+	return strings.ToLower(strings.Trim(match[1], "[]"))
 }
 
 func (s *Server) allowedHost(host string) bool {
@@ -127,7 +126,7 @@ func (s *Server) allowedHost(host string) bool {
 		return true
 	}
 	for _, allowed := range s.hosts() {
-		if name == savedName(allowed) {
+		if saved := savedName(allowed); saved != "" && name == saved {
 			return true
 		}
 	}

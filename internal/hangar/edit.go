@@ -18,6 +18,7 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
 	"github.com/lavindeep/agent-hangar/internal/place"
+	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
 // sourceFile sits inside an imported skill and records where it came from and which
@@ -32,7 +33,8 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 		return err
 	}
 	defer release()
-	err = d.publish(func(base string) (string, error) {
+	l := d.loadLocal()
+	err = d.publish(&l, func(base string) (string, error) {
 		lib, err := d.accepted(base)
 		if err != nil {
 			return "", err
@@ -49,6 +51,9 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 	if err != nil {
 		return err
 	}
+	if err := d.saveLocal(l); err != nil {
+		return err
+	}
 	_, err = d.sync()
 	return err
 }
@@ -56,12 +61,12 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 // AssignInstructions sets which instructions file a scope reads. scope is default, tool,
 // machine or target, and an empty file clears the assignment.
 func (d *Hangar) AssignInstructions(scope, key, file string) error {
-	subject := fmt.Sprintf("Set instructions for %s %s to %s", scope, key, file)
+	subject := fmt.Sprintf("Set instructions for %s to %s", d.label(scope, key), file)
 	switch {
 	case scope == "default":
 		subject = "Set the default instructions to " + file
 	case file == "":
-		subject = fmt.Sprintf("Clear the instructions set for %s %s", scope, key)
+		subject = fmt.Sprintf("Clear the instructions set for %s", d.label(scope, key))
 	}
 	return d.editManifest(subject, func(m *manifest.Manifest, lib accepted) error {
 		if file != "" && !lib.Instructions[file] {
@@ -77,9 +82,14 @@ func (d *Hangar) AssignInstructions(scope, key, file string) error {
 // AssignOnly limits a skill or subagent to the targets matching any selector. An empty
 // list sends it everywhere.
 func (d *Hangar) AssignOnly(kind, name string, only []string) error {
-	subject := fmt.Sprintf("Send %s %s everywhere", kind, name)
+	subject := fmt.Sprintf("Send %s everywhere", name)
 	if len(only) > 0 {
-		subject = fmt.Sprintf("Limit %s %s to %s", kind, name, strings.Join(only, ", "))
+		labels := make([]string, len(only))
+		for i, selector := range only {
+			scope, key, _ := strings.Cut(selector, ":")
+			labels[i] = d.label(scope, key)
+		}
+		subject = fmt.Sprintf("Limit %s to %s", name, strings.Join(labels, ", "))
 	}
 	return d.editManifest(subject, func(m *manifest.Manifest, lib accepted) error {
 		known := lib.Skills[name]
@@ -91,6 +101,31 @@ func (d *Hangar) AssignOnly(kind, name string, only []string) error {
 		}
 		return m.SetOnly(kind, name, only)
 	})
+}
+
+// label names a tool, machine or target the way the owner knows it, for a history subject.
+func (d *Hangar) label(scope, key string) string {
+	switch scope {
+	case "tool":
+		if layout, known := tools.For(tools.Tool(key)); known {
+			return layout.Label
+		}
+	case "machine", "target":
+		machine, _, _ := strings.Cut(key, "/")
+		state, known := d.readState(machine)
+		if !known {
+			break
+		}
+		if scope == "machine" {
+			return state.Name
+		}
+		for _, target := range state.Targets {
+			if target.ID == key {
+				return target.Name + " on " + state.Name
+			}
+		}
+	}
+	return key
 }
 
 // SetMode switches between review, where a person accepts every change, and auto.
@@ -112,18 +147,16 @@ func (d *Hangar) Rollback(commit string) error {
 		return err
 	}
 	defer release()
-	err = d.publish(func(base string) (string, error) {
-		full := d.rev(commit + "^{commit}")
-		if full == "" {
-			return "", fmt.Errorf("%s isn't a commit in the library", commit)
+	l := d.loadLocal()
+	err = d.publish(&l, func(base string) (string, error) {
+		full, err := d.rollbackTarget(commit)
+		if err != nil {
+			return "", err
 		}
 		if _, err := d.repo.Run("merge-base", "--is-ancestor", full, base); err != nil {
 			return "", fmt.Errorf("%s isn't part of the accepted history", short(full))
 		}
 		parent := d.rev(full + "^")
-		if parent == "" {
-			return "", errors.New("the first commit of the library can't be rolled back")
-		}
 		tree, err := d.repo.Run("merge-tree", "--write-tree", "--merge-base="+full, base, parent)
 		if gitx.Code(err) == 1 {
 			return "", errors.New("a later change touched the same lines, so this can't be rolled back cleanly. Roll back the later change first")
@@ -142,8 +175,28 @@ func (d *Hangar) Rollback(commit string) error {
 	if err != nil {
 		return err
 	}
+	if err := d.saveLocal(l); err != nil {
+		return err
+	}
 	_, err = d.sync()
 	return err
+}
+
+// CanRollBack says why commit can't be rolled back, so the owner isn't asked first.
+func (d *Hangar) CanRollBack(commit string) error {
+	_, err := d.rollbackTarget(commit)
+	return err
+}
+
+func (d *Hangar) rollbackTarget(commit string) (string, error) {
+	full := d.rev(commit + "^{commit}")
+	if full == "" {
+		return "", fmt.Errorf("%s isn't a commit in the library", commit)
+	}
+	if d.rev(full+"^") == "" {
+		return "", errors.New("the first commit of the library can't be rolled back")
+	}
+	return full, nil
 }
 
 var safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -197,12 +250,28 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 	if err := d.mustBeNew(item); err != nil {
 		return err
 	}
-	for rel, content := range out {
-		full := d.libraryPath(rel)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	// The item is claimed before anything is written, so a failure removes only what this
+	// drop made. A skill's folder is claimed with Mkdir, a single file by creating it.
+	claimed := false
+	if kind == "skill" {
+		if err := os.Mkdir(d.libraryPath(item), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(full, content, 0o644); err != nil {
+		claimed = true
+	}
+	for rel, content := range out {
+		full := d.libraryPath(rel)
+		if err = os.MkdirAll(filepath.Dir(full), 0o755); err == nil {
+			err = createFile(full, content, 0o644)
+		}
+		claimed = claimed || err == nil
+		if errors.Is(err, fs.ErrExist) {
+			err = fmt.Errorf("%s names a file already written from this drop, as names that differ only in letter case do on this computer. Rename one of them and drop it again", path.Base(rel))
+		}
+		if err != nil {
+			if claimed {
+				os.RemoveAll(d.libraryPath(item))
+			}
 			return err
 		}
 	}
@@ -286,28 +355,43 @@ func commonFolder(files map[string][]byte) string {
 // clone, records the commit it was copied at, and leaves it waiting for review. link is a
 // repository address, optionally a GitHub page address that points at a folder in it.
 func (d *Hangar) ImportLink(link string) (string, error) {
-	repoURL, ref, folder, err := parseLink(link)
+	repoURL, tree, folder, err := parseLink(link)
 	if err != nil {
 		return "", err
+	}
+	ref, inTree, err := findRef(repoURL, tree)
+	if err != nil {
+		return "", err
+	}
+	if folder == "" {
+		folder = inTree
 	}
 	temp, err := os.MkdirTemp("", "hangar-import-*")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(temp)
-	args := []string{"clone", "--quiet", "--depth", "1", "--no-checkout"}
-	if ref != "" {
-		args = append(args, "--branch", ref)
-	}
-	if _, err := (gitx.Repo{}).Run(append(args, "--", repoURL, temp)...); err != nil {
-		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
-	}
 	// The skill is read from git's own records, not from checked out files. A link in the
 	// repository then can't lead the copy elsewhere on this machine, and sizes are known
 	// before anything is read.
 	src := gitx.Repo{Dir: temp}
-	commit, _ := src.Run("rev-parse", "HEAD")
-	list := []string{"--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "HEAD"}
+	rev := "HEAD"
+	if ref == "" {
+		_, err = (gitx.Repo{}).Run("clone", "--quiet", "--depth", "1", "--no-checkout", "--", repoURL, temp)
+	} else if _, err = src.Run("init", "--quiet", "--object-format=sha1"); err == nil {
+		// git clone --branch takes neither a commit nor a full ref, so a GitHub link's ref is
+		// fetched. GitHub serves only SHA-1 repositories.
+		_, err = src.Run("fetch", "--quiet", "--depth", "1", "--", repoURL, ref)
+		rev = "FETCH_HEAD"
+	}
+	if err != nil {
+		return "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+	}
+	commit, err := src.Run("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("%s at that link isn't a commit: %w", repoURL, err)
+	}
+	list := []string{"--literal-pathspecs", "ls-tree", "-r", "-l", "-z", commit}
 	if folder != "" {
 		list = append(list, "--", folder)
 	}
@@ -383,9 +467,11 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	dest := d.libraryPath(item)
 	// The source record goes in first, so a skill copied only in part still waits for a person.
 	record, _ := json.MarshalIndent(map[string]string{"url": cleanURL(repoURL), "path": folder, "commit": commit}, "", "  ")
-	if err = os.MkdirAll(dest, 0o755); err == nil {
-		err = os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644)
+	// Mkdir claims the folder, so the cleanup below removes only what this import made.
+	if err = os.Mkdir(dest, 0o755); err != nil {
+		return "", err
 	}
+	err = os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644)
 	for _, file := range files {
 		if err != nil {
 			break
@@ -400,7 +486,10 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		}
 		target := filepath.Join(dest, file.local)
 		if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-			err = os.WriteFile(target, content, mode)
+			err = createFile(target, content, mode)
+		}
+		if errors.Is(err, fs.ErrExist) {
+			err = fmt.Errorf("%s names a file the import already wrote, as names that differ only in letter case do on this computer. Ask the skill's author to rename it", file.local)
 		}
 	}
 	if err != nil {
@@ -409,6 +498,23 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	}
 	_, err = d.sync()
 	return name, err
+}
+
+// createFile writes a new file and fails if the name already holds one. On some disks two
+// names reach the same file, and an import must not overwrite its own source record.
+func createFile(path string, content []byte, mode os.FileMode) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(content)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
 }
 
 // importPath turns a path inside an imported skill into one to write, or reports false for
@@ -433,10 +539,10 @@ func within(target, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// parseLink splits a link into a repository address, a branch or tag, and a folder.
-// It understands GitHub page addresses like github.com/owner/repo/tree/main/skills/pdf,
-// and "address#folder" for any other git host.
-func parseLink(link string) (repoURL, ref, folder string, err error) {
+// parseLink splits a link into a repository address, the "ref/folder" part of a GitHub
+// page address like github.com/owner/repo/tree/main/skills/pdf, and a folder given as
+// "address#folder", which works for any git host.
+func parseLink(link string) (repoURL, tree, folder string, err error) {
 	link = strings.TrimSpace(link)
 	if link == "" {
 		return "", "", "", errors.New("paste a link to a skill in a git repository")
@@ -453,16 +559,45 @@ func parseLink(link string) (repoURL, ref, folder string, err error) {
 		}
 		repoURL = "https://github.com/" + parts[0] + "/" + strings.TrimSuffix(parts[1], ".git")
 		if len(parts) >= 4 && (parts[2] == "tree" || parts[2] == "blob") {
-			ref = parts[3]
-			rest := parts[4:]
-			if parts[2] == "blob" && len(rest) > 0 {
+			rest := parts[3:]
+			if parts[2] == "blob" && len(rest) > 1 {
 				rest = rest[:len(rest)-1] // a link to SKILL.md itself
 			}
-			if folder == "" {
-				folder = strings.Join(rest, "/")
-			}
+			tree = strings.Join(rest, "/")
 		}
-		return repoURL, ref, strings.Trim(folder, "/"), nil
+		return repoURL, tree, strings.Trim(folder, "/"), nil
 	}
 	return link, "", strings.Trim(folder, "/"), nil
+}
+
+// findRef splits "ref/folder" from a GitHub page address into a ref to fetch and a folder.
+// A branch or tag name can hold slashes, so the longest one the repository has that starts
+// tree wins, and a branch beats a tag of the same name, as in git clone --branch. Otherwise
+// the first part is the ref, which can be a commit. An empty tree means the default branch.
+func findRef(repoURL, tree string) (ref, folder string, err error) {
+	if tree == "" {
+		return "", "", nil
+	}
+	refs, err := (gitx.Repo{}).Run("ls-remote", "--refs", "--", repoURL)
+	if err != nil {
+		return "", "", fmt.Errorf("couldn't fetch %s: %w", repoURL, err)
+	}
+	ref, folder, _ = strings.Cut(tree, "/")
+	best, bestIsBranch := "", false
+	for _, line := range strings.Split(refs, "\n") {
+		_, full, _ := strings.Cut(line, "\t")
+		name, branch := strings.CutPrefix(full, "refs/heads/")
+		tag := false
+		if !branch {
+			name, tag = strings.CutPrefix(full, "refs/tags/")
+		}
+		if !(branch || tag) || !strings.HasPrefix(tree+"/", name+"/") {
+			continue
+		}
+		if len(name) > len(best) || (len(name) == len(best) && branch && !bestIsBranch) {
+			best, bestIsBranch = name, branch
+			ref, folder = full, strings.TrimPrefix(tree[len(name):], "/")
+		}
+	}
+	return ref, folder, nil
 }

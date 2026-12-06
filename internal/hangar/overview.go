@@ -65,7 +65,7 @@ func (d *Hangar) Overview() api.Overview {
 		out.Machines = append(out.Machines, api.Machine{
 			ID: state.ID, Name: state.Name, OS: state.OS, Self: state.ID == d.id.ID, SeenAt: state.SeenAt,
 			Head: short(state.Head), Behind: state.Head != head, Version: state.Hangar, Tag: index % 6,
-			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept),
+			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept), Offered: d.offered(state),
 		})
 	}
 	origin := d.rev(originRef)
@@ -98,8 +98,11 @@ func (d *Hangar) Overview() api.Overview {
 			// The accepted version moved on after this machine made its edit.
 			if p.Origin == "edit" && origin != "" && current != p.Base {
 				change.Stale = true
-				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false,
-					Detail: "The accepted version changed after this edit was made. Accepting replaces it."})
+				detail := "The accepted version changed after this edit was made. Accepting replaces it."
+				if p.Version == "deleted" {
+					detail = "The accepted version changed after this machine deleted it. Accepting deletes it."
+				}
+				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false, Detail: detail})
 			}
 			if action, sent := requests[p.Item+"@"+p.Version]; sent {
 				change.Request = &action
@@ -240,6 +243,20 @@ func orEmptyMap(m map[string]string) map[string]string {
 	return m
 }
 
+// offered lists the files a machine keeps that an offer was sent for, which it has not run yet.
+func (d *Hangar) offered(state machineState) []string {
+	out := []string{}
+	if len(state.Kept) == 0 {
+		return out
+	}
+	for _, req := range d.readRequests(state.ID) {
+		if req.Action == "offer" && slices.Contains(state.Kept, req.Item) {
+			out = append(out, req.Item)
+		}
+	}
+	return out
+}
+
 func onlyOrNil(only []string) []string {
 	if len(only) == 0 {
 		return nil
@@ -249,7 +266,7 @@ func onlyOrNil(only []string) []string {
 
 // history lists the newest accepted commits, newest first.
 func (d *Hangar) history(head string) []api.HistoryEntry {
-	format := "%x1e%H%x1f%s%x1f%aI%x1f%an%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f"
+	format := "%x1e%H%x1f%s%x1f%aI%x1f" + trailer("By") + "%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f%P%x1f"
 	out, err := d.repo.Run("log", "-n", "200", "--name-only", "--no-renames", "--format="+format, head)
 	entries := []api.HistoryEntry{}
 	if err != nil {
@@ -257,14 +274,19 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 	}
 	rolledBack := map[string]bool{}
 	for _, record := range strings.Split(out, "\x1e")[1:] {
-		fields := strings.SplitN(record, "\x1f", 8)
-		if len(fields) < 8 {
+		fields := strings.SplitN(record, "\x1f", 9)
+		if len(fields) < 9 {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339, fields[2])
+		// Only the owner and auto mode decide. The git author is whoever set up the clone.
+		by := "you"
+		if strings.TrimSpace(fields[3]) == string(Auto) {
+			by = "auto mode"
+		}
 		entry := api.HistoryEntry{
-			Commit: fields[0], Subject: fields[1], At: at, By: fields[3],
-			Kind: strings.TrimSpace(fields[4]), Items: []string{},
+			Commit: fields[0], Subject: fields[1], At: at, By: by,
+			Kind: strings.TrimSpace(fields[4]), First: fields[7] == "", Items: []string{},
 		}
 		if entry.Kind == "" {
 			entry.Kind = "other"
@@ -278,7 +300,7 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 			rolledBack[target] = true
 		}
 		seen := map[string]bool{}
-		for _, path := range strings.Split(strings.TrimSpace(fields[7]), "\n") {
+		for _, path := range strings.Split(strings.TrimSpace(fields[8]), "\n") {
 			if item := itemOf(strings.TrimSpace(path)); item != "" && !seen[item] {
 				seen[item] = true
 				entry.Items = append(entry.Items, item)

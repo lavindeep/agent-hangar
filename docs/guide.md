@@ -44,7 +44,7 @@ Run `hangar status` to check that each machine lists the tools you expect.
 
 ## Review changes
 
-An edit to a linked file is live at once on the machine where it was made, in every tool that reads the file. Until you accept it, the edit waits in your repository, where the dashboard on any machine can show it, and no other machine's tools get it. After you accept it, each machine that is on picks it up within about a minute, and a machine that is off picks it up when it next starts. A machine with its own unaccepted edit to the same file keeps that edit, and the edit waits as a change.
+An edit to a linked file is live at once on the machine where it was made, in every tool that reads the file. Until you accept it, the edit waits in your repository, where the dashboard on any machine can show it, and no other machine's tools get it. After you accept it, each machine that is on picks it up within about a minute, and a machine that is off picks it up when it next starts. A machine with its own unaccepted edit to the same file keeps that edit, and the edit waits as a change. If the library deleted a skill that a machine has edited, that machine keeps the whole skill, and it waits as the change. If the library put a folder where a machine has an edited file, or a file where it has an edited folder, that machine stops taking library changes and names the file until you accept or discard the edit.
 
 | You want to | In the dashboard | In a terminal |
 |---|---|---|
@@ -69,7 +69,7 @@ Agent Hangar does not upload a change that looks like it holds an API key, a tok
 
 ## Choose review mode or auto mode
 
-In review mode, the default, you accept every change. In auto mode, Agent Hangar accepts an edit on its own when the edit passes every check and has not changed for 30 seconds. A deleted file or skill can be accepted at the next sync, with no wait.
+In review mode, the default, you accept every change. In auto mode, Agent Hangar accepts an edit on its own when the edit passes every check and Agent Hangar has seen it unchanged for 30 seconds. That includes deleting a file or skill.
 
 These changes always wait for you, in both modes:
 
@@ -106,7 +106,7 @@ To copy a skill from someone else's repository, paste a link in the **Import** s
 hangar import https://github.com/anthropics/skills/tree/main/skills/pdf
 ```
 
-Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
+The link can point at any branch, tag or commit, so a GitHub permalink works too. Agent Hangar copies the skill, records the commit it copied, and holds the skill as a change for you to read. The copy never updates on its own.
 
 In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer. In auto mode, Agent Hangar accepts these like your own edits, once they pass every check and have not changed for 30 seconds.
 

@@ -230,6 +230,9 @@ func run(args []string) error {
 		if err := ownerOnly("rollback"); err != nil {
 			return err
 		}
+		if err := d.CanRollBack(rest[0]); err != nil {
+			return err
+		}
 		diff, err := d.HistoryDiff(rest[0])
 		if err != nil {
 			return err
@@ -553,6 +556,9 @@ func changes(d *hangar.Hangar) error {
 	}
 	for index, change := range overview.Changes {
 		what := "edited on " + names[change.Machine]
+		if change.Version == "deleted" {
+			what = "deleted on " + names[change.Machine]
+		}
 		if change.Origin == "found" {
 			what = "found on " + names[change.Machine] + ", not from the library"
 			if change.InLibrary {

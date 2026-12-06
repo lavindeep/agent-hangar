@@ -80,6 +80,10 @@ type extraTarget struct {
 type noticed struct {
 	At   time.Time `json:"at"`
 	Base string    `json:"base"`
+	// Version is the change's content when this machine last saw it change, at VersionAt.
+	// Auto mode's quiet period runs from then.
+	Version   string    `json:"version,omitempty"`
+	VersionAt time.Time `json:"versionAt"`
 }
 
 // local is local.json: what this machine remembers between runs. None of it is shared.
@@ -87,6 +91,9 @@ type local struct {
 	Targets []extraTarget `json:"targets,omitempty"`
 	// KeepLocal lists library paths this machine keeps its own version of.
 	KeepLocal []string `json:"keepLocal,omitempty"`
+	// KeptOn lists the targets whose copy of a kept item was kept. A different copy in
+	// another target is still offered. An item missing here is kept on every target.
+	KeptOn map[string][]string `json:"keptOn,omitempty"`
 	// Seen is when each waiting change was first noticed, and what the accepted version of
 	// its item was then.
 	Seen      map[string]noticed `json:"seen,omitempty"`

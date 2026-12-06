@@ -201,7 +201,7 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 		now, readErr := served()
 		if readErr != nil {
 			// Tailscale may forward now, so the record stays for share --off to find.
-			return fmt.Errorf("%w, so the dashboard may or may not be shared now. Run hangar share again, or undo it with: hangar share --off", readErr)
+			return fmt.Errorf("%w, so the dashboard may or may not be shared now. Run hangar share --https %d again, or undo it with: hangar share --off", readErr, want.HTTPS)
 		}
 		if now.root(want) != want.target() {
 			if err == nil {

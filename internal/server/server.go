@@ -98,17 +98,25 @@ func (s *Server) Loop(ctx context.Context) {
 	}
 }
 
-func (s *Server) allowedHost(host string) bool {
-	name := host
+// hostName is the machine name in a Host header, without its port.
+func hostName(host string) string {
 	if stripped, _, err := net.SplitHostPort(host); err == nil {
-		name = stripped
+		host = stripped
 	}
-	name = strings.ToLower(strings.Trim(name, "[]"))
+	return strings.ToLower(strings.Trim(host, "[]"))
+}
+
+func (s *Server) allowedHost(host string) bool {
+	name := hostName(host)
 	if name == "127.0.0.1" || name == "localhost" || name == "::1" {
 		return true
 	}
 	for _, allowed := range s.hosts() {
-		if name == strings.ToLower(allowed) {
+		// hangar allow saves what the owner typed, which may be an address with a port.
+		if _, rest, found := strings.Cut(allowed, "://"); found {
+			allowed = rest
+		}
+		if name == hostName(strings.TrimRight(allowed, "/")) {
 			return true
 		}
 	}
@@ -271,7 +279,7 @@ func (s *Server) Handler() http.Handler {
 		// A page on another site can make a browser call 127.0.0.1 under its own name.
 		// Refusing every name but this machine's stops that.
 		if !s.allowedHost(r.Host) {
-			writeJSON(w, http.StatusForbidden, api.Error{Error: fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1, or run: hangar allow %[1]s", r.Host)})
+			writeJSON(w, http.StatusForbidden, api.Error{Error: fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1, or run: hangar allow %s", r.Host, hostName(r.Host))})
 			return
 		}
 		mux.ServeHTTP(w, r)

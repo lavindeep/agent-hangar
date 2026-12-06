@@ -31,11 +31,11 @@ func (s *Settings) problem(format string, args ...any) {
 	s.Problems = append(s.Problems, fmt.Sprintf(format, args...))
 }
 
-func (s *Settings) write(path string, content []byte, existed bool) {
+func (s *Settings) write(path string, content []byte, existed bool) bool {
 	if existed {
 		if err := s.Placer.Save(path); err != nil {
 			s.problem("couldn't back up %s, so Agent Hangar left it alone: %v", s.Placer.Show(path), err)
-			return
+			return false
 		}
 	}
 	mode := os.FileMode(0o600)
@@ -44,19 +44,20 @@ func (s *Settings) write(path string, content []byte, existed bool) {
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		s.problem("couldn't create %s: %v", s.Placer.Show(filepath.Dir(path)), err)
-		return
+		return false
 	}
 	temporary := path + ".hangar-tmp"
 	if err := os.WriteFile(temporary, content, mode); err != nil {
 		s.problem("couldn't write %s: %v", s.Placer.Show(path), err)
-		return
+		return false
 	}
 	if err := os.Rename(temporary, path); err != nil {
 		os.Remove(temporary)
 		s.problem("couldn't write %s: %v", s.Placer.Show(path), err)
-		return
+		return false
 	}
 	s.Changed = append(s.Changed, s.Placer.Show(path))
+	return true
 }
 
 // read returns a settings file's content and whether it exists. A file that exists but
@@ -71,40 +72,44 @@ func (s *Settings) read(path string) (content []byte, existed, ok bool) {
 }
 
 // JSON applies edit to the object in a JSON file and writes it back when the edit changed it.
-func (s *Settings) JSON(path string, edit func(root *Object)) {
+// It reports whether the file now holds the edit.
+func (s *Settings) JSON(path string, edit func(root *Object)) bool {
 	if IsLink(path) {
 		s.problem("%s is a link, so Agent Hangar won't write through it.", s.Placer.Show(path))
-		return
+		return false
 	}
 	original, existed, ok := s.read(path)
 	if !ok {
-		return
+		return false
 	}
 	root := NewObject()
 	if existed && len(bytes.TrimSpace(original)) > 0 {
 		decoded, err := Decode(original)
 		if err != nil {
 			s.problem("%s isn't valid JSON, so Agent Hangar left it alone. Fix it by hand.", s.Placer.Show(path))
-			return
+			return false
 		}
 		object, isObject := decoded.(*Object)
 		if !isObject {
 			s.problem("%s isn't a JSON object, so Agent Hangar left it alone.", s.Placer.Show(path))
-			return
+			return false
 		}
 		root = object
 	}
 	before, _ := marshal(root)
 	edit(root)
 	after, err := marshal(root)
-	if err != nil || bytes.Equal(before, after) {
-		return
+	if err != nil {
+		return false
+	}
+	if bytes.Equal(before, after) {
+		return true
 	}
 	content, err := indent(after)
 	if err != nil {
-		return
+		return false
 	}
-	s.write(path, content, existed)
+	return s.write(path, content, existed)
 }
 
 // TOMLEntry is one `key = value` under a table. An empty Table means the top of the file.
@@ -694,14 +699,14 @@ func (s *Settings) codexHooks(hooksPath string, hooks []Hook) []TOMLEntry {
 		hooks = wrapped
 	}
 	var positions map[string]int
-	s.JSON(hooksPath, func(root *Object) {
+	placed := s.JSON(hooksPath, func(root *Object) {
 		current, _ := root.Get("hooks")
 		var merged *Object
 		merged, positions = withHooks(current, hooks)
 		root.Set("hooks", merged)
 	})
-	if positions == nil {
-		return nil // Editing stopped before the hooks could be placed.
+	if !placed {
+		return nil
 	}
 	var trust []TOMLEntry
 	for _, hook := range hooks {

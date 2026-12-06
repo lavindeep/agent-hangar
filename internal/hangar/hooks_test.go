@@ -3,6 +3,8 @@ package hangar
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -96,4 +98,20 @@ func TestMovingTheBinaryKeepsTheOwnersCodexHookWhereItsTrustIs(t *testing.T) {
 		return
 	}
 	t.Fatal("the owner's hook is gone")
+}
+
+func TestCodexTrustIsWrittenOnlyForHooksThatWerePlaced(t *testing.T) {
+	w := newWorld(t)
+	w.library()
+	b := w.machine("beta", map[string]string{".codex/hooks.json": `{"hooks": {}}`})
+	// A backup that can't be read stops Agent Hangar from changing hooks.json.
+	write(t, filepath.Join(b.env.Dir, "backup.zip"), "not a zip")
+	b.env.Exe = "/opt/hangar"
+	b.sync()
+	if got := b.read(".codex/hooks.json"); got != `{"hooks": {}}` {
+		t.Fatalf("hooks.json changed without a backup:\n%s", got)
+	}
+	if got, err := os.ReadFile(b.path(".codex/config.toml")); err == nil && strings.Contains(string(got), "trusted_hash") {
+		t.Fatalf("config.toml trusts hooks that aren't in hooks.json:\n%s", got)
+	}
 }

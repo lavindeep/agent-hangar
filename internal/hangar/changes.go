@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -194,8 +195,10 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 	// git clean leaves a source record that an ignore rule hides. It goes too, so the
 	// import can be tried again.
 	if d.rev(d.head()+":"+p.Item) == "" {
-		os.Remove(filepath.Join(path, sourceFile))
-		os.Remove(path)
+		if err := os.Remove(filepath.Join(path, sourceFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("couldn't remove %s/%s. Close what has it open, then discard again: %w", p.Item, sourceFile, err)
+		}
+		os.Remove(path) // only when empty, so other ignored files stay
 	}
 	edits, err := d.localEdits()
 	if err != nil {

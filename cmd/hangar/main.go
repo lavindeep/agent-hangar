@@ -61,8 +61,19 @@ Other
   hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
   hangar service uninstall    Stop running in the background until hangar service install.
   hangar uninstall            Take Agent Hangar off this machine. Each tool keeps its files.
+                              Needs a person at a terminal.
   hangar version
 `
+
+// listed reports whether the help lists command, as in "hangar <command> ...".
+func listed(command string) bool {
+	for _, line := range strings.Split(usage, "\n") {
+		if fields := strings.Fields(line); len(fields) > 1 && fields[0] == "hangar" && fields[1] == command {
+			return true
+		}
+	}
+	return false
+}
 
 type config struct {
 	Port  int      `json:"port"`
@@ -94,11 +105,21 @@ func run(args []string) error {
 		fmt.Print(usage)
 		return nil
 	}
+	command, rest := args[0], args[1:]
+	// A command's --help shows this help and changes nothing.
+	for _, arg := range rest {
+		if arg == "--help" || arg == "-h" {
+			fmt.Print(usage)
+			return nil
+		}
+	}
+	if !listed(command) && command != "join" && command != "hook" && command != "--version" {
+		return fmt.Errorf("%q isn't a hangar command. Run hangar help", command)
+	}
 	env, err := hangar.DefaultEnv(version)
 	if err != nil {
 		return err
 	}
-	command, rest := args[0], args[1:]
 	switch command {
 	case "version", "--version":
 		fmt.Println("hangar " + version)
@@ -119,6 +140,9 @@ func run(args []string) error {
 			return err
 		}
 		printReport(report)
+		if !report.Online {
+			return errors.New("couldn't reach the library repository. Check the connection and your access to it, then run hangar sync again")
+		}
 		return nil
 	case "status":
 		return status(d)
@@ -372,6 +396,9 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	if !confirm("Take Agent Hangar off this machine? Each tool keeps a real copy of every file it reads now, and the other machines stop listing this one.") {
 		return errors.New("nothing was changed")
 	}
+	if err := d.CheckUninstall(); err != nil {
+		return err
+	}
 	// A pretend machine, like the demo's, has no service of its own. The service manager
 	// would stop the real one.
 	if service.Installed(env.Home) {
@@ -379,7 +406,15 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 			return err
 		}
 	}
-	problems, err := d.Uninstall()
+	problems, err := d.Uninstall(false)
+	unreachable := errors.Is(err, hangar.ErrUnreachable)
+	if unreachable {
+		fmt.Println("Needs you: " + err.Error())
+		if !confirm("The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one, and your copy of the library is kept.") {
+			return errors.New("Agent Hangar is only partly off this machine. Run hangar uninstall again when the repository can be reached")
+		}
+		problems, err = d.Uninstall(true)
+	}
 	if err != nil {
 		return err
 	}
@@ -391,7 +426,13 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	}
 	_ = os.Remove(configPath(env))
 	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and your library repository is unchanged.")
-	if os.Remove(env.Dir) != nil {
+	if unreachable {
+		fmt.Println("The other machines still list this one, because the repository couldn't be reached.")
+	}
+	if _, err := os.Stat(d.KeptFolder()); err == nil {
+		fmt.Printf("Your copy of the library, with its history, is in %s. Delete it when you no longer need it.\n", d.KeptFolder())
+	}
+	if _, err := os.Stat(filepath.Join(env.Dir, "backup.zip")); os.Remove(env.Dir) != nil && err == nil {
 		fmt.Printf("Files Agent Hangar replaced are saved in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))
 	}
 	// HANGAR_DIR points at a pretend machine, like the demo's, which shares the real binary.
@@ -576,8 +617,12 @@ func interactive() bool {
 // An agent's shell has no terminal on stdin, so this stops an agent that didn't mean harm.
 func ownerOnly(action string) error {
 	if os.Getenv("CLAUDECODE") != "" || !interactive() {
-		return fmt.Errorf("%s is the owner's decision, so it needs a person at a terminal or in the dashboard. "+
-			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action)
+		where := "at a terminal or in the dashboard"
+		if action == "uninstall" {
+			where = "at a terminal" // the dashboard has no uninstall
+		}
+		return fmt.Errorf("%s is the owner's decision, so it needs a person %s. "+
+			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action, where)
 	}
 	return nil
 }

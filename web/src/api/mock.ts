@@ -26,20 +26,18 @@ function readLink(url: string) {
   // Only the first # counts, so a folder can hold one.
   const [address = "", fragment = ""] = url.trim().split(/#(.*)/s);
   if (!address || /\s/.test(address) || !/[:/@]/.test(address)) return null;
-  // A page address's ?query, such as GitLab's ?ref_type=heads, isn't part of the folder.
-  const [pagePath = ""] = address.split("?");
-  const page =
-    /^https?:\/\/(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+(?:\/(.*))?)?\/?$/.exec(pagePath) ??
-    // An address that ends in .git is a clone address, even if its path holds /-/tree/.
-    (pagePath.endsWith(".git") ? null : /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/.exec(pagePath));
-  // The engine reads a page's path with its escapes decoded, so c%23sharp is c#sharp.
-  let inAddress = page?.[3] ?? "";
+  // A page address's ?query, such as GitLab's ?ref_type=heads, isn't part of the folder. The
+  // engine reads the path with its escapes decoded, so c%23sharp is c#sharp.
+  let [pagePath = ""] = address.split("?");
   try {
-    inAddress = decodeURIComponent(inAddress);
+    pagePath = decodeURIComponent(pagePath);
   } catch {
     // A broken escape stays as it is.
   }
-  const parts = inAddress.split("/").filter(Boolean);
+  const page =
+    /^https?:\/\/(?:[^/@]+@)?(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+(?:\/(.*))?)?\/?$/.exec(pagePath) ??
+    /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/.exec(pagePath);
+  const parts = (page?.[3] ?? "").split("/").filter(Boolean);
   const inPage = (page?.[2] === "blob" ? parts.slice(0, -1) : parts).join("/");
   // A page address names its own folder, even the top. "." is the top too.
   const named = page?.[2] ? inPage : fragment;

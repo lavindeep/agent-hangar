@@ -355,11 +355,11 @@ func commonFolder(files map[string][]byte) string {
 // clone, records the commit it was copied at, and leaves it waiting for review. link is a
 // repository address, optionally a GitHub page address that points at a folder in it.
 func (d *Hangar) ImportLink(link string) (string, error) {
-	repoURL, tree, folder, err := parseLink(link)
+	repoURL, tree, refType, folder, err := parseLink(link)
 	if err != nil {
 		return "", err
 	}
-	ref, inTree, format, err := findRef(repoURL, tree)
+	ref, inTree, format, err := findRef(repoURL, tree, refType)
 	if err != nil {
 		return "", err
 	}
@@ -569,17 +569,18 @@ var gitlabPage = regexp.MustCompile(`(?s)^(.+?)/-/((?:tree|blob)/.+)$`)
 // parseLink splits a link into a repository address, the "ref/folder" part of a GitHub or
 // GitLab page address like github.com/owner/repo/tree/main/skills/pdf or
 // gitlab.com/group/repo/-/tree/main/skills/pdf, and a folder given as "address#folder",
-// which works for any git address.
-func parseLink(link string) (repoURL, tree, folder string, err error) {
+// which works for any git address. refType is GitLab's ?ref_type=heads or tags, which says
+// whether the page shows a branch or a tag.
+func parseLink(link string) (repoURL, tree, refType, folder string, err error) {
 	link = strings.TrimSpace(link)
 	if link == "" {
-		return "", "", "", errors.New("paste a link to a skill in a git repository")
+		return "", "", "", "", errors.New("paste a link to a skill in a git repository")
 	}
 	if strings.HasPrefix(link, "-") {
-		return "", "", "", fmt.Errorf("%q isn't a repository address", link)
+		return "", "", "", "", fmt.Errorf("%q isn't a repository address", link)
 	}
 	link, folder, _ = strings.Cut(link, "#")
-	repoURL, page, refType := link, "", ""
+	repoURL, page := link, ""
 	parsed, parseErr := url.Parse(link)
 	if parseErr == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") {
 		host := strings.TrimPrefix(strings.ToLower(parsed.Host), "www.")
@@ -587,15 +588,14 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 		if host == "github.com" {
 			parts := strings.SplitN(urlPath, "/", 3)
 			if len(parts) < 2 {
-				return "", "", "", fmt.Errorf("%s doesn't name a repository", link)
+				return "", "", "", "", fmt.Errorf("%s doesn't name a repository", link)
 			}
 			repoURL = "https://github.com/" + parts[0] + "/" + strings.TrimSuffix(parts[1], ".git")
 			if len(parts) == 3 {
 				page = parts[2]
 			}
 		}
-		// An address that ends in .git is a clone address, even if its path holds /-/tree/.
-		if match := gitlabPage.FindStringSubmatch(urlPath); match != nil && host != "github.com" && !strings.HasSuffix(urlPath, ".git") {
+		if match := gitlabPage.FindStringSubmatch(urlPath); match != nil && host != "github.com" {
 			repoURL = (&url.URL{Scheme: parsed.Scheme, User: parsed.User, Host: parsed.Host, Path: "/" + match[1]}).String()
 			page, refType = match[2], parsed.Query().Get("ref_type")
 		}
@@ -607,11 +607,7 @@ func parseLink(link string) (repoURL, tree, folder string, err error) {
 		}
 		tree = strings.Join(parts, "/")
 	}
-	// GitLab's ?ref_type=heads or tags says which of a branch and a tag of one name it shows.
-	if tree != "" && (refType == "heads" || refType == "tags") {
-		tree = "refs/" + refType + "/" + tree
-	}
-	return repoURL, tree, folder, nil
+	return repoURL, tree, refType, folder, nil
 }
 
 // insideRepository cleans a folder named in a link. "." and "" both mean the top.
@@ -642,13 +638,13 @@ func linkTo(repoURL string, page bool, commit, dir string) string {
 	return link.String()
 }
 
-// findRef splits "ref/folder" from a GitHub page address into a ref to fetch and a folder.
+// findRef splits "ref/folder" from a page address into a ref to fetch and a folder.
 // A branch or tag name can hold slashes, so the longest one the repository has that starts
 // tree wins, and a branch beats a tag of the same name, as in git clone --branch. Otherwise
 // the first part is the ref, which can be a commit. An empty tree means the default branch.
-// The tree can also start with a full ref. format is the repository's object format, read
-// from the length of the ids it lists.
-func findRef(repoURL, tree string) (ref, folder, format string, err error) {
+// refType "heads" or "tags" keeps only branches or only tags. format is the repository's
+// object format, read from the length of the ids it lists.
+func findRef(repoURL, tree, refType string) (ref, folder, format string, err error) {
 	if tree == "" {
 		return "", "", "", nil
 	}
@@ -669,15 +665,12 @@ func findRef(repoURL, tree string) (ref, folder, format string, err error) {
 		if !branch {
 			name, tag = strings.CutPrefix(full, "refs/tags/")
 		}
-		if !(branch || tag) {
+		if !(branch || tag) || (refType == "heads" && !branch) || (refType == "tags" && !tag) || !strings.HasPrefix(tree+"/", name+"/") {
 			continue
 		}
-		// A GitLab ?ref_type makes the tree start with the full ref.
-		for _, given := range []string{name, full} {
-			if strings.HasPrefix(tree+"/", given+"/") && (len(given) > len(best) || (len(given) == len(best) && branch && !bestIsBranch)) {
-				best, bestIsBranch = given, branch
-				ref, folder = full, strings.TrimPrefix(tree[len(given):], "/")
-			}
+		if len(name) > len(best) || (len(name) == len(best) && branch && !bestIsBranch) {
+			best, bestIsBranch = name, branch
+			ref, folder = full, strings.TrimPrefix(tree[len(name):], "/")
 		}
 	}
 	return ref, folder, format, nil

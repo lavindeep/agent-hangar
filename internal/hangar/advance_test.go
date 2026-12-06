@@ -154,3 +154,32 @@ func TestAutoModeDoesNotTakeAnEditMadeBeforeTheLibraryMoved(t *testing.T) {
 		t.Fatalf("auto mode replaced the newer accepted version with beta's older edit: %q", got)
 	}
 }
+
+// A skill added here was never taken from this machine, so an unrelated acceptance that
+// happens to hold one of its files doesn't make that file follow the library.
+func TestASkillAddedHereKeepsAFileTheLibraryHasFromElsewhere(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", nil)
+	a.must(a.ImportFiles("skill", "pdf", map[string][]byte{
+		"pdf/SKILL.md":  []byte("---\nname: pdf\ndescription: From alpha.\n---\n"),
+		"pdf/helper.py": []byte("print('shared')\n"),
+	}))
+	b.must(b.ImportFiles("skill", "pdf", map[string][]byte{
+		"pdf/SKILL.md":  []byte("---\nname: pdf\ndescription: From beta.\n---\n"),
+		"pdf/helper.py": []byte("print('shared')\n"),
+	}))
+	write(t, b.path(".claude/CLAUDE.md"), "Beta's instructions.\n")
+	b.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/pdf")}, nil))
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil))
+	write(t, filepath.Join(a.Folder(), "skills", "pdf", "helper.py"), "print('alpha')\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/pdf")}, nil))
+
+	b.sync()
+	got, err := os.ReadFile(filepath.Join(b.Folder(), "skills", "pdf", "helper.py"))
+	if err != nil || string(got) != "print('shared')\n" {
+		t.Fatalf("beta's own pdf skill took alpha's helper: %q %v", got, err)
+	}
+}

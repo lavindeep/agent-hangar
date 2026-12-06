@@ -187,6 +187,10 @@ func (d *Hangar) advance(to string, l *local) error {
 	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
 	var checkout, remove []string
 	for _, path := range superseded {
+		// The library never took an item added here, so none of its files follow it.
+		if added[itemOf(path)] {
+			continue
+		}
 		// A superseded file that is now a folder goes, and the diff brings the folder's files.
 		// A followed deletion that is already gone here needs nothing, and whatever now
 		// sits at that path is a newer edit.

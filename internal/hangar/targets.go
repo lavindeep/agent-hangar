@@ -195,13 +195,13 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		}
 		result.Problems = append(result.Problems, message)
 	}
-	keepLocal := map[string]bool{}
-	for _, item := range l.KeepLocal {
-		keepLocal[item] = true
+	kept := func(item string, t target) bool {
+		on, some := l.KeptOn[item]
+		return slices.Contains(l.KeepLocal, item) && (!some || slices.Contains(on, t.ID))
 	}
 	foundAt := map[string]int{}
 	addFound := func(item, source string, inLibrary bool, t target) {
-		if keepLocal[item] {
+		if kept(item, t) {
 			return
 		}
 		if at, seen := foundAt[item]; seen {

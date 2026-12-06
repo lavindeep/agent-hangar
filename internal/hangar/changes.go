@@ -176,6 +176,10 @@ func (d *Hangar) keepHere(p pendingItem, l *local) error {
 	if !slices.Contains(l.KeepLocal, p.Item) {
 		l.KeepLocal = append(l.KeepLocal, p.Item)
 	}
+	if l.KeptOn == nil {
+		l.KeptOn = map[string][]string{}
+	}
+	l.KeptOn[p.Item] = append(l.KeptOn[p.Item], p.LiveOn...)
 	return nil
 }
 
@@ -183,6 +187,7 @@ func (d *Hangar) keepHere(p pendingItem, l *local) error {
 func (d *Hangar) offerHere(item string, l *local) bool {
 	before := len(l.KeepLocal)
 	l.KeepLocal = slices.DeleteFunc(l.KeepLocal, func(kept string) bool { return kept == item })
+	delete(l.KeptOn, item)
 	return len(l.KeepLocal) != before
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path"
@@ -17,6 +18,7 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
 	"github.com/lavindeep/agent-hangar/internal/place"
+	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
 // sourceFile sits inside an imported skill and records where it came from and which
@@ -59,12 +61,12 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 // AssignInstructions sets which instructions file a scope reads. scope is default, tool,
 // machine or target, and an empty file clears the assignment.
 func (d *Hangar) AssignInstructions(scope, key, file string) error {
-	subject := fmt.Sprintf("Set instructions for %s %s to %s", scope, key, file)
+	subject := fmt.Sprintf("Set instructions for %s to %s", d.label(scope, key), file)
 	switch {
 	case scope == "default":
 		subject = "Set the default instructions to " + file
 	case file == "":
-		subject = fmt.Sprintf("Clear the instructions set for %s %s", scope, key)
+		subject = fmt.Sprintf("Clear the instructions set for %s", d.label(scope, key))
 	}
 	return d.editManifest(subject, func(m *manifest.Manifest, lib accepted) error {
 		if file != "" && !lib.Instructions[file] {
@@ -80,9 +82,14 @@ func (d *Hangar) AssignInstructions(scope, key, file string) error {
 // AssignOnly limits a skill or subagent to the targets matching any selector. An empty
 // list sends it everywhere.
 func (d *Hangar) AssignOnly(kind, name string, only []string) error {
-	subject := fmt.Sprintf("Send %s %s everywhere", kind, name)
+	subject := fmt.Sprintf("Send %s everywhere", name)
 	if len(only) > 0 {
-		subject = fmt.Sprintf("Limit %s %s to %s", kind, name, strings.Join(only, ", "))
+		labels := make([]string, len(only))
+		for i, selector := range only {
+			scope, key, _ := strings.Cut(selector, ":")
+			labels[i] = d.label(scope, key)
+		}
+		subject = fmt.Sprintf("Limit %s to %s", name, strings.Join(labels, ", "))
 	}
 	return d.editManifest(subject, func(m *manifest.Manifest, lib accepted) error {
 		known := lib.Skills[name]
@@ -94,6 +101,31 @@ func (d *Hangar) AssignOnly(kind, name string, only []string) error {
 		}
 		return m.SetOnly(kind, name, only)
 	})
+}
+
+// label names a tool, machine or target the way the owner knows it, for a history subject.
+func (d *Hangar) label(scope, key string) string {
+	switch scope {
+	case "tool":
+		if layout, known := tools.For(tools.Tool(key)); known {
+			return layout.Label
+		}
+	case "machine", "target":
+		machine, _, _ := strings.Cut(key, "/")
+		state, known := d.readState(machine)
+		if !known {
+			break
+		}
+		if scope == "machine" {
+			return state.Name
+		}
+		for _, target := range state.Targets {
+			if target.ID == key {
+				return target.Name + " on " + state.Name
+			}
+		}
+	}
+	return key
 }
 
 // SetMode switches between review, where a person accepts every change, and auto.
@@ -177,8 +209,8 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 		return errors.New("nothing was dropped")
 	}
 	name = strings.TrimSuffix(strings.TrimSpace(name), ".md")
-	if !safeName.MatchString(name) {
-		return fmt.Errorf("%q can't be a name. Use letters, digits, dots, dashes and underscores", name)
+	if problem := nameProblem(name); problem != "" {
+		return errors.New(problem)
 	}
 	release, err := d.lock()
 	if err != nil {
@@ -218,12 +250,28 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 	if err := d.mustBeNew(item); err != nil {
 		return err
 	}
-	for rel, content := range out {
-		full := d.libraryPath(rel)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	// The item is claimed before anything is written, so a failure removes only what this
+	// drop made. A skill's folder is claimed with Mkdir, a single file by creating it.
+	claimed := false
+	if kind == "skill" {
+		if err := os.Mkdir(d.libraryPath(item), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(full, content, 0o644); err != nil {
+		claimed = true
+	}
+	for rel, content := range out {
+		full := d.libraryPath(rel)
+		if err = os.MkdirAll(filepath.Dir(full), 0o755); err == nil {
+			err = createFile(full, content, 0o644)
+		}
+		claimed = claimed || err == nil
+		if errors.Is(err, fs.ErrExist) {
+			err = fmt.Errorf("%s names a file already written from this drop, as names that differ only in letter case do on this computer. Rename one of them and drop it again", path.Base(rel))
+		}
+		if err != nil {
+			if claimed {
+				os.RemoveAll(d.libraryPath(item))
+			}
 			return err
 		}
 	}
@@ -231,9 +279,43 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 	return err
 }
 
+// nameProblem says why name can't name a library item on every system, or returns "".
+func nameProblem(name string) string {
+	stem, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	device := len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && stem[3] >= '0' && stem[3] <= '9'
+	switch {
+	case !safeName.MatchString(name):
+		return fmt.Sprintf("%q can't be a name. Use letters, digits, dots, dashes and underscores", name)
+	case strings.HasSuffix(name, "."):
+		return fmt.Sprintf("%q ends with a dot, which Windows drops from a name. Pick a name without one", name)
+	case device || stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL":
+		return fmt.Sprintf("%q is reserved on Windows. Pick another name", name)
+	}
+	return ""
+}
+
 func (d *Hangar) mustBeNew(item string) error {
 	if d.rev(d.head()+":"+item) != "" {
 		return fmt.Errorf("%s is already in the library. Edit it in place, and the edit will wait here for you", item)
+	}
+	// macOS and Windows read two names that differ only in letter case as one name.
+	dir, base := path.Split(item)
+	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "--name-only", "-z", d.head(), "--", dir)
+	if err != nil {
+		return err
+	}
+	others := strings.Split(string(listing), "\x00")
+	entries, err := os.ReadDir(d.libraryPath(dir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, entry := range entries {
+		others = append(others, dir+entry.Name())
+	}
+	for _, other := range others {
+		if name := path.Base(other); name != base && strings.EqualFold(name, base) {
+			return fmt.Errorf("%s differs from %s only in letter case, which macOS and Windows read as the same name. Pick another name", item, dir+name)
+		}
 	}
 	if _, err := os.Lstat(d.libraryPath(item)); err == nil {
 		return fmt.Errorf("%s is already waiting for your review on this machine", item)
@@ -369,7 +451,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		return "", fmt.Errorf("couldn't read %s: %w", repoURL, err)
 	}
 	name := path.Base(folder)
-	if folder == "" || !safeName.MatchString(name) {
+	if folder == "" || nameProblem(name) != "" {
 		name = checks.Frontmatter(skillFile)["name"]
 	}
 	if !safeName.MatchString(name) {
@@ -381,6 +463,9 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 			given = fmt.Sprintf("its folder is %q and %s", path.Base(folder), given)
 		}
 		return "", fmt.Errorf("the skill has no name the library can use: %s. A name starts with an ASCII letter or digit, then may also hold dots, dashes and underscores. In a copy of the repository, put such a name on the name: line of its SKILL.md, commit it, and import from the copy", given)
+	}
+	if problem := nameProblem(name); problem != "" {
+		return "", errors.New(problem)
 	}
 	release, err := d.lock()
 	if err != nil {
@@ -394,9 +479,11 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	dest := d.libraryPath(item)
 	// The source record goes in first, so a skill copied only in part still waits for a person.
 	record, _ := json.MarshalIndent(map[string]string{"url": cleanURL(repoURL), "path": folder, "commit": commit}, "", "  ")
-	if err = os.MkdirAll(dest, 0o755); err == nil {
-		err = os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644)
+	// Mkdir claims the folder, so the cleanup below removes only what this import made.
+	if err = os.Mkdir(dest, 0o755); err != nil {
+		return "", err
 	}
+	err = os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644)
 	for _, file := range files {
 		if err != nil {
 			break
@@ -411,7 +498,10 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		}
 		target := filepath.Join(dest, file.local)
 		if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-			err = os.WriteFile(target, content, mode)
+			err = createFile(target, content, mode)
+		}
+		if errors.Is(err, fs.ErrExist) {
+			err = fmt.Errorf("%s names a file the import already wrote, as names that differ only in letter case do on this computer. Ask the skill's author to rename it", file.local)
 		}
 	}
 	if err != nil {
@@ -420,6 +510,23 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	}
 	_, err = d.sync()
 	return name, err
+}
+
+// createFile writes a new file and fails if the name already holds one. On some disks two
+// names reach the same file, and an import must not overwrite its own source record.
+func createFile(path string, content []byte, mode os.FileMode) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(content)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
 }
 
 // importPath turns a path inside an imported skill into one to write, or reports false for

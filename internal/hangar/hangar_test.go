@@ -649,7 +649,7 @@ func TestAHookRunsHangarFromAFolderWithShellCharactersInItsName(t *testing.T) {
 	}
 	w := newWorld(t)
 	a := w.machine("alpha", map[string]string{".claude/x": ""})
-	a.env.Exe = filepath.Join(t.TempDir(), "dir$HOME`x`\"q\\", "hangar")
+	a.env.Exe = filepath.Join(t.TempDir(), "dir\\$HOME`x`\"q", "hangar")
 	write(t, a.env.Exe, "#!/bin/sh\necho ran \"$@\"\n")
 	a.must(os.Chmod(a.env.Exe, 0o755))
 	a.sync()

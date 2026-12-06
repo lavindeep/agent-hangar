@@ -133,8 +133,10 @@ func Uninstall(home string) error {
 	switch runtime.GOOS {
 	case "linux":
 		if _, err := os.Stat(unitPath(home)); err == nil {
+			// A shell without the user's systemd, such as su or cron, can't stop it, though it
+			// may still run in the owner's login session.
 			if err := run("systemctl", "--user", "disable", "--now", "hangar.service"); err != nil {
-				return fmt.Errorf("couldn't stop the Agent Hangar service: %w", err)
+				return fmt.Errorf("couldn't stop the Agent Hangar service: %w. In a login session as this user, run systemctl --user disable --now hangar.service, then run this command again", err)
 			}
 		}
 		if err := os.Remove(unitPath(home)); err != nil && !errors.Is(err, os.ErrNotExist) {

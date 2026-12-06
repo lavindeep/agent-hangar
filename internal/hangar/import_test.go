@@ -21,18 +21,6 @@ func (w *world) sourceRepo(files map[string]string) string {
 	return dir
 }
 
-// age makes every file under root old enough to pass auto mode's quiet period.
-func (m *machine) age(root string) {
-	m.t.Helper()
-	old := m.env.Now().Add(-time.Hour)
-	m.must(filepath.Walk(root, func(path string, _ os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		return os.Chtimes(path, old, old)
-	}))
-}
-
 func TestAnImportedSkillWaitsEvenWhenItHidesItsSource(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
@@ -46,7 +34,9 @@ func TestAnImportedSkillWaitsEvenWhenItHidesItsSource(t *testing.T) {
 	if _, err := a.ImportLink(repo + "#skills/pdf"); err != nil {
 		t.Fatal(err)
 	}
-	a.age(filepath.Join(a.Folder(), "skills", "pdf"))
+	// Auto mode's wait starts when a change is first seen, so the clock moves past it.
+	later := a.env.Now().Add(a.env.Quiet + time.Second)
+	a.env.Now = func() time.Time { return later }
 	a.sync()
 	if a.rev("origin/main:skills/pdf") != "" {
 		t.Fatal("auto mode accepted an imported skill without a person")

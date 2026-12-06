@@ -251,7 +251,11 @@ function FromLink() {
         </span>
         <span className="text-sm text-muted">Agent Hangar copies it once, at its current commit, and never fetches updates from that repository.</span>
         <input
-          type="url"
+          // Not type="url": a browser refuses an address like git@host:owner/repo.git.
+          type="text"
+          inputMode="url"
+          autoCapitalize="off"
+          spellCheck={false}
           required
           value={url}
           onChange={(event) => setUrl(event.target.value)}

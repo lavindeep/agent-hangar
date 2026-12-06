@@ -64,7 +64,8 @@ func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
 		}
 	}
 
-	for _, path := range []string{"/api/overview", "/api/changes/diff?id=" + d.MachineID() + ":skills/review"} {
+	// skills/review isn't waiting, so its diff answers at once that there is nothing to show.
+	for path, want := range map[string]int{"/api/overview": 200, "/api/changes/diff?id=" + d.MachineID() + ":skills/review": 400} {
 		answered := make(chan int, 1)
 		go func() {
 			w := httptest.NewRecorder()
@@ -73,8 +74,8 @@ func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
 		}()
 		select {
 		case code := <-answered:
-			if code != 200 {
-				t.Errorf("%s should answer 200 while a sync waits, got %d", path, code)
+			if code != want {
+				t.Errorf("%s should answer %d while a sync waits, got %d", path, want, code)
 			}
 		case <-time.After(3 * time.Second):
 			t.Errorf("%s waited for the sync, so the dashboard looks stuck", path)

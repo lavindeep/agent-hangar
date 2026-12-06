@@ -11,8 +11,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -244,6 +246,22 @@ func SameContent(a, b string) bool {
 	return true
 }
 
+// freeName returns name, or name with the first number that no saved entry uses.
+func freeName(name string, saved []string) string {
+	ext := path.Ext(name)
+	for number := 1; ; number++ {
+		candidate := name
+		if number > 1 {
+			candidate = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), number, ext)
+		}
+		if !slices.ContainsFunc(saved, func(entry string) bool {
+			return entry == candidate || strings.HasPrefix(entry, candidate+"/")
+		}) {
+			return candidate
+		}
+	}
+}
+
 func holdsIgnored(root string) bool {
 	found := false
 	_ = filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
@@ -266,10 +284,10 @@ func Ignored(name string) bool {
 	return false
 }
 
-// Save copies a file or folder into the backup archive, replacing the older copy of the
-// same path, so there is one backup of each. A path in the home folder is saved by its
-// path from there, and any other path by its whole path under outside-home/. Inside a zip,
-// a saved instructions file or skill can't load as instructions. The archive is private
+// Save copies a file or folder into the backup archive. A path in the home folder is saved
+// by its path from there, and any other path by its whole path under outside-home/. Every
+// copy stays: a later copy of the same path gets a number, such as "CLAUDE (2).md". Inside a
+// zip, a saved instructions file or skill can't load as instructions. The archive is private
 // to this user.
 func (p Placer) Save(path string) error {
 	volume := filepath.VolumeName(path)
@@ -297,11 +315,10 @@ func (p Placer) SaveAs(path, name string) error {
 		out.Close()
 		return err
 	}
+	var saved []string
 	if old, err := zip.OpenReader(p.Backup); err == nil {
 		for _, item := range old.File {
-			if item.Name == name || strings.HasPrefix(item.Name, name+"/") {
-				continue
-			}
+			saved = append(saved, item.Name)
 			if err := writer.Copy(item); err != nil {
 				old.Close()
 				return fail(err)
@@ -311,6 +328,7 @@ func (p Placer) SaveAs(path, name string) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fail(fmt.Errorf("the existing backup at %s can't be read: %w", p.Show(p.Backup), err))
 	}
+	name = freeName(name, saved)
 	add := func(file, inside string, info fs.FileInfo) error {
 		header, err := zip.FileInfoHeader(info)
 		if err != nil {

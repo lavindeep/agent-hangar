@@ -1,0 +1,58 @@
+package service
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+// fake puts a script named after the service manager alone on PATH, so the test never
+// reaches the real one.
+func fake(t *testing.T, name, body string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+}
+
+func TestUninstallKeepsTheServiceWhenItCantStopIt(t *testing.T) {
+	home := t.TempDir()
+	var installed string
+	switch runtime.GOOS {
+	case "linux":
+		fake(t, "systemctl", "echo 'Failed to connect to bus: No medium found' >&2; exit 1")
+		installed = unitPath(home)
+	case "darwin":
+		// print fails too, but not because the agent is missing.
+		fake(t, "launchctl", "echo 'Boot-out failed: 5: Input/output error' >&2; exit 5")
+		installed = plistPath(home)
+	default:
+		t.Skip("Windows stops every other hangar.exe and has no file to keep")
+	}
+	if err := writeFile(installed, "installed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Uninstall(home); err == nil {
+		t.Fatal("Uninstall reported success though the service is still running")
+	}
+	if _, err := os.Stat(installed); err != nil {
+		t.Fatal("Uninstall removed the service's file though the service is still running")
+	}
+}
+
+func TestUninstallTreatsAStoppedLaunchAgentAsStopped(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launch agents are macOS only")
+	}
+	home := t.TempDir()
+	fake(t, "launchctl", `[ "$1" = print ] && { echo 'Could not find service "dev.hangar.serve" in domain for port' >&2; exit 113; }; echo 'Boot-out failed: 3: No such process' >&2; exit 3`)
+	if err := writeFile(plistPath(home), "installed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Uninstall(home); err != nil {
+		t.Fatalf("a launch agent that isn't loaded is already stopped: %v", err)
+	}
+}

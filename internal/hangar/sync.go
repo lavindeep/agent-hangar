@@ -191,6 +191,12 @@ func (d *Hangar) survey(l *local) (survey, error) {
 	if err != nil {
 		return survey{}, err
 	}
+	if kept := d.dropConsumed(head, pending, l); len(kept) != len(pending) {
+		pending = kept
+		if snapshot, err = d.snapshot(head, pending); err != nil {
+			return survey{}, err
+		}
+	}
 	state := machineState{
 		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
@@ -216,6 +222,28 @@ func orEmpty(list []string) []string {
 		return []string{}
 	}
 	return list
+}
+
+// dropConsumed leaves out a file this machine has of its own when the library took that
+// same version and no longer has it, as after a rollback made while this machine was off.
+// New content is a new offer, and rolling back the rollback brings the file back.
+func (d *Hangar) dropConsumed(head string, pending []pendingItem, l *local) []pendingItem {
+	took := map[string]bool{}
+	if last, known := d.readState(d.id.ID); known {
+		_, took = d.taken(d.id.ID, last.Head, head)
+	}
+	consumed := map[string]string{}
+	kept := []pendingItem{}
+	for _, p := range pending {
+		if p.Origin == "found" && !p.InLibrary && p.Version != "" &&
+			(took[p.Item+"@"+p.Version] || l.Consumed[p.Item] == p.Version) {
+			consumed[p.Item] = p.Version
+			continue
+		}
+		kept = append(kept, p)
+	}
+	l.Consumed = consumed
+	return kept
 }
 
 // applySettings sets the library's settings keys and Agent Hangar's own hooks in each tool.

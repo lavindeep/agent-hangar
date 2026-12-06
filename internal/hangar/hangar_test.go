@@ -493,6 +493,35 @@ func TestARolledBackEditDoesNotComeBackFromTheMachineThatMadeIt(t *testing.T) {
 	}
 }
 
+func TestARolledBackFoundFileIsNotOfferedAgainWhenItsMachineReturns(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	pencil := "---\nname: pencil\ndescription: Draw.\n---\n"
+	b := w.machine("beta", map[string]string{".claude/skills/pencil/SKILL.md": pencil})
+	id := ChangeID(b.MachineID(), "skills/pencil")
+
+	// Alpha adds beta's skill and rolls it back while beta is off.
+	a.sync()
+	a.must(a.Accept([]string{id}, nil))
+	overview := a.Overview()
+	a.must(a.Rollback(overview.History[0].Commit))
+
+	b.sync()
+	if _, waiting := b.changes()[id]; waiting {
+		t.Fatal("the rolled back skill is offered again")
+	}
+	if got := b.read(".claude/skills/pencil/SKILL.md"); got != pencil {
+		t.Fatalf("beta's own skill changed: %q", got)
+	}
+
+	// New content is a new offer.
+	write(t, b.path(".claude/skills/pencil/SKILL.md"), pencil+"Sharpen first.\n")
+	b.sync()
+	if _, waiting := b.changes()[id]; !waiting {
+		t.Fatal("a changed skill should be offered again")
+	}
+}
+
 func TestAutoModeAcceptsEditsButNotFilesAMachineHadOfItsOwn(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

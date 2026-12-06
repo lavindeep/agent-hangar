@@ -87,6 +87,9 @@ type local struct {
 	Targets []extraTarget `json:"targets,omitempty"`
 	// KeepLocal lists library paths this machine keeps its own version of.
 	KeepLocal []string `json:"keepLocal,omitempty"`
+	// Consumed maps a file this machine has of its own to the version the library took,
+	// for a file the library no longer has. That version isn't offered again.
+	Consumed map[string]string `json:"consumed,omitempty"`
 	// Seen is when each waiting change was first noticed, and what the accepted version of
 	// its item was then.
 	Seen      map[string]noticed `json:"seen,omitempty"`

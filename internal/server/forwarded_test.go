@@ -23,36 +23,30 @@ func TestARequestThroughAProxyNeedsAnAllowedName(t *testing.T) {
 		r.Out.Header.Set("X-Forwarded-For", "100.64.0.7")
 	}})
 	defer proxy.Close()
-	refused := func(server, host string) bool {
+	// /api/missing answers 404 once a request passes the Host check, and 403 when it doesn't.
+	expect := func(server, host string, want int) {
+		t.Helper()
 		r, _ := http.NewRequest("GET", server+"/api/missing", nil)
 		r.Host = host
 		resp, err := http.DefaultClient.Do(r)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
-		return resp.StatusCode == http.StatusForbidden
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s for Host %s: got %d, want %d", server, host, resp.StatusCode, want)
+		}
 	}
 	for _, host := range []string{"127.0.0.1", "localhost:4747", "[::1]:4747", "box.tail1234.ts.net"} {
-		if !refused(proxy.URL, host) {
-			t.Errorf("a forwarded request for %s should need an allowed name", host)
-		}
+		expect(proxy.URL, host, http.StatusForbidden)
 	}
 	allowed = []string{"box.tail1234.ts.net"}
-	if refused(proxy.URL, "box.tail1234.ts.net") {
-		t.Error("a forwarded request for an allowed name should pass")
-	}
-	if !refused(proxy.URL, "127.0.0.1") {
-		t.Error("a forwarded request for 127.0.0.1 should still need the allowed name")
-	}
+	expect(proxy.URL, "box.tail1234.ts.net", http.StatusNotFound)
+	expect(proxy.URL, "127.0.0.1", http.StatusForbidden)
 	allowed = nil
-	if !refused(proxy.URL, "box.tail1234.ts.net") {
-		t.Error("hangar disallow should cut off a forwarded request")
-	}
+	expect(proxy.URL, "box.tail1234.ts.net", http.StatusForbidden)
 	for _, host := range []string{"127.0.0.1:4747", "localhost:4747"} {
-		if refused(dashboard.URL, host) {
-			t.Errorf("a request on this machine for %s should pass", host)
-		}
+		expect(dashboard.URL, host, http.StatusNotFound)
 	}
 }
 

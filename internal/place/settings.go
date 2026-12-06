@@ -512,7 +512,9 @@ func (s *Settings) RemoveAntigravityHooks(path string) {
 	})
 }
 
-var antigravityHook = regexp.MustCompile(`^(?:call )?"[^"]+" hook [a-z-]+ --tool antigravity\b`)
+// antigravityHook matches the whole command AntigravityHooks writes. The quoted path can hold
+// the characters a POSIX shell needs escaped, such as \" and \$.
+var antigravityHook = regexp.MustCompile(`^(?:call )?"(?:[^"\\]|\\.)+" hook (?:session-start|guard) --tool antigravity \|\| exit 0$`)
 
 // isAntigravityEntry reports whether an entry in Antigravity's hooks.json runs only Agent
 // Hangar's hooks. The entry's name, hangar, could also be one the owner chose.

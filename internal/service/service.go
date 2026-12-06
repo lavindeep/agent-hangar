@@ -127,17 +127,28 @@ func Installed(home string) bool {
 	return false
 }
 
-// Uninstall stops the background program and removes what Install wrote.
+// Uninstall stops the background program and removes what Install wrote. When it can't
+// stop the program, it removes nothing, because a running program would put back links.
 func Uninstall(home string) error {
 	switch runtime.GOOS {
 	case "linux":
-		_ = run("systemctl", "--user", "disable", "--now", "hangar.service")
+		if _, err := os.Stat(unitPath(home)); err == nil {
+			if err := run("systemctl", "--user", "disable", "--now", "hangar.service"); err != nil {
+				return fmt.Errorf("couldn't stop the Agent Hangar service: %w", err)
+			}
+		}
 		if err := os.Remove(unitPath(home)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		_ = run("systemctl", "--user", "daemon-reload")
 	case "darwin":
-		_ = run("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), label))
+		// bootout fails for a launch agent that isn't loaded, which is already stopped.
+		agent := fmt.Sprintf("gui/%d/%s", os.Getuid(), label)
+		if err := run("launchctl", "bootout", agent); err != nil {
+			if printErr := run("launchctl", "print", agent); printErr == nil || !strings.Contains(printErr.Error(), "Could not find service") {
+				return fmt.Errorf("couldn't stop the Agent Hangar launch agent: %w", err)
+			}
+		}
 		if err := os.Remove(plistPath(home)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

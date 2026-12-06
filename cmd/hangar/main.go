@@ -117,10 +117,12 @@ func updateConfig(env hangar.Env, change func(*config) error) error {
 	return saveConfig(env, c)
 }
 
+func lockPath(env hangar.Env) string { return filepath.Join(env.Dir, "config.lock") }
+
 // lockConfig holds config.lock. A change takes milliseconds, so a lock older than 10 seconds
 // belonged to a run that died.
 func lockConfig(env hangar.Env) (func(), error) {
-	path := filepath.Join(env.Dir, "config.lock")
+	path := lockPath(env)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -904,6 +906,8 @@ func servePortPath(env hangar.Env) string { return filepath.Join(env.Dir, "serve
 // engine removes its own.
 func removeOwnFiles(env hangar.Env) {
 	_ = os.Remove(configPath(env))
+	_ = os.Remove(lockPath(env))
+	_ = os.Remove(configPath(env) + ".tmp")
 	_ = os.Remove(servePortPath(env))
 	_ = os.Remove(listedPath(env))
 }

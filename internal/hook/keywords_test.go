@@ -28,6 +28,8 @@ func TestGuardReadsPastShellKeywordsEvalAndXargs(t *testing.T) {
 		"echo 1 | xargs hangar accept",
 		"xargs -n 1 hangar accept < ids",
 		"xargs -P 2 -I {} sudo hangar accept {} < ids",
+		"xargs hangar allow laptop.example.ts.net < names",
+		`eval "hangar allow laptop.example.ts.net"`,
 	}
 	for _, command := range blocked {
 		if Blocked(command) == "" {

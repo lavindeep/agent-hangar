@@ -254,6 +254,10 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
 		return nil
 	}
 	commits, _ := d.taken(d.id.ID, from, to)
+	// Git ignores the execute bit on Windows, and where the file system doesn't keep it
+	// and git set core.fileMode to false. There only the content counts.
+	fileMode, _ := d.repo.Run("config", "--type=bool", "core.fileMode")
+	modes := d.env.OS != "windows" && fileMode != "false"
 	var out []string
 	for _, entry := range edits {
 		local := ""
@@ -263,15 +267,19 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
 			if err != nil || statErr != nil {
 				continue
 			}
-			// Git takes the mode from the owner's execute bit alone.
-			local = d.entry("100644", oid)
-			if info.Mode()&0o100 != 0 {
-				local = d.entry("100755", oid)
+			local = oid
+			if modes {
+				// Git takes the mode from the owner's execute bit alone.
+				mode := "100644"
+				if info.Mode()&0o100 != 0 {
+					mode = "100755"
+				}
+				local = mode + " " + oid
 			}
 		}
 		for _, commit := range commits {
 			// The commit must have changed the path, or the content came from somewhere else.
-			if d.entryAt(commit, entry.Path) == local && d.entryAt(commit+"^", entry.Path) != local {
+			if d.entryAt(commit, entry.Path, modes) == local && d.entryAt(commit+"^", entry.Path, modes) != local {
 				out = append(out, entry.Path)
 				break
 			}
@@ -280,23 +288,18 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
 	return out
 }
 
-// entry is how a file's mode and content compare. Windows has no executable bit, so git
-// there doesn't see a mode change, and only the content counts.
-func (d *Hangar) entry(mode, oid string) string {
-	if d.env.OS == "windows" {
-		return oid
-	}
-	return mode + " " + oid
-}
-
-// entryAt is a path's entry in a commit, or "" when the commit has no file there.
-func (d *Hangar) entryAt(commit, path string) string {
+// entryAt is a path's entry in a commit, its mode only when modes is set, or "" when the
+// commit has no file there.
+func (d *Hangar) entryAt(commit, path string, modes bool) string {
 	out, err := d.repo.Run("ls-tree", commit, "--", path)
 	fields := strings.Fields(out)
 	if err != nil || len(fields) < 3 || fields[1] != "blob" {
 		return ""
 	}
-	return d.entry(fields[0], fields[2])
+	if !modes {
+		return fields[2]
+	}
+	return fields[0] + " " + fields[2]
 }
 
 // index is a temporary git index for building one commit.

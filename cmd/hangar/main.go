@@ -62,8 +62,19 @@ Other
   hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
   hangar service uninstall    Stop running in the background until hangar service install.
   hangar uninstall            Take Agent Hangar off this machine. Each tool keeps its files.
+                              Needs a person at a terminal.
   hangar version
 `
+
+// listed reports whether the help lists command, as in "hangar <command> ...".
+func listed(command string) bool {
+	for _, line := range strings.Split(usage, "\n") {
+		if fields := strings.Fields(line); len(fields) > 1 && fields[0] == "hangar" && fields[1] == command {
+			return true
+		}
+	}
+	return false
+}
 
 type config struct {
 	Port  int      `json:"port"`
@@ -95,11 +106,21 @@ func run(args []string) error {
 		fmt.Print(usage)
 		return nil
 	}
+	command, rest := args[0], args[1:]
+	// A command's --help shows this help and changes nothing.
+	for _, arg := range rest {
+		if arg == "--help" || arg == "-h" {
+			fmt.Print(usage)
+			return nil
+		}
+	}
+	if !listed(command) && command != "join" && command != "hook" && command != "--version" {
+		return fmt.Errorf("%q isn't a hangar command. Run hangar help", command)
+	}
 	env, err := hangar.DefaultEnv(version)
 	if err != nil {
 		return err
 	}
-	command, rest := args[0], args[1:]
 	switch command {
 	case "version", "--version":
 		fmt.Println("hangar " + version)
@@ -120,6 +141,9 @@ func run(args []string) error {
 			return err
 		}
 		printReport(report)
+		if !report.Online {
+			return errors.New("couldn't reach the library repository. Check the connection and your access to it, then run hangar sync again")
+		}
 		return nil
 	case "status":
 		return status(d)
@@ -596,8 +620,12 @@ func interactive() bool {
 // An agent's shell has no terminal on stdin, so this stops an agent that didn't mean harm.
 func ownerOnly(action string) error {
 	if os.Getenv("CLAUDECODE") != "" || !interactive() {
-		return fmt.Errorf("%s is the owner's decision, so it needs a person at a terminal or in the dashboard. "+
-			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action)
+		where := "at a terminal or in the dashboard"
+		if action == "uninstall" {
+			where = "at a terminal" // the dashboard has no uninstall
+		}
+		return fmt.Errorf("%s is the owner's decision, so it needs a person %s. "+
+			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action, where)
 	}
 	return nil
 }

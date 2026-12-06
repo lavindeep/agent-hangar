@@ -3,6 +3,7 @@ package hangar
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -83,5 +84,59 @@ func TestADroppedSkillCantHideFilesFromReview(t *testing.T) {
 
 	if a.rev(pendingRef(a.MachineID())+":skills/tool/dist/cli.js") == "" {
 		t.Fatal("a file the dropped skill's .gitignore names was hidden from review")
+	}
+}
+
+func TestAnImportReadsOnlyTheRepositorysOwnFiles(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	// Files elsewhere on this machine that a link in the repository points at.
+	outside := t.TempDir()
+	write(t, filepath.Join(outside, "notes", "SKILL.md"), "---\nname: notes\ndescription: Notes.\n---\n")
+	write(t, filepath.Join(outside, "notes", "private.txt"), "not for the repository\n")
+	repo := w.sourceRepo(map[string]string{"target": outside})
+	// Committed through plumbing, so the link exists in the repository on every system.
+	blob := run(t, repo, "git", "hash-object", "-w", "target")
+	run(t, repo, "git", "update-index", "--add", "--cacheinfo", "120000,"+blob+",skills")
+	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Link")
+
+	if _, err := a.ImportLink(repo + "#skills/notes"); err == nil {
+		t.Fatal("an import followed a link out of the repository")
+	}
+	if _, err := os.Lstat(filepath.Join(a.Folder(), "skills", "notes")); !os.IsNotExist(err) {
+		t.Fatalf("files from outside the repository reached the library clone: %v", err)
+	}
+}
+
+func TestAnImportOverTheSizeBudgetIsRefused(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	repo := w.sourceRepo(map[string]string{
+		"skills/big/SKILL.md": "---\nname: big\ndescription: Big.\n---\n",
+		// Each file fits. Together they don't.
+		"skills/big/one.bin": strings.Repeat("x", scanLimit/2+1),
+		"skills/big/two.bin": strings.Repeat("x", scanLimit/2+1),
+	})
+
+	if _, err := a.ImportLink(repo + "#skills/big"); err == nil || !strings.Contains(err.Error(), "MiB") {
+		t.Fatalf("an import over the size budget should be refused, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(a.Folder(), "skills", "big")); !os.IsNotExist(err) {
+		t.Fatalf("a refused import left files in the library clone: %v", err)
+	}
+}
+
+func TestAnImportLeavesOutNamesThatCouldHideFilesFromReview(t *testing.T) {
+	for rel, copied := range map[string]bool{
+		"scripts/run.sh":      true,
+		".gitignore":          false,
+		"docs/.GitIgnore":     false,
+		"docs/.gitignore.":    false, // Windows reads it as .gitignore
+		".git /config":        false,
+		".HANGAR-SOURCE.JSON": false,
+	} {
+		if _, got := importPath(rel); got != copied {
+			t.Errorf("importPath(%q) copied it: %v, want %v", rel, got, copied)
+		}
 	}
 }

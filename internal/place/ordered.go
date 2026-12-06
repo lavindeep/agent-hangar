@@ -54,7 +54,7 @@ func (o *Object) MarshalJSON() ([]byte, error) {
 		if index > 0 {
 			out.WriteByte(',')
 		}
-		name, _ := json.Marshal(key)
+		name, _ := marshal(key)
 		out.Write(name)
 		out.WriteByte(':')
 		value, err := marshal(o.values[key])

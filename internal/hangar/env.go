@@ -91,6 +91,9 @@ type local struct {
 	Targets []extraTarget `json:"targets,omitempty"`
 	// KeepLocal lists library paths this machine keeps its own version of.
 	KeepLocal []string `json:"keepLocal,omitempty"`
+	// KeptOn lists the targets whose copy of a kept item was kept. A different copy in
+	// another target is still offered. An item missing here is kept on every target.
+	KeptOn map[string][]string `json:"keptOn,omitempty"`
 	// Seen is when each waiting change was first noticed, and what the accepted version of
 	// its item was then.
 	Seen      map[string]noticed `json:"seen,omitempty"`
@@ -114,6 +117,7 @@ var ErrNotSetUp = errors.New("Agent Hangar isn't set up on this machine. Run: ha
 
 func (e Env) libraryDir() string   { return filepath.Join(e.Dir, "library") }
 func (e Env) identityPath() string { return filepath.Join(e.Dir, "machine.json") }
+func (e Env) lockPath() string     { return filepath.Join(e.Dir, "hangar.lock") }
 
 // Open loads this machine's identity and library clone.
 func Open(env Env) (*Hangar, error) {
@@ -213,23 +217,32 @@ func shortHost(host string) string {
 	return name
 }
 
+var errLockHeld = errors.New("another run holds the lock")
+
 // lock keeps the background program and a command from changing the clone at the same
-// time. A lock older than 10 minutes belonged to a run that died.
+// time. The system holds the lock for the open file and lets go when the run ends, even
+// when it crashes, so a run that takes long keeps it. The file itself stays.
 func (d *Hangar) lock() (func(), error) {
-	path := filepath.Join(d.env.Dir, "hangar.lock")
+	path := d.env.lockPath()
 	deadline := time.Now().Add(45 * time.Second)
 	for {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			file.Close()
-			return func() { os.Remove(path) }, nil
-		}
-		if !errors.Is(err, fs.ErrExist) {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
 			return nil, err
 		}
-		if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > 10*time.Minute {
-			os.Remove(path)
-			continue
+		err = lockFile(file)
+		if err == nil {
+			// A run that waited while hangar uninstall worked finds nothing left to change.
+			if _, err := os.Stat(d.env.identityPath()); errors.Is(err, fs.ErrNotExist) {
+				file.Close()
+				os.Remove(path)
+				return nil, ErrNotSetUp
+			}
+			return func() { file.Close() }, nil
+		}
+		file.Close()
+		if !errors.Is(err, errLockHeld) {
+			return nil, fmt.Errorf("couldn't lock %s: %w", path, err)
 		}
 		if time.Now().After(deadline) {
 			return nil, errors.New("another Agent Hangar run on this machine is still working. Try again in a minute")

@@ -421,7 +421,12 @@ func dropTOML(text string, table []string) string {
 			}
 			end--
 		}
-		return strings.TrimRight(strings.Join(slices.Delete(lines, statement.start, end), "\n"), "\n") + "\n"
+		followed := slices.ContainsFunc(lines[end:], func(line string) bool { return strings.TrimSpace(line) != "" })
+		rest := slices.Delete(lines, statement.start, end)
+		for !followed && len(rest) > 0 && strings.TrimSpace(rest[len(rest)-1]) == "" {
+			rest = rest[:len(rest)-1] // the table was last, so the blank lines before it go too
+		}
+		return strings.Join(rest, "\n") + "\n"
 	}
 	return text
 }

@@ -64,3 +64,15 @@ func TestTOMLKeepsAnLFLineInACRLFFile(t *testing.T) {
 		}
 	}
 }
+
+func TestRemovingATOMLTableKeepsTheEndingsOfTheRest(t *testing.T) {
+	trust := []string{"hooks", "state", "/h/hooks.json:session_start:0:0"}
+	for text, want := range map[string]string{
+		"[hooks.state.\"/h/hooks.json:session_start:0:0\"]\r\nenabled = true\r\n[projects.x]\r\ntrust_level = \"trusted\"\r\n\n": "[projects.x]\r\ntrust_level = \"trusted\"\r\n\n",
+		"model = \"a\"\r\n\r\n[hooks.state.\"/h/hooks.json:session_start:0:0\"]\r\nenabled = true\r\n":                           "model = \"a\"\r\n",
+	} {
+		if got := dropTOML(text, trust); got != want {
+			t.Errorf("from %q got %q, want %q", text, got, want)
+		}
+	}
+}

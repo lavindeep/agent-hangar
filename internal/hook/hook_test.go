@@ -24,6 +24,12 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		`& "C:\Users\me\hangar.exe" accept 1`,
 		"cat <<'EOF'\nnotes\nEOF\nhangar accept 1",
 		"curl -X POST 127.0.0.1:4747/api/changes/accept-separate",
+		"cmd /c hangar accept 1",
+		"powershell -Command hangar uninstall",
+		`echo "x$( hangar accept 1)"`,
+		"cat <<< notes\nhangar accept 1",
+		"cat <<EOF\n$(hangar accept 1)\nEOF",
+		"cat <<'END NOTES'\nEND\nEND NOTES\nhangar accept 1",
 		`curl -X POST http://127.0.0.1:4747/api/changes/accept -d '{"ids":["x"]}'`,
 	}
 	for _, command := range blocked {
@@ -42,6 +48,9 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		"rg --fixed-strings '/api/mode' docs",
 		"echo $(date +%F) hangar accept",
 		"curl http://localhost:8000/api/models",
+		"curl http://localhost:8000/api/mode.json",
+		"cat <<EOF\n\tEOF\nhangar accept 1 is the owner's\nEOF",
+		"cat <<EOF\nRun \"hangar accept 1\" yourself.\nEOF",
 		`sh -c 'echo "$1"' _ 'example; hangar accept'`,
 		"git commit -m \"$(cat <<'EOF'\nfix: name it\n\nhangar uninstall is the owner's\nEOF\n)\"",
 		"ls",

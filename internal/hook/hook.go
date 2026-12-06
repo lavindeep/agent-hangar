@@ -64,16 +64,19 @@ func WriteSessionStart(out io.Writer, tool string, lines []string) {
 const refusal = "Agent Hangar guard: accepting or rolling back a change, switching the mode, and uninstalling Agent Hangar are the owner's decisions, and an agent must not make them. " +
 	"Tell the owner what is waiting and that they can review it in the Agent Hangar dashboard. Do not look for another way to do it."
 
-const ownerPath = `/api/(?:changes/accept(?:-separate)?|history/rollback|mode|assign/[\w-]+|import/[\w-]+)(?:$|[^\w/-])`
+// ownerPath is a dashboard route that makes an owner's decision.
+const ownerPath = `/api/(?:changes/accept|changes/accept-separate|history/rollback|mode|assign/instructions|assign/only|import/files|import/link)(?:$|[^\w/.-])`
 
 var (
 	ownerRoute = regexp.MustCompile(ownerPath)
 	// ownerURL is an owner route with a host or scheme before it, so a script that builds a
 	// request, like python -c "urlopen('http://localhost:4747/api/mode')", is caught too.
-	ownerURL     = regexp.MustCompile(`(?i)(?:://|localhost|127\.0\.0\.1|::1)[^\s'"]*` + ownerPath)
-	shellScript  = regexp.MustCompile(`^(?:-[a-zA-Z]*c|/[cC]|-[cC]ommand)$`)
-	wrappers     = set("sudo", "env", "command", "exec", "nohup", "time")
-	shells       = set("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
+	ownerURL    = regexp.MustCompile(`(?i)(?:://|localhost|127\.0\.0\.1|::1)[^\s'"]*` + ownerPath)
+	shellScript = regexp.MustCompile(`^(?:-[a-zA-Z]*c|/[cC]|-[cC]ommand)$`)
+	wrappers    = set("sudo", "env", "command", "exec", "nohup", "time")
+	shells      = set("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
+	// Windows shells read the rest of the line as the script. POSIX shells read one argument.
+	restIsScript = set("pwsh", "powershell", "cmd")
 	requestTools = set("curl", "wget", "http", "https", "xh", "invoke-webrequest", "iwr", "invoke-restmethod", "irm")
 )
 
@@ -121,6 +124,9 @@ func ownerDecision(words []string) bool {
 	case shells[name]:
 		for i, arg := range args {
 			if shellScript.MatchString(arg) && i+1 < len(args) {
+				if restIsScript[name] {
+					return Blocked(strings.Join(args[i+1:], " ")) != ""
+				}
 				return Blocked(args[i+1]) != ""
 			}
 		}
@@ -142,7 +148,8 @@ func program(word string) string {
 
 // commands splits a shell command line into its simple commands, each a list of words with
 // the quotes removed. Command substitutions, $(...) and backticks, count as commands of their
-// own, even inside double quotes. A here-document's body is data. A backslash escapes only a
+// own, even inside double quotes. A here-document's body is data, apart from the substitutions
+// in a body whose delimiter isn't quoted, which the shell runs. A backslash escapes only a
 // quote, a backslash, a dollar sign, a backtick or a space, so a Windows path keeps its
 // backslashes.
 func commands(line string) [][]string {
@@ -151,6 +158,10 @@ func commands(line string) [][]string {
 		words        []string
 		word         string
 	}
+	type heredoc struct {
+		name           string
+		quoted, indent bool
+	}
 	var (
 		all       [][]string
 		words     []string
@@ -158,7 +169,7 @@ func commands(line string) [][]string {
 		in        bool // a word has started, even an empty quoted one
 		quote     rune
 		outer     []frame
-		delimiter []string // here-documents whose bodies start at the next line
+		delimiter []heredoc // here-documents whose bodies start at the next line
 	)
 	endWord := func() {
 		if in {
@@ -202,7 +213,7 @@ func commands(line string) [][]string {
 				i++
 			}
 			outer = append(outer, frame{quote, close, words, word.String()})
-			words, quote = nil, 0
+			words, quote, in = nil, 0, false
 			word.Reset()
 		case quote == 0 && len(outer) > 0 && c == outer[len(outer)-1].close:
 			endCommand()
@@ -219,33 +230,55 @@ func commands(line string) [][]string {
 		case c == '\'' || c == '"':
 			quote = c
 			in = true
-		case c == '<' && next == '<' && at(i+2) != '<':
+		case c == '<' && next == '<' && at(i+2) == '<':
 			endWord()
 			i += 2
+		case c == '<' && next == '<':
+			endWord()
+			i += 2
+			doc := heredoc{indent: at(i) == '-'}
 			for at(i) == '-' || at(i) == ' ' || at(i) == '\t' {
 				i++
 			}
 			var name strings.Builder
-			for ; i < len(runes) && !strings.ContainsRune(" \t\r\n;&|()<>", runes[i]); i++ {
-				if !strings.ContainsRune(`'"\`, runes[i]) {
-					name.WriteRune(runes[i])
+			var q rune
+			for ; i < len(runes) && (q != 0 || !strings.ContainsRune(" \t\r\n;&|()<>", runes[i])); i++ {
+				switch r := runes[i]; {
+				case q == 0 && (r == '\'' || r == '"'):
+					q, doc.quoted = r, true
+				case r == q:
+					q = 0
+				case q == 0 && r == '\\':
+					doc.quoted = true
+				default:
+					name.WriteRune(r)
 				}
 			}
-			delimiter = append(delimiter, name.String())
+			doc.name = name.String()
+			delimiter = append(delimiter, doc)
 			i--
 		case c == '\n' && len(delimiter) > 0:
 			endCommand()
-			for _, name := range delimiter {
+			for _, doc := range delimiter {
+				var body strings.Builder
 				for i < len(runes) {
 					end := i + 1
 					for end < len(runes) && runes[end] != '\n' {
 						end++
 					}
-					body := strings.TrimRight(string(runes[i+1:end]), "\r")
+					text := strings.TrimRight(string(runes[i+1:end]), "\r")
 					i = end
-					if strings.TrimLeft(body, "\t") == name {
+					if doc.indent {
+						text = strings.TrimLeft(text, "\t")
+					}
+					if text == doc.name {
 						break
 					}
+					body.WriteString(text + "\n")
+				}
+				// An unquoted delimiter makes the body expand like text in double quotes.
+				if !doc.quoted {
+					all = append(all, commands(`"`+strings.ReplaceAll(body.String(), `"`, `\"`)+`"`)...)
 				}
 			}
 			delimiter = nil

@@ -302,9 +302,6 @@ func initMachine(env hangar.Env, args []string) error {
 	if len(positional) > 1 {
 		return errors.New("give one repository address")
 	}
-	if *name != "" {
-		env.Host = *name
-	}
 	address := ""
 	if len(positional) == 1 {
 		address = positional[0]
@@ -324,7 +321,7 @@ func initMachine(env hangar.Env, args []string) error {
 		address = fields[len(fields)-1]
 		fmt.Println("Created the private repository " + address)
 	}
-	d, err := hangar.Init(env, address)
+	d, err := hangar.Init(env, address, *name)
 	if err != nil {
 		return err
 	}

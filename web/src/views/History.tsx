@@ -1,7 +1,6 @@
 import {
   ArrowLeft,
   Check,
-  Download,
   GitCommitHorizontal,
   History as HistoryIcon,
   SlidersHorizontal,
@@ -21,7 +20,6 @@ const kindWords: Record<HistoryEntry["kind"], string> = {
   accept: "Accepted",
   rollback: "Rolled back",
   assign: "Changed who gets what",
-  import: "Imported",
   other: "Changed",
 };
 
@@ -29,7 +27,6 @@ const kindIcons: Record<HistoryEntry["kind"], LucideIcon> = {
   accept: Check,
   rollback: Undo2,
   assign: SlidersHorizontal,
-  import: Download,
   other: GitCommitHorizontal,
 };
 
@@ -43,7 +40,7 @@ export function History({ selected }: { selected: string | null }) {
       <Direction icon={HistoryIcon} title="Nothing has been accepted yet">
         <p>
           Each change you accept is listed here with its diff, and you can roll any of them back. Accept a change from
-          Changes, or import a skill in Library, to start the history.
+          Changes to start the history. An import waits there too.
         </p>
       </Direction>
     );
@@ -174,7 +171,7 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
         </div>
       </div>
 
-      {!entry.rolledBack && (
+      {!entry.rolledBack && !entry.first && (
         <div
           data-action-bar
           className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 border-t border-line bg-panel/85 px-4 py-3 backdrop-blur-md sm:px-8 lg:rounded-b-xl"

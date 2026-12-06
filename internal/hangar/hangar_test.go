@@ -2,6 +2,8 @@ package hangar
 
 import (
 	"archive/zip"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -226,7 +228,7 @@ func TestAnEditWaitsUntilAcceptedThenReachesEveryMachine(t *testing.T) {
 	if len(change.LiveOn) != 2 {
 		t.Fatalf("the edit is live in both tools on alpha, got %v", change.LiveOn)
 	}
-	diff, err := b.ChangeDiff(id)
+	diff, err := b.ChangeDiff(id, change.Version)
 	if err != nil || len(diff.Files) != 1 || !strings.Contains(diff.Files[0].Patch, "+Then run the tests.") {
 		t.Fatalf("beta should see the diff: %v %+v", err, diff)
 	}
@@ -267,6 +269,9 @@ func TestAcceptRefusesContentTheOwnerDidNotSee(t *testing.T) {
 
 	// Looking again gives the new version, and that one is accepted.
 	b.sync()
+	if _, err := b.ChangeDiff(id, seen); err == nil {
+		t.Fatal("the diff for the old version showed the new content")
+	}
 	b.must(b.Accept([]string{id}, map[string]string{id: b.changes()[id].Version}))
 	if got := b.read(".claude/skills/review/SKILL.md"); !strings.Contains(got, "Second version.") {
 		t.Fatalf("beta didn't get the accepted edit: %q", got)
@@ -342,11 +347,28 @@ func TestAMachinesOwnVersionIsNeverOverwritten(t *testing.T) {
 		t.Fatal("keeping it on this machine should stop the offer and leave the file")
 	}
 
-	// The owner can change their mind from any machine.
+	// The owner can change their mind from any machine. The dashboard shows the offer as sent
+	// until beta carries it out.
+	offeredOn := func(m *machine) []string {
+		for _, each := range a.Overview().Machines {
+			if each.ID == m.MachineID() {
+				return each.Offered
+			}
+		}
+		return nil
+	}
+	a.sync()
 	a.must(a.OfferAgain(b.MachineID(), "skills/review"))
+	if got := offeredOn(b); !slices.Equal(got, []string{"skills/review"}) {
+		t.Fatalf("the offer should show as sent until beta runs it, got %v", got)
+	}
 	b.sync()
 	if _, offered := b.changes()[id]; !offered {
 		t.Fatal("offering it again should bring the choice back")
+	}
+	a.sync()
+	if got := offeredOn(b); len(got) != 0 {
+		t.Fatalf("the offer should stop showing as sent once beta ran it, got %v", got)
 	}
 }
 
@@ -571,17 +593,17 @@ func TestAutoModeAcceptsEditsButNotFilesAMachineHadOfItsOwn(t *testing.T) {
 		".claude/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: Deploy.\n---\n",
 	})
 
-	// All three kinds of change are old enough to pass the quiet period.
+	// Each change waits out the quiet period from the sync that first saw it.
 	a.env.Quiet, b.env.Quiet = time.Minute, time.Minute
-	modified := a.env.Now().Add(-time.Hour)
-	writeEdit := func(path, content string) {
+	settle := func() {
 		t.Helper()
-		write(t, path, content)
-		a.must(os.Chtimes(path, modified, modified))
+		a.sync()
+		later := a.env.Now().Add(time.Hour)
+		a.env.Now = func() time.Time { return later }
+		a.sync()
 	}
-	b.must(os.Chtimes(b.path(".claude/skills/deploy/SKILL.md"), modified, modified))
-	writeEdit(a.path(".claude/skills/review/SKILL.md"), skill+"Then run the tests.\n")
-	a.sync()
+	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Then run the tests.\n")
+	settle()
 	b.sync()
 	if got := b.read(".claude/skills/review/SKILL.md"); !strings.Contains(got, "Then run the tests.") {
 		t.Fatal("auto mode should have accepted the edit and sent it to beta")
@@ -591,9 +613,9 @@ func TestAutoModeAcceptsEditsButNotFilesAMachineHadOfItsOwn(t *testing.T) {
 	}
 
 	// So does a skill imported from someone else's repository.
-	writeEdit(filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: Read PDFs.\n---\n")
-	writeEdit(filepath.Join(a.Folder(), "skills", "pdf", ".hangar-source.json"), `{"url": "https://example.com/skills.git", "commit": "abc1234"}`)
-	a.sync()
+	write(t, filepath.Join(a.Folder(), "skills", "pdf", "SKILL.md"), "---\nname: pdf\ndescription: Read PDFs.\n---\n")
+	write(t, filepath.Join(a.Folder(), "skills", "pdf", ".hangar-source.json"), `{"url": "https://example.com/skills.git", "commit": "abc1234"}`)
+	settle()
 	if _, waiting := a.changes()[ChangeID(a.MachineID(), "skills/pdf")]; !waiting {
 		t.Fatal("an imported skill should wait for a person in auto mode")
 	}
@@ -654,6 +676,38 @@ func TestAToolAndAMachineChoiceThatDisagreeAskTheOwner(t *testing.T) {
 	}
 }
 
+func TestALongRunKeepsTheLock(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	release, err := a.lock()
+	a.must(err)
+	// The first run has held the lock for longer than any timeout and is still working.
+	old := time.Now().Add(-time.Hour)
+	a.must(os.Chtimes(a.env.lockPath(), old, old))
+	second := make(chan func())
+	go func() {
+		next, err := a.lock()
+		if err != nil {
+			t.Error(err)
+		}
+		second <- next
+	}()
+	select {
+	case next := <-second:
+		next()
+		release()
+		t.Fatal("a second run took the lock while the first still held it")
+	case <-time.After(time.Second):
+	}
+	release()
+	select {
+	case next := <-second:
+		next()
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second run didn't get the lock after the first let go")
+	}
+}
+
 func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
@@ -693,6 +747,16 @@ func TestUninstallLeavesTheToolsWorkingWithoutAgentHangar(t *testing.T) {
 	}
 	if _, err := os.Stat(b.env.Dir + "/machine.json"); err == nil {
 		t.Fatal("beta still has its identity, so hangar init would refuse to run there again")
+	}
+	if _, err := os.Stat(b.env.lockPath()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the uninstall left the lock file: %v", err)
+	}
+	// A run that opened beta before the uninstall and waited for the lock finds nothing to do.
+	if _, err := b.lock(); !errors.Is(err, ErrNotSetUp) {
+		t.Fatalf("a run after the uninstall should find beta not set up, got %v", err)
+	}
+	if _, err := os.Stat(b.env.lockPath()); err == nil {
+		t.Fatal("the lock file stayed, so Agent Hangar's folder can't be removed")
 	}
 	if got := b.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
 		t.Fatalf("the instructions didn't survive deleting Agent Hangar's folder: %q", got)

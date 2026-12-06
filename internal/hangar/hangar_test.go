@@ -508,7 +508,9 @@ func TestAFollowedDeletionLeavesANewFileInItsPlace(t *testing.T) {
 	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
 
 	write(t, filepath.Join(b.Folder(), "skills", "review", "notes"), "Beta's notes.\n")
-	b.sync()
+	if report := b.sync(); len(report.Problems) != 0 {
+		t.Fatalf("beta couldn't follow the library: %v", report.Problems)
+	}
 	if got := b.read(".claude/skills/review/notes"); got != "Beta's notes.\n" {
 		t.Fatalf("beta's edit was removed: %q", got)
 	}

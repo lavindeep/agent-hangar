@@ -195,8 +195,9 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 	// git clean leaves a source record that an ignore rule hides. It goes too, so the
 	// import can be tried again.
 	if d.rev(d.head()+":"+p.Item) == "" {
-		if err := os.Remove(filepath.Join(path, sourceFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("couldn't remove %s/%s. Close what has it open, then discard again: %w", p.Item, sourceFile, err)
+		record := filepath.Join(path, sourceFile)
+		if err := os.Remove(record); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it and its folder before you import the skill again", p.Item, record, err)
 		}
 		os.Remove(path) // only when empty, so other ignored files stay
 	}

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lavindeep/agent-hangar/internal/place"
@@ -124,5 +125,50 @@ func TestLinksThatARealCopyWouldNotBringBackAreNotListed(t *testing.T) {
 		write(t, filepath.Join(w.root, "beta", "dotfiles", "reviewer.md", "notes.txt"), "A folder, not a subagent.\n")
 		links(t, w, map[string]string{".claude/CLAUDE.md": "blank.md", ".claude/agents/reviewer.md": "reviewer.md"})
 		unlisted(t, w.machine("beta", nil))
+	})
+}
+
+func TestALinkIsListedOnlyWhenNoOtherChangeToItsItemWaits(t *testing.T) {
+	codexLink := func(t *testing.T, w *world, content string) {
+		dotfiles := filepath.Join(w.root, "beta", "dotfiles", "review")
+		write(t, filepath.Join(dotfiles, "SKILL.md"), content)
+		link := filepath.Join(w.root, "beta", "home", ".codex", "skills", "review")
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dotfiles, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := func(b *machine) bool {
+		for _, link := range b.sync().LeftAlone {
+			if strings.HasPrefix(link, "~/.codex/skills/review ") {
+				return true
+			}
+		}
+		return false
+	}
+	dotfilesVersion := strings.Replace(skill, "Read the diff first.", "Read the dotfiles first.", 1)
+	t.Run("a library edit to the item", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.library()
+		a.must(a.AssignOnly("skill", "review", []string{"tool:claude"}))
+		codexLink(t, w, dotfilesVersion)
+		b := w.machine("beta", map[string]string{".claude/x": ""})
+		if !listed(b) {
+			t.Fatal("with nothing else waiting for skills/review, the link should be listed")
+		}
+		write(t, b.path(".claude/skills/review/SKILL.md"), skill+"Then run the tests.\n")
+		if listed(b) {
+			t.Error("the library edit to skills/review comes first, so a real copy wouldn't be offered yet")
+		}
+	})
+	t.Run("another target's own version of the item", func(t *testing.T) {
+		w := newWorld(t)
+		codexLink(t, w, dotfilesVersion)
+		b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": skill})
+		if listed(b) {
+			t.Error("Claude Code's own skills/review comes first, so a real copy wouldn't be offered yet")
+		}
 	})
 }

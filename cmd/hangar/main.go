@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -59,6 +60,7 @@ Other
   hangar sync                 Sync this machine now.
   hangar serve                Run the background program in this terminal.
   hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
+                              Needs a person at a terminal. hangar disallow <name> undoes it.
   hangar service uninstall    Stop running in the background until hangar service install.
   hangar uninstall            Take Agent Hangar off this machine. Each tool keeps its files.
   hangar version
@@ -248,17 +250,35 @@ func run(args []string) error {
 		return serve(env, d, rest)
 	case "open":
 		return open(env)
-	case "allow":
+	case "allow", "disallow":
 		if len(rest) != 1 {
 			return errors.New("give one name, like laptop.example.ts.net")
 		}
+		// Anyone who can open an allowed name can accept changes, so only the owner adds one.
+		if command == "allow" {
+			if err := ownerOnly("allow"); err != nil {
+				return err
+			}
+		}
 		c := loadConfig(env)
-		c.Hosts = append(c.Hosts, strings.ToLower(rest[0]))
+		name := strings.ToLower(rest[0])
+		before := len(c.Hosts)
+		c.Hosts = slices.DeleteFunc(c.Hosts, func(host string) bool { return strings.ToLower(host) == name })
+		if command == "disallow" && len(c.Hosts) == before {
+			return fmt.Errorf("the dashboard doesn't answer to %s. The names it answers to are in %s", rest[0], configPath(env))
+		}
+		if command == "allow" {
+			c.Hosts = append(c.Hosts, name)
+		}
 		data, _ := json.MarshalIndent(c, "", "  ")
 		if err := os.WriteFile(configPath(env), append(data, '\n'), 0o600); err != nil {
 			return err
 		}
-		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d\n", rest[0], c.Port)
+		if command == "disallow" {
+			fmt.Printf("The dashboard no longer answers to %s.\n", rest[0])
+			return nil
+		}
+		fmt.Printf("The dashboard now answers to %s as well. To put it on your tailnet: tailscale serve --bg %d. To undo this: hangar disallow %[1]s\n", rest[0], c.Port)
 		return nil
 	case "uninstall":
 		return uninstall(env, d)

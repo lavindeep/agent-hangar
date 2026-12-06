@@ -142,7 +142,7 @@ tailscale serve --bg 4747
 hangar allow <machine>.<tailnet>.ts.net
 ```
 
-Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone.
+Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone. `hangar allow` needs a person at a terminal, and `hangar disallow <name>` takes a name off the list.
 
 ## Stop using Agent Hangar
 

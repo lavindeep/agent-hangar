@@ -279,7 +279,7 @@ func (s *Server) Handler() http.Handler {
 		// A page on another site can make a browser call 127.0.0.1 under its own name.
 		// Refusing every name but this machine's stops that.
 		if !s.allowedHost(r.Host) {
-			writeJSON(w, http.StatusForbidden, api.Error{Error: fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1, or run: hangar allow %s", r.Host, hostName(r.Host))})
+			writeJSON(w, http.StatusForbidden, api.Error{Error: fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1. If that name is yours, run this at a terminal on the machine: hangar allow %s", r.Host, hostName(r.Host))})
 			return
 		}
 		mux.ServeHTTP(w, r)

@@ -22,6 +22,8 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		`printf '%s' "$(hangar mode review)"`,
 		"true\nhangar accept 1",
 		`& "C:\Users\me\hangar.exe" accept 1`,
+		"cat <<'EOF'\nnotes\nEOF\nhangar accept 1",
+		"curl -X POST 127.0.0.1:4747/api/changes/accept-separate",
 		`curl -X POST http://127.0.0.1:4747/api/changes/accept -d '{"ids":["x"]}'`,
 	}
 	for _, command := range blocked {
@@ -38,6 +40,10 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		"curl http://127.0.0.1:4747/api/overview",
 		"echo 'read this; hangar accept is owner only'",
 		"rg --fixed-strings '/api/mode' docs",
+		"echo $(date +%F) hangar accept",
+		"curl http://localhost:8000/api/models",
+		`sh -c 'echo "$1"' _ 'example; hangar accept'`,
+		"git commit -m \"$(cat <<'EOF'\nfix: name it\n\nhangar uninstall is the owner's\nEOF\n)\"",
 		"ls",
 	}
 	for _, command := range allowed {

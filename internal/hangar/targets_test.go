@@ -52,30 +52,77 @@ func TestLinksToADotfilesFolderAreNamedAndLeftAlone(t *testing.T) {
 	}
 }
 
-func TestAKeptSkillMovedIntoADotfilesFolderIsListedOnlyAsKept(t *testing.T) {
+// relink moves rel on m into a dotfiles folder and links it back, as a dotfiles tool does.
+func relink(t *testing.T, m *machine, dotfiles, rel string) string {
+	t.Helper()
+	moved := filepath.Join(dotfiles, filepath.Base(rel))
+	if err := os.MkdirAll(dotfiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(m.path(rel), moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, m.path(rel)); err != nil {
+		t.Fatal(err)
+	}
+	return moved
+}
+
+func TestKeptItemsMovedIntoADotfilesFolderAreListedOnlyAsKept(t *testing.T) {
 	w := newWorld(t)
-	w.library()
-	b := w.machine("beta", map[string]string{".claude/skills/mine/SKILL.md": skill})
-	b.must(b.KeepLocal([]string{ChangeID(b.MachineID(), "skills/mine")}, nil))
-	dotfiles := filepath.Join(w.root, "beta", "dotfiles", "mine")
-	if err := os.MkdirAll(filepath.Dir(dotfiles), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(b.path(".claude/skills/mine"), dotfiles); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(dotfiles, b.path(".claude/skills/mine")); err != nil {
-		t.Fatal(err)
+	b := w.machine("beta", map[string]string{".claude/CLAUDE.md": "Mine.\n", ".claude/skills/mine/SKILL.md": skill})
+	kept := []string{"instructions/default.md", "skills/mine"}
+	b.must(b.KeepLocal([]string{ChangeID(b.MachineID(), kept[0]), ChangeID(b.MachineID(), kept[1])}, nil))
+	dotfiles := filepath.Join(w.root, "beta", "dotfiles")
+	moved := map[string]string{}
+	for _, rel := range []string{".claude/CLAUDE.md", ".claude/skills/mine"} {
+		moved[rel] = relink(t, b, dotfiles, rel)
 	}
 	if report := b.sync(); len(report.LeftAlone) != 0 {
-		t.Errorf("a kept skill should be listed once, as kept, not also as left alone: %q", report.LeftAlone)
+		t.Errorf("a kept item should be listed once, as kept, not also as left alone: %q", report.LeftAlone)
 	}
 	for _, machine := range b.Overview().Machines {
-		if machine.Self && !slices.Contains(machine.Kept, "skills/mine") {
-			t.Errorf("the skill isn't listed as kept anymore: %q", machine.Kept)
+		if machine.Self && !slices.Equal(machine.Kept, kept) {
+			t.Errorf("kept items changed: %q", machine.Kept)
 		}
 	}
-	if got := place.LinkTarget(b.path(".claude/skills/mine")); got != dotfiles {
-		t.Errorf("the kept skill isn't the owner's link anymore: it points to %q", got)
+	for rel, target := range moved {
+		if got := place.LinkTarget(b.path(rel)); got != target {
+			t.Errorf("%s isn't the owner's link anymore: it points to %q", rel, got)
+		}
 	}
+}
+
+func TestLinksThatARealCopyWouldNotBringBackAreNotListed(t *testing.T) {
+	links := func(t *testing.T, w *world, targets map[string]string) {
+		home, dotfiles := filepath.Join(w.root, "beta", "home"), filepath.Join(w.root, "beta", "dotfiles")
+		for link, target := range targets {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(home, link)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(dotfiles, target), filepath.Join(home, link)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	unlisted := func(t *testing.T, b *machine) {
+		if report := b.sync(); len(report.LeftAlone) != 0 {
+			t.Errorf("a real copy of these would offer nothing, so they shouldn't be listed: %q", report.LeftAlone)
+		}
+	}
+	t.Run("the library's copy, sent to another tool", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.library()
+		a.must(a.AssignOnly("skill", "review", []string{"tool:codex"}))
+		write(t, filepath.Join(w.root, "beta", "dotfiles", "review", "SKILL.md"), skill)
+		links(t, w, map[string]string{".claude/skills/review": "review"})
+		unlisted(t, w.machine("beta", nil))
+	})
+	t.Run("blank instructions and a folder named as a subagent", func(t *testing.T) {
+		w := newWorld(t)
+		write(t, filepath.Join(w.root, "beta", "dotfiles", "blank.md"), "  \n")
+		write(t, filepath.Join(w.root, "beta", "dotfiles", "reviewer.md", "notes.txt"), "A folder, not a subagent.\n")
+		links(t, w, map[string]string{".claude/CLAUDE.md": "blank.md", ".claude/agents/reviewer.md": "reviewer.md"})
+		unlisted(t, w.machine("beta", nil))
+	})
 }

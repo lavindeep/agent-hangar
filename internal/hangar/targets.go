@@ -202,9 +202,25 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	for _, item := range l.KeepLocal {
 		keepLocal[item] = true
 	}
+	// A link the owner made to somewhere else, such as a dotfiles folder, is theirs. It is
+	// listed where a real copy would be offered, so a fresh library doesn't look like it took
+	// nothing. It isn't a problem: an owner may keep links on purpose, and agent sessions
+	// shouldn't hear about it each time.
+	leftAlone := func(path string) {
+		note := fmt.Sprintf("%s links to %s", d.placer.Show(path), place.LinkTarget(path))
+		if !slices.Contains(result.LeftAlone, note) {
+			result.LeftAlone = append(result.LeftAlone, note)
+		}
+	}
 	foundAt := map[string]int{}
 	addFound := func(item, source string, inLibrary bool, t target) {
 		if keepLocal[item] {
+			return
+		}
+		if place.IsLink(source) {
+			if !d.placer.Owns(source) {
+				leftAlone(source)
+			}
 			return
 		}
 		if at, seen := foundAt[item]; seen {
@@ -218,15 +234,6 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		}
 		foundAt[item] = len(result.Found)
 		result.Found = append(result.Found, found{Item: item, Source: source, InLibrary: inLibrary, Targets: []string{t.ID}})
-	}
-	// A link the owner made to somewhere else, such as a dotfiles folder, is theirs. It is
-	// listed, so a fresh library doesn't look like it took nothing. It isn't a problem: an
-	// owner may keep links on purpose, and agent sessions shouldn't hear about it each time.
-	skipped := func(path string) {
-		note := fmt.Sprintf("%s links to %s", d.placer.Show(path), place.LinkTarget(path))
-		if !slices.Contains(result.LeftAlone, note) {
-			result.LeftAlone = append(result.LeftAlone, note)
-		}
 	}
 	// Two targets can read the same physical folder. Then they can't be given different things.
 	claimed := map[string]string{}
@@ -285,9 +292,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			}
 		} else if d.placer.Owns(dest) {
 			os.Remove(dest)
-		} else if place.IsLink(dest) {
-			skipped(dest)
-		} else if realFile(dest) && !blank(dest) && err == nil {
+		} else if ownFile(dest, dest) && !blank(dest) && err == nil {
 			addFound(d.proposeInstructions(lib, t, dest, result.Found), dest, false, t)
 		}
 
@@ -328,24 +333,14 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				if wanted[name] || place.Ignored(name) {
 					continue
 				}
-				isLink := place.IsLink(path)
 				if group.isFolder {
-					// Inside a linked skill folder, SKILL.md may be a link too, as some dotfiles tools make it.
-					skillFile := filepath.Join(path, "SKILL.md")
-					if !realFile(skillFile) && !(isLink && resolvesToFile(skillFile)) {
+					if !ownFile(path, filepath.Join(path, "SKILL.md")) {
 						continue
 					}
-				} else if !strings.HasSuffix(name, ".md") || !(isLink || realFile(path)) {
+				} else if !strings.HasSuffix(name, ".md") || !ownFile(path, path) {
 					continue
 				}
 				item := group.root + "/" + name
-				// A kept item is listed as kept, and Offer again is its way back.
-				if isLink {
-					if !keepLocal[item] {
-						skipped(path)
-					}
-					continue
-				}
 				inLibrary := group.names[name]
 				if inLibrary && place.SameContent(path, d.libraryPath(item)) {
 					continue // a copy of something the library sends elsewhere
@@ -368,8 +363,13 @@ func realFile(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func resolvesToFile(path string) bool {
-	info, err := os.Stat(path)
+// ownFile reports whether file, inside item or item itself, is a regular file. When item is
+// a link, such as into a dotfiles folder, links are followed.
+func ownFile(item, file string) bool {
+	if !place.IsLink(item) {
+		return realFile(file)
+	}
+	info, err := os.Stat(file)
 	return err == nil && info.Mode().IsRegular()
 }
 

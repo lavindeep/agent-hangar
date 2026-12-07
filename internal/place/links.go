@@ -375,13 +375,19 @@ func Ignored(name string) bool {
 // copy stays: a later copy of the same path gets a number, such as "CLAUDE (2).md". Inside a
 // zip, a saved instructions file or skill can't load as instructions. The archive is private
 // to this user.
-func (p Placer) Save(path string) error {
-	volume := filepath.VolumeName(path)
-	name := "outside-home/" + strings.TrimLeft(filepath.ToSlash(strings.TrimSuffix(volume, ":")+path[len(volume):]), "/")
+func (p Placer) Save(path string) error { return p.SaveAs(path, p.backupName(path)) }
+
+// SaveLinked saves what a link points at, under the link's own name.
+func (p Placer) SaveLinked(link string) error {
+	return p.SaveAs(LinkTarget(link), p.backupName(link))
+}
+
+func (p Placer) backupName(path string) string {
 	if rel, err := filepath.Rel(p.Home, path); err == nil && !strings.HasPrefix(rel, "..") {
-		name = filepath.ToSlash(rel)
+		return filepath.ToSlash(rel)
 	}
-	return p.SaveAs(path, name)
+	volume := filepath.VolumeName(path)
+	return "outside-home/" + strings.TrimLeft(filepath.ToSlash(strings.TrimSuffix(volume, ":")+path[len(volume):]), "/")
 }
 
 // SaveAs is Save with the name the copy gets inside the archive.

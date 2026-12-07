@@ -10,6 +10,17 @@ set -eu
 
 dir=${HANGAR_INSTALL_DIR:-$HOME/.local/bin}
 base=${HANGAR_DOWNLOAD:-https://github.com/lavindeep/agent-hangar/releases/latest/download}
+case $dir in
+*:*)
+	echo "PATH can't hold a folder whose name has a colon. Set HANGAR_INSTALL_DIR to another folder." >&2
+	exit 1
+	;;
+/*) ;;
+*)
+	echo "HANGAR_INSTALL_DIR needs a full path, such as $HOME/bin." >&2
+	exit 1
+	;;
+esac
 
 case $(uname -s) in
 Linux) os=linux ;;
@@ -66,8 +77,37 @@ for service in "$HOME/.config/systemd/user/hangar.service" "$HOME/Library/Launch
 	fi
 done
 
+# When hangar isn't on PATH, print the line that adds it for the shell the owner logs in
+# with. The script never edits their shell files.
+case $dir in
+"$HOME"/*) shown=\$HOME${dir#"$HOME"} ;;
+*) shown=$dir ;;
+esac
+shell=${SHELL:-}
+shell=${shell##*/}
+case ${shown#\$HOME} in
+*[\'\"\$\`\\]*) shell= ;;
+esac
+# A new terminal on macOS starts a login shell, and bash reads only the first of these it finds.
+rc='~/.bashrc'
+if [ "$os" = macos ]; then
+	rc='~/.bash_profile'
+	for file in .bash_profile .bash_login .profile; do
+		if [ -f "$HOME/$file" ]; then rc="~/$file" && break; fi
+	done
+fi
+case $shell in
+zsh) add="echo 'export PATH=\"$shown:\$PATH\"' >> \"\${ZDOTDIR:-\$HOME}/.zshrc\"" ;;
+bash) add="echo 'export PATH=\"$shown:\$PATH\"' >> $rc" ;;
+fish) add="fish_add_path \"$shown\"" ;;
+*) add= ;;
+esac
+
 found=$(command -v hangar || true)
-if [ -z "$found" ]; then
+if [ -z "$found" ] && [ -n "$add" ]; then
+	echo "$dir isn't on your PATH. Add it for $shell with this command, then open a new terminal:"
+	echo "  $add"
+elif [ -z "$found" ]; then
 	echo "Add $dir to your PATH, then open a new terminal."
 elif ! [ "$found" -ef "$dir/hangar" ]; then
 	echo "Typing hangar runs $found, not this one. Remove that copy, or put $dir first on your PATH."

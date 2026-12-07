@@ -106,6 +106,14 @@ func tailnetName() (string, error) {
 	return name, nil
 }
 
+// notOperator is what to do when Tailscale lets only its operator change what it serves, as on
+// Linux after a fresh install. Tailscale's own advice starts with sudo tailscale serve, which
+// would make a forward that hangar share didn't set up and won't take over.
+const notOperator = "Tailscale lets only root or its operator change what it serves on this machine. Run sudo tailscale set --operator=$USER once"
+
+// deniedOperator says whether Tailscale refused a change because this user isn't its operator.
+func deniedOperator(output string) bool { return strings.Contains(output, "set --operator=") }
+
 // said is what Tailscale printed, without the usage text it adds to an error, or err when it
 // printed nothing.
 func said(output string, err error) string {
@@ -226,17 +234,30 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 	}
 	if routes.root(want) != want.target() {
 		printed, problems, err := tailscale("serve", "--bg", fmt.Sprintf("--https=%d", want.HTTPS), want.target())
-		// Tailscale exits 0 when it only prints where to turn Serve on, so look at what it serves now.
-		now, readErr := served()
-		if readErr != nil {
-			// Tailscale may forward now, so the record stays for share --off to find.
-			return fmt.Errorf("%w, so the dashboard may or may not be shared now. Run hangar share --https %d again, or undo it with: hangar share --off", readErr, want.HTTPS)
+		denied := deniedOperator(printed + problems)
+		serving := false
+		// A denied change changed nothing. Otherwise, Tailscale exits 0 when it only prints where
+		// to turn Serve on, so look at what it serves now.
+		if !denied {
+			now, readErr := served()
+			if readErr != nil {
+				// Tailscale may forward now, so the record stays for share --off to find.
+				return fmt.Errorf("%w, so the dashboard may or may not be shared now. Run hangar share --https %d again, or undo it with: hangar share --off", readErr, want.HTTPS)
+			}
+			serving = now.root(want) == want.target()
 		}
-		if now.root(want) != want.target() {
+		if !serving {
 			if err == nil {
 				err = errors.New("it gave no reason")
 			}
-			reason := said(printed+problems, err)
+			reason := "Tailscale said: " + said(printed+problems, err)
+			if denied {
+				retry := "hangar share"
+				if want.HTTPS != 443 {
+					retry += fmt.Sprintf(" --https %d", want.HTTPS)
+				}
+				reason = notOperator + ", then run " + retry
+			}
 			// A first share takes its record back. A second one leaves it, with only a new code.
 			err := updateConfig(env, func(c *config) error {
 				if !mine {
@@ -245,9 +266,9 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 				return nil
 			})
 			if err != nil {
-				return fmt.Errorf("Tailscale didn't start serving the dashboard, and the dashboard's settings couldn't be put back: %v. Run: hangar share --off. Tailscale said: %s", err, reason)
+				return fmt.Errorf("Tailscale didn't start serving the dashboard, and the dashboard's settings couldn't be put back: %v. Run: hangar share --off. %s", err, reason)
 			}
-			return fmt.Errorf("Tailscale didn't start serving the dashboard, and nothing was changed. Tailscale said: %s", reason)
+			return fmt.Errorf("Tailscale didn't start serving the dashboard. %s", reason)
 		}
 	}
 	fmt.Fprintf(out, "The dashboard is on your tailnet at %s\n", want.address())
@@ -293,7 +314,9 @@ func stopSharing(env hangar.Env, out io.Writer) error {
 		return stillForwarded{fmt.Errorf("%w. If Tailscale still forwards %s to this machine, stop it with: %s", err, s.address(), byHand)}
 	}
 	if routes.root(s) == s.target() {
-		if printed, problems, err := tailscale(s.off()...); err != nil {
+		if printed, problems, err := tailscale(s.off()...); deniedOperator(printed + problems) {
+			return stillForwarded{fmt.Errorf("Tailscale still forwards %s to this machine. %s, then stop it with: %s", s.address(), notOperator, byHand)}
+		} else if err != nil {
 			return stillForwarded{fmt.Errorf("Tailscale still forwards %s to this machine: %s. Stop it with: %s", s.address(), said(printed+problems, err), byHand)}
 		}
 		fmt.Fprintf(out, "Tailscale no longer forwards %s to this machine.\n", s.address())

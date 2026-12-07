@@ -206,10 +206,10 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 	if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
 		return err
 	}
-	// An item the library doesn't have goes whole, with what git leaves such as a .venv, so
+	// A skill the library doesn't have goes whole, with what git leaves such as a .venv, so
 	// it can be imported again. It is saved above.
-	if d.rev(d.head()+":"+p.Item) == "" {
-		if err := os.RemoveAll(path); err != nil {
+	if strings.HasPrefix(p.Item, "skills/") && d.rev(d.head()+":"+p.Item) == "" {
+		if err := d.removeSkill(p.Item); err != nil {
 			return fmt.Errorf("%s was discarded and saved in the backup, but some of its folder is still there (%w). Delete %s before you import it again", p.Item, err, path)
 		}
 	} else {

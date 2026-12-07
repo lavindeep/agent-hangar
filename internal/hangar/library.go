@@ -263,17 +263,11 @@ func (d *Hangar) advance(to string, l *local) error {
 		return err
 	}
 	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
-	// dropped holds every skill file a commit since from touched, so a skill the library
-	// no longer has is found even when a sync that stopped partway has removed its files.
-	touched, err := d.repo.Raw(gitx.Cmd{}, "log", "--format=", "--name-only", "-z", "--no-renames", from+".."+to, "--", "skills")
-	if err != nil {
-		return err
-	}
+	// dropped holds the items this machine had from the library, or offered and saw taken.
+	// A sync that stopped partway has removed some of their files, and their folders still go.
 	var checkout, remove, dropped []string
-	for _, path := range bytes.Split(touched, []byte{0}) {
-		if path := strings.TrimSpace(string(path)); path != "" && !added[itemOf(path)] {
-			dropped = append(dropped, path)
-		}
+	for item := range taken {
+		dropped = append(dropped, item)
 	}
 	for _, path := range superseded {
 		// The library never took an item added here, so none of its files follow it.
@@ -292,6 +286,9 @@ func (d *Hangar) advance(to string, l *local) error {
 	}
 	for index := 0; index+1 < len(fields); index += 2 {
 		status, path := string(fields[index]), string(fields[index+1])
+		if status == "D" && !added[itemOf(path)] {
+			dropped = append(dropped, path)
+		}
 		switch {
 		case edited[path] || added[itemOf(path)]:
 		case status == "D":
@@ -380,7 +377,7 @@ func (d *Hangar) advance(to string, l *local) error {
 		if !strings.HasPrefix(item, "skills/") {
 			continue
 		}
-		if err := os.RemoveAll(d.libraryPath(item)); err != nil {
+		if err := d.removeSkill(item); err != nil {
 			return undo(err)
 		}
 	}
@@ -753,4 +750,16 @@ func (d *Hangar) treeFiles(commit string) []string {
 		}
 	}
 	return paths
+}
+
+// removeSkill removes a skill's whole folder, which is saved first. A skills folder that
+// leads out of the library is left alone.
+func (d *Hangar) removeSkill(item string) error {
+	path := d.libraryPath(item)
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	root, rootErr := filepath.EvalSymlinks(d.repo.Dir)
+	if err != nil || rootErr != nil || !within(parent, root) {
+		return fmt.Errorf("%s isn't a plain folder inside the library, so %s was left alone", filepath.Dir(path), item)
+	}
+	return os.RemoveAll(path)
 }

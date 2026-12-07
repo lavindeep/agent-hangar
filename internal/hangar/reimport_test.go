@@ -147,3 +147,21 @@ func TestARollbackLeavesAFolderWhereAnAgentWas(t *testing.T) {
 		t.Errorf("the draft should stay: %v", err)
 	}
 }
+
+// A skill another machine added and rolled back while this one was off leaves this
+// machine's own folder of the same name alone.
+func TestARollbackElsewhereLeavesAFolderOfTheSameName(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{})
+	venv := filepath.Join(b.Folder(), "skills", "tool", ".venv", "pyvenv.cfg")
+	write(t, venv, "home = /usr/bin\n")
+	a.must(a.ImportFiles("skill", "tool", map[string][]byte{"tool/SKILL.md": []byte("---\nname: tool\ndescription: A tool.\n---\n")}))
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/tool")}, nil))
+	a.must(a.Rollback(a.Overview().History[0].Commit))
+	b.sync()
+	if _, err := os.Stat(venv); err != nil {
+		t.Errorf("beta's own .venv should stay: %v", err)
+	}
+}

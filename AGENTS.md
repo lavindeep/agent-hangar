@@ -1,5 +1,7 @@
 # Agent Hangar
 
+This file is for work on Agent Hangar's code. If the owner asked you to install Agent Hangar or set up their machines, follow [Let an agent set it up](README.md#let-an-agent-set-it-up) instead.
+
 Agent Hangar keeps one person's AI coding agent setup the same on every machine they own. A single Go binary, `hangar`, links a library from a private git repository into Claude Code, Codex, and Antigravity. It watches for edits and holds each one as a change until a person accepts it. A React dashboard is built into the binary.
 
 ## What we never give up

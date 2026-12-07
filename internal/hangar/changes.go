@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -90,6 +91,10 @@ func (d *Hangar) runRequests(l *local, s survey) (ran bool, failed []string) {
 			if p.Item != req.Item || p.Version != req.Version {
 				continue
 			}
+			// A decision this machine can never carry out goes with the rest of the list.
+			if decidable(p, req.Action) != nil {
+				continue
+			}
 			var err error
 			switch req.Action {
 			case "discard":
@@ -135,14 +140,28 @@ func (d *Hangar) destinations(item string, l local) map[string]string {
 	return out
 }
 
+// decidable says why a decision can't be carried out on a change, or nil when it can. The
+// machine making the decision checks it too, so it never sends one that can't be done.
+func decidable(p pendingItem, action string) error {
+	switch {
+	case action == "discard" && p.Origin == "found" && !p.InLibrary:
+		return fmt.Errorf("%s isn't in the library, so there is nothing to replace it with. Keep it on that machine only, or add it to the library", p.Item)
+	case action == "keep-local" && p.Origin != "found" && p.InLibrary:
+		return fmt.Errorf("%s is the library's own file, edited in place, so it can't stay on one machine only. Discard the edit, or give this target its own copy first", p.Item)
+	case action == "keep-local" && p.Origin != "found":
+		return fmt.Errorf("%s is new in the library folder, so it can't stay on one machine only. Accept it or discard it", p.Item)
+	}
+	return nil
+}
+
 // discardHere undoes a waiting change on this machine. An edit goes back to the accepted
 // version. A file the machine had of its own gives way to the library's. Either way the
 // content that is removed is saved to the backup first.
 func (d *Hangar) discardHere(p pendingItem, l *local) error {
+	if err := decidable(p, "discard"); err != nil {
+		return err
+	}
 	if p.Origin == "found" {
-		if !p.InLibrary {
-			return fmt.Errorf("%s isn't in the library, so there is nothing to replace it with. Keep it on this machine only, or add it to the library", p.Item)
-		}
 		dests := d.destinations(p.Item, *l)
 		for _, id := range p.LiveOn {
 			if dest, known := dests[id]; known {
@@ -154,28 +173,59 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 		return nil
 	}
 	path := d.libraryPath(p.Item)
-	if _, err := os.Stat(path); err == nil {
+	// A link whose target is gone is still there to back up.
+	if _, err := os.Lstat(path); err == nil {
 		if err := d.placer.SaveAs(path, "discarded-edits/"+p.Item); err != nil {
 			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
 		}
 	}
+	// The index goes back too, so a file staged with git add doesn't stay behind. The
+	// path is literal, so a name like draft[1].md doesn't also match draft1.md.
+	literal := ":(literal)" + p.Item
+	if _, err := d.repo.Run("reset", "--quiet", "HEAD", "--", literal); err != nil {
+		return err
+	}
 	if d.rev(d.head()+":"+p.Item) != "" {
-		if _, err := d.repo.Run("checkout", "--quiet", "HEAD", "--", p.Item); err != nil {
+		if _, err := d.repo.Run("checkout", "--quiet", "HEAD", "--", literal); err != nil {
 			return err
 		}
 	}
-	_, err := d.repo.Run("clean", "-fdq", "--", p.Item)
-	return err
+	if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
+		return err
+	}
+	// git clean leaves a source record that an ignore rule hides. It goes too, so the
+	// import can be tried again.
+	if d.rev(d.head()+":"+p.Item) == "" {
+		record := filepath.Join(path, sourceFile)
+		if err := os.Remove(record); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it and its folder before you import the skill again", p.Item, record, err)
+		}
+		os.Remove(path) // only when empty, so other ignored files stay
+	}
+	edits, err := d.localEdits()
+	if err != nil {
+		return err
+	}
+	for _, entry := range edits {
+		if itemOf(entry.Path) == p.Item {
+			return fmt.Errorf("%s still differs from the library after the discard. It is saved in the backup", entry.Path)
+		}
+	}
+	return nil
 }
 
 // keepHere stops offering a file this machine has of its own. It stays where it is.
 func (d *Hangar) keepHere(p pendingItem, l *local) error {
-	if p.Origin != "found" {
-		return fmt.Errorf("%s is the library's own file, edited in place, so it can't stay on one machine only. Discard the edit, or give this target its own copy first", p.Item)
+	if err := decidable(p, "keep-local"); err != nil {
+		return err
 	}
 	if !slices.Contains(l.KeepLocal, p.Item) {
 		l.KeepLocal = append(l.KeepLocal, p.Item)
 	}
+	if l.KeptOn == nil {
+		l.KeptOn = map[string][]string{}
+	}
+	l.KeptOn[p.Item] = append(l.KeptOn[p.Item], p.LiveOn...)
 	return nil
 }
 
@@ -183,6 +233,7 @@ func (d *Hangar) keepHere(p pendingItem, l *local) error {
 func (d *Hangar) offerHere(item string, l *local) bool {
 	before := len(l.KeepLocal)
 	l.KeepLocal = slices.DeleteFunc(l.KeepLocal, func(kept string) bool { return kept == item })
+	delete(l.KeptOn, item)
 	return len(l.KeepLocal) != before
 }
 
@@ -231,7 +282,22 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 			if !known || !waiting {
 				return fmt.Errorf("%s is no longer waiting on that machine", item)
 			}
-			if seen := versions[id]; seen != "" && seen != p.Version {
+			// An older Agent Hangar reports no version for a held change, and then the
+			// decision could land on whatever the file holds when that machine carries it out.
+			if p.Version == "" {
+				return fmt.Errorf("%s on %s has no version to decide on. Update Agent Hangar on %s and let it sync, then decide", item, state.Name, state.Name)
+			}
+			// The report can be older than the library, so ask the library itself, the way
+			// that machine does: a skill counts only with its SKILL.md file.
+			p.InLibrary = d.rev(originRef+":"+item) != ""
+			if kind, name := kindOf(item); kind == "skill" {
+				lib, _ := d.accepted(originRef)
+				p.InLibrary = lib.Skills[name]
+			}
+			if err := decidable(p, action); err != nil {
+				return err
+			}
+			if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 				return fmt.Errorf("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
 			}
 			if err := d.sendRequest(machine, request{Action: action, Item: item, Version: p.Version, At: d.env.Now().UTC()}); err != nil {
@@ -247,7 +313,7 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 		if !waiting {
 			return fmt.Errorf("%s is no longer waiting on this machine", item)
 		}
-		if seen := versions[id]; seen != "" && seen != p.Version {
+		if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 			return fmt.Errorf("%s changed after you opened it. Look at it again, then decide", item)
 		}
 		if action == "discard" {
@@ -295,7 +361,7 @@ const (
 
 // Accept puts waiting changes into the library, one commit each so each can be rolled
 // back alone. versions, when given, maps a change id to the version the owner looked at,
-// and a change whose content moved on since then is refused.
+// and a change whose content or library copy moved on since then is refused.
 func (d *Hangar) Accept(ids []string, versions map[string]string) error {
 	return d.acceptAll(ids, versions, false)
 }
@@ -328,7 +394,8 @@ func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bo
 
 func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) error {
 	l := d.loadLocal()
-	err := d.publish(func(base string) (string, error) {
+	offered, library, _ := strings.Cut(version, ":")
+	err := d.publish(&l, func(base string) (string, error) {
 		var p pendingItem
 		var source, from string
 		var targets []api.Target
@@ -360,18 +427,19 @@ func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) 
 			return "", fmt.Errorf("%s can't be accepted: %s", item, firstFailure(p))
 		case source == "":
 			return "", fmt.Errorf("%s hasn't been uploaded by %s yet. Try again after its next sync", item, from)
-		case version != "" && version != p.Version:
+		case version != "" && offered != p.Version:
 			return "", fmt.Errorf("%s changed on %s after you opened it. Look at it again, then accept", item, from)
+		case version != "" && d.rev(base+":"+item) != library:
+			return "", fmt.Errorf("the library's copy of %s changed after you opened it, so the diff you read is out of date. Look at it again, then accept", item)
 		}
 		// The report and the upload are two refs. Copy only the content the report describes.
 		if uploaded := d.rev(source + ":" + item); uploaded != p.Version && (uploaded != "" || p.Version != "deleted") {
 			return "", fmt.Errorf("%s's report and its upload of %s are out of step. Try again after its next sync", from, item)
 		}
 		if by == Auto {
-			// The library can have moved since this machine looked: fetched again, or on a retry.
-			m, _ := d.readManifest(base)
-			if m.Mode != manifest.ModeAuto || d.rev(base+":"+item) != p.Base {
-				return "", fmt.Errorf("%s now needs a person: the mode or the accepted version changed", item)
+			// The mode can have changed since this machine looked: fetched again, or on a retry.
+			if m, _ := d.readManifest(base); m.Mode != manifest.ModeAuto {
+				return "", fmt.Errorf("%s now needs a person: the mode changed", item)
 			}
 		}
 		// The report can be older than the library, so ask the library itself.
@@ -490,7 +558,8 @@ func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time) {
 			}
 			continue
 		}
-		if err := d.accept(d.id.ID, p.Item, p.Version, Auto, false); err == nil {
+		// Bound to the accepted version the edit was made on, so a newer one is never replaced.
+		if err := d.accept(d.id.ID, p.Item, offerVersion(p.Version, p.Base), Auto, false); err == nil {
 			accepted = true
 		}
 	}

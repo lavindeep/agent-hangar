@@ -12,10 +12,14 @@ func TestSecretFlagsKeysAndNamesTheLineWithoutQuotingIt(t *testing.T) {
 		t.Fatalf("got %q", reason)
 	}
 	for name, content := range map[string]string{
-		"private key": "-----BEGIN OPENSSH PRIVATE KEY-----",
-		"assignment":  `api_key = "` + strings.Repeat("x9", 16) + `"`,
-		"aws":         "AKIAIOSFODNN7EXAMPLE",
-		"tailscale":   "tskey-auth-" + strings.Repeat("k", 20),
+		"private key":       "-----BEGIN OPENSSH PRIVATE KEY-----\n" + keyLine + "\n",
+		"encrypted rsa key": "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0F\n\n" + keyLine + "\n",
+		"key in json":       `{"private_key": "-----BEGIN PRIVATE KEY-----\n` + keyLine + `\n-----END PRIVATE KEY-----\n"}`,
+		"gitlab":            "glpat-" + strings.Repeat("Ab3_", 5),
+		"npm":               "//registry.npmjs.org/:_authToken=npm_" + strings.Repeat("aB3", 12),
+		"assignment":        `api_key = "` + strings.Repeat("x9", 16) + `"`,
+		"aws":               "AKIAIOSFODNN7EXAMPLE",
+		"tailscale":         "tskey-auth-" + strings.Repeat("k", 20),
 	} {
 		if Secret([]File{{Path: "f", Content: []byte(content)}}) == "" {
 			t.Errorf("%s wasn't flagged", name)
@@ -23,8 +27,21 @@ func TestSecretFlagsKeysAndNamesTheLineWithoutQuotingIt(t *testing.T) {
 	}
 }
 
+const keyLine = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"
+
+func TestAPrivateKeyIsNamedByItsFirstLine(t *testing.T) {
+	content := "# Deploy\n\n-----BEGIN OPENSSH PRIVATE KEY-----\n" + keyLine + "\n"
+	if reason := Secret([]File{{Path: "notes.md", Content: []byte(content)}}); reason != "notes.md line 3 looks like a private key" {
+		t.Fatalf("got %q", reason)
+	}
+}
+
 func TestSecretLeavesOrdinarySkillTextAlone(t *testing.T) {
 	ordinary := []string{
+		"A key file starts with this line:\n\n-----BEGIN OPENSSH PRIVATE KEY-----\n\nNever paste the rest.",
+		"-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----",
+		"-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("=", 40),
+		"-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: SHA1 " + strings.Repeat("a1", 20),
 		"Set ANTHROPIC_API_KEY in your environment before running.",
 		"commit 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432 fixed it",
 		"token: ${{ secrets.GITHUB_TOKEN }}",
@@ -48,5 +65,25 @@ func TestSkillFormatNeedsANameAndADescription(t *testing.T) {
 	folded := "---\nname: review\ndescription: >\n  Review a change\n  before it merges.\n---\nBody\n"
 	if SkillFormat([]byte(folded)) != "" || Frontmatter([]byte(folded))["description"] != "Review a change before it merges." {
 		t.Errorf("a folded description should be read, got %q", Frontmatter([]byte(folded))["description"])
+	}
+}
+
+func TestSettingsFormatNeedsAFileEveryMachineCanRead(t *testing.T) {
+	for path, content := range map[string]string{
+		"settings/claude.json": `{"theme": "dark"}}`,
+		"settings/codex.json":  "null",
+		"settings/codex.toml":  "model = \n",
+	} {
+		if SettingsFormat(path, []byte(content)) == "" {
+			t.Errorf("%s holding %q should fail", path, content)
+		}
+	}
+	for path, content := range map[string]string{
+		"settings/claude.json": "\xef\xbb\xbf{\"theme\": \"dark\", \"limit\": 1e400}",
+		"settings/codex.toml":  "model = \"o4\"\n[features]\nmemories = false\n",
+	} {
+		if reason := SettingsFormat(path, []byte(content)); reason != "" {
+			t.Errorf("%s holding %q should pass, got %q", path, content, reason)
+		}
 	}
 }

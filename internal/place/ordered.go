@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 )
 
 // Object is a JSON object that keeps its keys in the order they were read, so rewriting
@@ -53,7 +54,7 @@ func (o *Object) MarshalJSON() ([]byte, error) {
 		if index > 0 {
 			out.WriteByte(',')
 		}
-		name, _ := json.Marshal(key)
+		name, _ := marshal(key)
 		out.Write(name)
 		out.WriteByte(':')
 		value, err := marshal(o.values[key])
@@ -96,7 +97,7 @@ func Decode(data []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if decoder.More() {
+	if _, err := decoder.Token(); err != io.EOF {
 		return nil, fmt.Errorf("unexpected content after the first JSON value")
 	}
 	return value, nil

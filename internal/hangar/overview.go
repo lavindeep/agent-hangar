@@ -3,6 +3,7 @@ package hangar
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/api"
 	"github.com/lavindeep/agent-hangar/internal/checks"
 	"github.com/lavindeep/agent-hangar/internal/gitx"
+	"github.com/lavindeep/agent-hangar/internal/manifest"
 	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
@@ -64,7 +66,8 @@ func (d *Hangar) Overview() api.Overview {
 		out.Machines = append(out.Machines, api.Machine{
 			ID: state.ID, Name: state.Name, OS: state.OS, Self: state.ID == d.id.ID, SeenAt: state.SeenAt,
 			Head: short(state.Head), Behind: state.Head != head, Version: state.Hangar, Tag: index % 6,
-			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept),
+			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept), Offered: d.offered(state),
+			LeftAlone: orEmpty(state.LeftAlone),
 		})
 	}
 	origin := d.rev(originRef)
@@ -89,7 +92,7 @@ func (d *Hangar) Overview() api.Overview {
 			change := api.Change{
 				ID: ChangeID(state.ID, p.Item), Machine: state.ID, Item: p.Item, Kind: kind, Name: name,
 				Origin: p.Origin, InLibrary: p.InLibrary, Files: p.Files, Since: p.Since, Held: p.Held,
-				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Version: p.Version,
+				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Version: offerVersion(p.Version, current),
 			}
 			if change.Files == nil {
 				change.Files = []api.FileChange{}
@@ -97,13 +100,16 @@ func (d *Hangar) Overview() api.Overview {
 			// The accepted version moved on after this machine made its edit.
 			if p.Origin == "edit" && origin != "" && current != p.Base {
 				change.Stale = true
-				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false,
-					Detail: "The accepted version changed after this edit was made. Accepting replaces it."})
+				detail := "The accepted version changed after this edit was made. Accepting replaces it."
+				if p.Version == "deleted" {
+					detail = "The accepted version changed after this machine deleted it. Accepting deletes it."
+				}
+				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false, Detail: detail})
 			}
 			if action, sent := requests[p.Item+"@"+p.Version]; sent {
 				change.Request = &action
 			}
-			change.Reaches = reaches(states, state.ID, p, kind, name, lib.Manifest.Instructions.Default == "")
+			change.Reaches = reaches(states, state.ID, p, kind, name, lib.Manifest)
 			out.Changes = append(out.Changes, change)
 		}
 	}
@@ -112,8 +118,9 @@ func (d *Hangar) Overview() api.Overview {
 	return out
 }
 
-// reaches lists the other machines that get a change once it is accepted.
-func reaches(states []machineState, from string, p pendingItem, kind, name string, noDefault bool) []string {
+// reaches lists the other machines that get a change once it is accepted. An item already
+// in the library goes where the library sends it, whether or not a machine has synced since.
+func reaches(states []machineState, from string, p pendingItem, kind, name string, m manifest.Manifest) []string {
 	out := []string{}
 	for _, state := range states {
 		if state.ID == from {
@@ -121,22 +128,24 @@ func reaches(states []machineState, from string, p pendingItem, kind, name strin
 		}
 		gets := false
 		for _, t := range state.Targets {
+			ref := manifest.Target{ID: t.ID, Machine: state.ID, Tool: tools.Tool(t.Tool)}
 			switch {
 			case kind == "manifest" || kind == "settings":
 				gets = true
 			case !p.InLibrary && kind == "instructions":
 				// The first instructions file becomes everyone's default. A later one stays
 				// with the targets it was found on until the owner assigns it.
-				gets = gets || noDefault
+				gets = gets || m.Instructions.Default == ""
 			case !p.InLibrary:
 				// New to the library, so it goes wherever its kind can go.
 				gets = gets || kind != "agent" || t.Tool == string(tools.Claude)
 			case kind == "instructions":
-				gets = gets || (t.Instructions != nil && *t.Instructions == name)
+				file, _ := m.InstructionsFor(ref)
+				gets = gets || file == name
 			case kind == "skill":
-				gets = gets || slices.Contains(t.Skills, name)
+				gets = gets || manifest.Matches(m.Skills[name].Only, ref)
 			case kind == "agent":
-				gets = gets || slices.Contains(t.Agents, name)
+				gets = gets || (t.Tool == string(tools.Claude) && manifest.Matches(m.Agents[name].Only, ref))
 			}
 		}
 		if gets {
@@ -236,6 +245,20 @@ func orEmptyMap(m map[string]string) map[string]string {
 	return m
 }
 
+// offered lists the files a machine keeps that an offer was sent for, which it has not run yet.
+func (d *Hangar) offered(state machineState) []string {
+	out := []string{}
+	if len(state.Kept) == 0 {
+		return out
+	}
+	for _, req := range d.readRequests(state.ID) {
+		if req.Action == "offer" && slices.Contains(state.Kept, req.Item) {
+			out = append(out, req.Item)
+		}
+	}
+	return out
+}
+
 func onlyOrNil(only []string) []string {
 	if len(only) == 0 {
 		return nil
@@ -245,7 +268,7 @@ func onlyOrNil(only []string) []string {
 
 // history lists the newest accepted commits, newest first.
 func (d *Hangar) history(head string) []api.HistoryEntry {
-	format := "%x1e%H%x1f%s%x1f%aI%x1f%an%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f"
+	format := "%x1e%H%x1f%s%x1f%aI%x1f" + trailer("By") + "%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f%P%x1f"
 	out, err := d.repo.Run("log", "-n", "200", "--name-only", "--no-renames", "--format="+format, head)
 	entries := []api.HistoryEntry{}
 	if err != nil {
@@ -253,14 +276,19 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 	}
 	rolledBack := map[string]bool{}
 	for _, record := range strings.Split(out, "\x1e")[1:] {
-		fields := strings.SplitN(record, "\x1f", 8)
-		if len(fields) < 8 {
+		fields := strings.SplitN(record, "\x1f", 9)
+		if len(fields) < 9 {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339, fields[2])
+		// Only the owner and auto mode decide. The git author is whoever set up the clone.
+		by := "you"
+		if strings.TrimSpace(fields[3]) == string(Auto) {
+			by = "auto mode"
+		}
 		entry := api.HistoryEntry{
-			Commit: fields[0], Subject: fields[1], At: at, By: fields[3],
-			Kind: strings.TrimSpace(fields[4]), Items: []string{},
+			Commit: fields[0], Subject: fields[1], At: at, By: by,
+			Kind: strings.TrimSpace(fields[4]), First: fields[7] == "", Items: []string{},
 		}
 		if entry.Kind == "" {
 			entry.Kind = "other"
@@ -268,11 +296,13 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 		if machine := strings.TrimSpace(fields[5]); machine != "" {
 			entry.Machine = &machine
 		}
-		if target := strings.TrimSpace(fields[6]); target != "" {
+		// Newer commits come first, so a rollback that was itself rolled back is known by
+		// now, and the change it undid is in effect again.
+		if target := strings.TrimSpace(fields[6]); target != "" && !rolledBack[fields[0]] {
 			rolledBack[target] = true
 		}
 		seen := map[string]bool{}
-		for _, path := range strings.Split(strings.TrimSpace(fields[7]), "\n") {
+		for _, path := range strings.Split(strings.TrimSpace(fields[8]), "\n") {
 			if item := itemOf(strings.TrimSpace(path)); item != "" && !seen[item] {
 				seen[item] = true
 				entry.Items = append(entry.Items, item)
@@ -286,37 +316,61 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 	return entries
 }
 
-// ChangeDiff shows what accepting a change would do to the library.
-func (d *Hangar) ChangeDiff(id string) (api.Diff, error) {
+// offerVersion is what a decision is made on: the content a change offers, and the
+// library's content of the same item that the diff compared it with. Accepting refuses
+// when either one moved on, because the diff the owner read no longer says what happens.
+func offerVersion(offered, library string) string { return offered + ":" + library }
+
+// ChangeDiff shows what accepting a change would do to the library. Given a version, it
+// refuses when the change holds another, so the diff shown always matches what a decision sends.
+func (d *Hangar) ChangeDiff(id, version string) (api.Diff, error) {
+	diff, current, err := d.Offered(id)
+	if err == nil && version != "" && version != current {
+		return api.Diff{}, errors.New("this change moved on since it was listed. It shows again after the next sync")
+	}
+	return diff, err
+}
+
+// Offered is ChangeDiff with the version of what it shows, to pass back with a decision.
+func (d *Hangar) Offered(id string) (api.Diff, string, error) {
 	machine, item, err := splitChangeID(id)
 	if err != nil {
-		return api.Diff{}, err
+		return api.Diff{}, "", err
 	}
 	var source string
+	var p pendingItem
+	waiting := false
 	if machine == d.id.ID {
-		// This machine's own snapshot is rebuilt at every sync, and the ref holds the last one pushed.
-		release, err := d.lock()
-		if err != nil {
-			return api.Diff{}, err
-		}
-		l := d.loadLocal()
-		s, err := d.survey(&l)
-		release()
-		if err != nil {
-			return api.Diff{}, err
-		}
-		source = s.Snapshot
+		// A read changes nothing, so this machine's diff comes from the state its last sync
+		// wrote, as the list of changes does. A sync replaces that file whole, so reading it
+		// doesn't wait for one.
+		state, _ := d.readState(machine)
+		source = state.Snapshot
+		p, waiting = findPending(state.Pending, item)
 	} else {
+		state, _ := d.readState(machine)
 		source = d.rev(pendingRef(machine))
+		p, waiting = findPending(state.Pending, item)
 	}
-	if source == "" {
-		return api.Diff{Files: []api.DiffFile{}}, nil
+	// Each of these has no diff to show, and no version an accept could be checked against.
+	switch {
+	case !waiting:
+		return api.Diff{}, "", fmt.Errorf("%s is no longer waiting. Run hangar changes", item)
+	case p.Held:
+		return api.Diff{}, "", fmt.Errorf("%s stays on its machine, so there is no diff to show: %s", item, firstFailure(p))
+	case source == "":
+		return api.Diff{}, "", fmt.Errorf("%s hasn't been uploaded yet. Try again after its machine's next sync", item)
 	}
 	base := d.rev(originRef)
 	if base == "" {
 		base = d.head()
 	}
-	return d.diff(base, source, item)
+	offered := d.rev(source + ":" + item)
+	if offered == "" {
+		offered = "deleted"
+	}
+	diff, err := d.diff(base, source, item)
+	return diff, offerVersion(offered, d.rev(base+":"+item)), err
 }
 
 // HistoryDiff shows what one accepted commit changed.
@@ -351,6 +405,10 @@ func (d *Hangar) diff(from, to, path string) (api.Diff, error) {
 				file.Status = "added"
 			case strings.HasPrefix(line, "deleted file mode"):
 				file.Status = "deleted"
+			case line == "new mode 100755":
+				file.Mode = "+x"
+			case line == "new mode 100644":
+				file.Mode = "-x"
 			case strings.HasPrefix(line, "Binary files"), strings.HasPrefix(line, "GIT binary patch"):
 				file.Binary = true
 			case strings.HasPrefix(line, "+++ b/"):

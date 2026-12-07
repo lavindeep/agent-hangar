@@ -67,6 +67,7 @@ func (d *Hangar) Overview() api.Overview {
 			ID: state.ID, Name: state.Name, OS: state.OS, Self: state.ID == d.id.ID, SeenAt: state.SeenAt,
 			Head: short(state.Head), Behind: state.Head != head, Version: state.Hangar, Tag: index % 6,
 			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept), Offered: d.offered(state),
+			LeftAlone: orEmpty(state.LeftAlone),
 		})
 	}
 	origin := d.rev(originRef)

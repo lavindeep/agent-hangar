@@ -44,7 +44,7 @@ On Linux or macOS:
 curl -fsSLo hangar-install.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/install.sh && sh hangar-install.sh && rm hangar-install.sh
 ```
 
-The script downloads the latest release, checks it against the release's checksums, and puts `hangar` in `~/.local/bin`. On Windows, download `hangar-windows-amd64.exe` from the [releases page](https://github.com/lavindeep/agent-hangar/releases), rename it to `hangar.exe`, and put it in a folder on your PATH. Windows also needs Developer Mode, which lets Agent Hangar create links. Every system needs git 2.40 or newer.
+The script downloads the latest release, checks it against the release's checksums, and puts `hangar` in `~/.local/bin`. When that folder isn't on your PATH, the script prints the command that adds it for your shell. Run that command, then open a new terminal. On Windows, download `hangar-windows-amd64.exe` from the [releases page](https://github.com/lavindeep/agent-hangar/releases), rename it to `hangar.exe`, and put it in a folder on your PATH. Windows also needs Developer Mode, which lets Agent Hangar create links. Every system needs git 2.40 or newer.
 
 Start the library on your first machine and open the dashboard:
 

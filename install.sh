@@ -66,8 +66,31 @@ for service in "$HOME/.config/systemd/user/hangar.service" "$HOME/Library/Launch
 	fi
 done
 
+# When hangar isn't on PATH, print the line that adds it for the shell the owner logs in
+# with. The script never edits their shell files.
+case $dir in
+"$HOME"/*) shown=\$HOME${dir#"$HOME"} ;;
+*) shown=$dir ;;
+esac
+shell=${SHELL:-}
+shell=${shell##*/}
+case ${shown#\$HOME} in
+*[\'\"\$\`\\]*) shell= ;;
+esac
+rc='~/.bashrc'
+if [ "$os" = macos ]; then rc='~/.bash_profile'; fi
+case $shell in
+zsh) add="echo 'export PATH=\"$shown:\$PATH\"' >> ~/.zshrc" ;;
+bash) add="echo 'export PATH=\"$shown:\$PATH\"' >> $rc" ;;
+fish) add="fish_add_path \"$shown\"" ;;
+*) add= ;;
+esac
+
 found=$(command -v hangar || true)
-if [ -z "$found" ]; then
+if [ -z "$found" ] && [ -n "$add" ]; then
+	echo "$dir isn't on your PATH. Add it for $shell with this command, then open a new terminal:"
+	echo "  $add"
+elif [ -z "$found" ]; then
 	echo "Add $dir to your PATH, then open a new terminal."
 elif ! [ "$found" -ef "$dir/hangar" ]; then
 	echo "Typing hangar runs $found, not this one. Remove that copy, or put $dir first on your PATH."

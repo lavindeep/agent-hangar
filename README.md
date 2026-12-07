@@ -73,7 +73,7 @@ Each tool keeps a real copy of every file it reads, Agent Hangar's hooks leave e
 
 ## Let an agent set it up
 
-You can ask an agent to do the setup, such as with "Set up Agent Hangar on my machines by following the 'Let an agent set it up' section of github.com/lavindeep/agent-hangar". Setup adds Agent Hangar's hooks to each tool it finds. Each machine's first sync uploads its instructions, skills, and subagents to your repository for you to review, so the repository must be private.
+You can ask an agent to do the setup, such as with "Set up Agent Hangar on my machines by following the 'Let an agent set it up' section of github.com/lavindeep/agent-hangar". Setup adds Agent Hangar's hooks to each tool it finds. Each machine's first sync can upload its instructions, skills, and subagents to your repository for you to review, so the repository must be private.
 
 If you are an agent doing this setup for the owner:
 
@@ -84,7 +84,7 @@ If you are an agent doing this setup for the owner:
 
 Stop and ask the owner when git can't reach the repository from a machine: they sign in with `gh auth login` or add an SSH key. Never put a token in the address, because Agent Hangar saves the address in plain text on the machine. On Windows, stop until the owner turns on Developer Mode. After `hangar init`, every file that waits is the owner's to decide. Don't run `discard` or `keep`, or the owner's commands `accept`, `rollback`, `mode review`, `mode auto`, `share`, `pair`, `unpair` and `uninstall`, on this machine or on another one over ssh.
 
-Then tell the owner the library's address and that the repository is private, and what waits on which machine from `hangar changes`. Nothing that waits has reached another machine's tools. Tell the owner where to review: on the machine they are at, `hangar open` opens a dashboard that shows every machine's changes, so don't give them another machine's `127.0.0.1` address. The machine added last shows up there within about a minute, or within a few seconds after `hangar sync` on the machine they are at. In a terminal they opened themselves, `hangar changes` and `hangar accept <number>` work too.
+Then tell the owner the library's address and that the repository is private, and what waits on which machine from `hangar changes`. If `hangar init` said the background program isn't running on a machine, name that machine, and point to the [guide](./docs/guide.md#set-up-the-first-machine) for what to do. Nothing that waits has reached another machine's tools. Tell the owner where to review: on the machine they are at, `hangar open` opens a dashboard that shows every machine's changes, so don't give them another machine's `127.0.0.1` address. The machine added last shows up there within about a minute, or within a few seconds after `hangar sync` on the machine they are at. In a terminal they opened themselves, `hangar changes` and `hangar accept <number>` work too.
 
 ## "So what's the catch?"
 

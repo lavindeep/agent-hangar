@@ -6,7 +6,7 @@ import (
 )
 
 // Rolling back the add of a machine's own skill takes it out of every tool that linked it.
-// Each machine that had it saves a copy to backup.zip first.
+// Each machine that linked it saves a copy to backup.zip first, the one that rolled it back too.
 func TestRollingBackAnAddLeavesACopyInBackup(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
@@ -22,7 +22,7 @@ func TestRollingBackAnAddLeavesACopyInBackup(t *testing.T) {
 	b.sync()
 	c.sync()
 
-	for _, m := range []*machine{b, c} {
+	for _, m := range []*machine{a, b, c} {
 		if _, err := os.Lstat(m.path(".claude/skills/extra")); err == nil {
 			t.Fatalf("%s still has the rolled back skill", m.Name())
 		}

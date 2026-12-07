@@ -19,6 +19,7 @@ const excludes = ".DS_Store\nThumbs.db\ndesktop.ini\n__pycache__/\nnode_modules/
 
 // addExcludes appends each rule in excludes that the clone's exclude file lacks, so a clone
 // made by an older version keeps newer clutter out of every commit. The owner's lines stay.
+// Lines compare as git reads them: a leading space is part of a rule, a trailing one isn't.
 func (d *Hangar) addExcludes() error {
 	path := filepath.Join(d.repo.Dir, ".git", "info", "exclude")
 	current, err := os.ReadFile(path)
@@ -27,7 +28,7 @@ func (d *Hangar) addExcludes() error {
 	}
 	var have []string
 	for _, line := range strings.Split(string(current), "\n") {
-		have = append(have, strings.TrimSpace(line))
+		have = append(have, strings.TrimRight(line, "\r "))
 	}
 	var missing string
 	for _, rule := range strings.Fields(excludes) {

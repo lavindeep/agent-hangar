@@ -117,7 +117,7 @@ func TestAnOlderClonesExcludeFileGainsNewClutterRules(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
 	exclude := filepath.Join(a.Folder(), ".git", "info", "exclude")
-	owner := "# Ignore .venv/ locally\r\nscratch/\r\n"
+	owner := "# Ignore .venv/ locally\r\nscratch/\r\n .venv/\n"
 	write(t, exclude, owner+".DS_Store\nThumbs.db\ndesktop.ini\n__pycache__/\nnode_modules/\n*.pyc\n")
 	write(t, a.path(".claude/skills/review/.venv/pyvenv.cfg"), "home = /usr/bin\n")
 	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"\nRead the tests too.\n")

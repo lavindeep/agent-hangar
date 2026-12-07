@@ -243,7 +243,10 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			return "", false
 		}
 		rel, _ := filepath.Rel(library, resolved)
-		name, _ := strings.CutPrefix(filepath.ToSlash(rel), root+"/")
+		name, found := strings.CutPrefix(filepath.ToSlash(rel), root+"/")
+		if !found {
+			return "", false
+		}
 		switch root {
 		case "skills":
 			name = strings.TrimSuffix(name, "/SKILL.md")

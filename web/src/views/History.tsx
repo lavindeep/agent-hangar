@@ -160,7 +160,7 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
           {entry.rolledBack && (
             <Callout icon={Undo2}>
               <p>
-                This was rolled back later, so the machines no longer have it. The rollback is its own entry in the
+                This was rolled back later, so the library no longer has it. The rollback is its own entry in the
                 list.
               </p>
             </Callout>

@@ -13,6 +13,7 @@ set -euo pipefail
 
 PORT=${1:-4801}
 WORLD=${HANGAR_DEMO_DIR:-${TMPDIR:-/tmp}/hangar-demo}
+[[ $WORLD == /* ]] || WORLD=$PWD/$WORLD
 
 if [ -f "$WORLD/pids" ]; then
 	xargs kill 2>/dev/null < "$WORLD/pids" || true

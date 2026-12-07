@@ -360,10 +360,16 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				entries, _ := os.ReadDir(group.dir)
 				for _, entry := range entries {
 					name, path := entry.Name(), filepath.Join(group.dir, entry.Name())
+					file := path
+					if group.isFolder {
+						file = filepath.Join(path, "SKILL.md")
+					}
 					switch {
 					case place.Ignored(name) || !group.isFolder && !strings.HasSuffix(name, ".md"):
 					case d.placer.Owns(path):
-						*group.placed = append(*group.placed, strings.TrimSuffix(name, ".md"))
+						if readable(file) {
+							*group.placed = append(*group.placed, strings.TrimSuffix(name, ".md"))
+						}
 					default:
 						own(group.root+"/"+name, t, path)
 					}

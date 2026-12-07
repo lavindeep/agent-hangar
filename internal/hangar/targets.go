@@ -229,12 +229,20 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		}
 	}
 	ownBy, keptBy := map[string][]string{}, map[string][]string{}
+	library := d.placer.Library
+	if resolved, err := filepath.EvalSymlinks(library); err == nil {
+		library = resolved
+	}
 	own := func(item string, t target, path string) {
 		file := path
 		if strings.HasPrefix(item, "skills/") {
 			file = filepath.Join(path, "SKILL.md")
 		}
 		if d.placer.Owns(path) || !readable(file) || slices.Contains(ownBy[t.ID], item) {
+			return
+		}
+		// A folder linked into the library reads the library's file, not one of its own.
+		if resolved, err := filepath.EvalSymlinks(file); err == nil && within(resolved, library) {
 			return
 		}
 		ownBy[t.ID] = append(ownBy[t.ID], item)
@@ -277,6 +285,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		if other, taken := claimed[key]; taken && other != item {
 			problem("%s is read by two targets that are set to get %s and %s. Give them the same one, or point one tool at its own folder.",
 				d.placer.Show(dest), other, item)
+			own(item, t, dest)
 			return false
 		}
 		claimed[key] = item

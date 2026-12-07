@@ -871,6 +871,36 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
     for (const target of machine.targets) target.kept = target.kept.filter((item) => !items.includes(item));
   };
 
+  // A machine runs an offer by putting each kept file back in Changes. The mock keeps only skills.
+  const reoffer = (machine: Machine, items: string[]) => {
+    for (const item of items) {
+      const name = item.split("/").at(-1) ?? item;
+      const id = `${machine.id}:${item}`;
+      changeDiffs[id] = {
+        files: [file("SKILL.md", "added", `@@ -0,0 +1,3 @@\n+---\n+name: ${name}\n+---`)],
+      };
+      state.changes.push({
+        id,
+        machine: machine.id,
+        item,
+        kind: "skill",
+        name,
+        origin: "found",
+        inLibrary: state.library.skills.some((skill) => skill.name === name),
+        files: [{ path: "SKILL.md", status: "added" }],
+        since: new Date().toISOString(),
+        stale: false,
+        held: false,
+        checks: [{ name: "secrets", ok: true, detail: "No keys, tokens or passwords in the file." }],
+        liveOn: machine.targets.filter((target) => target.own?.includes(item)).map((target) => target.id),
+        reaches: state.machines.filter((other) => other.id !== machine.id).map((other) => other.id),
+        request: null,
+        version: commitId(),
+      });
+    }
+    unkeep(machine, items);
+  };
+
   // A decided change is no longer its tools' own copy, unless it is kept there.
   const drop = (change: Change, keep = false) => {
     state.changes = state.changes.filter((other) => other !== change);
@@ -1000,7 +1030,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
       respond(() => {
         const owner = state.machines.find((each) => each.id === machine);
         // Another machine runs the offer at its next sync, as the real engine does.
-        if (owner?.self) unkeep(owner, [item]);
+        if (owner?.self) reoffer(owner, [item]);
         else if (owner && !owner.offered.includes(item)) owner.offered.push(item);
         return state;
       }),
@@ -1112,33 +1142,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         for (const machine of state.machines) {
           if (machine.id === THINKPAD) continue;
           Object.assign(machine, { seenAt: now, head: state.head, behind: false });
-          // It runs the offers sent to it, so each kept file waits in Changes again. The mock keeps only skills.
-          for (const item of machine.offered) {
-            const name = item.split("/").at(-1) ?? item;
-            const id = `${machine.id}:${item}`;
-            changeDiffs[id] = {
-              files: [file("SKILL.md", "added", `@@ -0,0 +1,3 @@\n+---\n+name: ${name}\n+---`)],
-            };
-            state.changes.push({
-              id,
-              machine: machine.id,
-              item,
-              kind: "skill",
-              name,
-              origin: "found",
-              inLibrary: state.library.skills.some((skill) => skill.name === name),
-              files: [{ path: "SKILL.md", status: "added" }],
-              since: now,
-              stale: false,
-              held: false,
-              checks: [{ name: "secrets", ok: true, detail: "No keys, tokens or passwords in the file." }],
-              liveOn: machine.targets.filter((target) => target.own?.includes(item)).map((target) => target.id),
-              reaches: state.machines.filter((other) => other.id !== machine.id).map((other) => other.id),
-              request: null,
-              version: commitId(),
-            });
-          }
-          unkeep(machine, machine.offered);
+          reoffer(machine, machine.offered);
           machine.offered = [];
         }
         return state;

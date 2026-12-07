@@ -86,7 +86,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 ## Agents cannot accept
 
-`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
+`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar share`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
 
 ## Give one tool or machine something different
 
@@ -143,14 +143,19 @@ Agent Hangar sets keys and never removes one. When you take a key out of the lib
 
 ## Open the dashboard from another device
 
-The dashboard listens on `127.0.0.1:4747` only. You do not need Tailscale to use Agent Hangar. To reach the dashboard from your phone or laptop over Tailscale, run these two commands on a machine that stays on:
+The dashboard listens on `127.0.0.1:4747` only. You do not need Tailscale to use Agent Hangar. To reach the dashboard from your phone or laptop over Tailscale, run this on a machine that stays on, while Agent Hangar runs there:
 
 ```sh
-tailscale serve --bg 4747
-hangar allow <machine>.<tailnet>.ts.net
+hangar share
 ```
 
-Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone. `hangar allow` needs a person at a terminal, and `hangar disallow <name>` takes a name off the list.
+It asks Tailscale for the machine's tailnet name, has Tailscale Serve forward `https://<machine>.<tailnet>.ts.net` to the dashboard, and prints that address. It needs a person at a terminal. Anyone who can open the address can accept changes, so share it only on a tailnet that is yours alone.
+
+When Tailscale already serves something at that address, `hangar share` changes nothing and names a free port. `hangar share --https 8443` then shares the dashboard at `https://<machine>.<tailnet>.ts.net:8443`. It never uses an address that Tailscale Funnel puts on the internet.
+
+Tailscale keeps serving the address after a restart. `hangar share --off` stops it, and leaves everything else Tailscale serves as it is. `hangar uninstall` does the same.
+
+To use an address you forward yourself, such as one from another proxy, run `hangar allow <name>`. It needs a person at a terminal, and `hangar disallow <name>` takes the name off the list.
 
 ## Stop using Agent Hangar
 

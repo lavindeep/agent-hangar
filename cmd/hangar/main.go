@@ -60,6 +60,9 @@ Every day
 Other
   hangar sync                 Sync this machine now.
   hangar serve                Run the background program in this terminal.
+  hangar share                Put the dashboard on your tailnet with Tailscale, and print its address.
+                              --https <port> uses another port when Tailscale serves something
+                              already. --off stops sharing. Needs a person at a terminal.
   hangar allow <name>         Let the dashboard be opened under another name, like a tailnet name.
                               Needs a person at a terminal.
   hangar disallow <name>      Stop the dashboard answering to a name you allowed.
@@ -82,6 +85,7 @@ func listed(command string) bool {
 type config struct {
 	Port  int      `json:"port"`
 	Hosts []string `json:"hosts,omitempty"`
+	Share *shared  `json:"share,omitempty"`
 }
 
 func configPath(env hangar.Env) string { return filepath.Join(env.Dir, "config.json") }
@@ -95,6 +99,11 @@ func loadConfig(env hangar.Env) config {
 		c.Port = 4747
 	}
 	return c
+}
+
+func saveConfig(env hangar.Env, c config) error {
+	data, _ := json.MarshalIndent(c, "", "  ")
+	return os.WriteFile(configPath(env), append(data, '\n'), 0o600)
 }
 
 func main() {
@@ -288,6 +297,12 @@ func run(args []string) error {
 		return serve(env, d, rest)
 	case "open":
 		return open(env, d)
+	case "share":
+		// Sharing opens the dashboard to other devices, and stopping it cuts the owner off from theirs.
+		if err := ownerOnly("share"); err != nil {
+			return err
+		}
+		return share(env, d, rest, os.Stdout)
 	case "allow", "disallow":
 		if len(rest) != 1 {
 			return errors.New("give one name, like laptop.example.ts.net")
@@ -314,8 +329,7 @@ func run(args []string) error {
 		if command == "allow" {
 			c.Hosts = append(c.Hosts, name)
 		}
-		data, _ := json.MarshalIndent(c, "", "  ")
-		if err := os.WriteFile(configPath(env), append(data, '\n'), 0o600); err != nil {
+		if err := saveConfig(env, c); err != nil {
 			return err
 		}
 		if command == "disallow" {
@@ -463,6 +477,12 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	}
 	if len(problems) > 0 {
 		return errors.New("Agent Hangar is only partly off this machine. Fix what needs you, then run hangar uninstall again")
+	}
+	// Tailscale would keep forwarding the tailnet address to a dashboard that is gone.
+	if loadConfig(env).Share != nil {
+		if err := stopSharing(env, os.Stdout); err != nil {
+			fmt.Println("Needs you: " + err.Error())
+		}
 	}
 	removeOwnFiles(env)
 	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and your library repository is unchanged.")
@@ -735,8 +755,8 @@ func interactive() bool {
 func ownerOnly(action string) error {
 	if os.Getenv("CLAUDECODE") != "" || !interactive() {
 		where := "at a terminal or in the dashboard"
-		if action == "uninstall" {
-			where = "at a terminal" // the dashboard has no uninstall
+		if action == "uninstall" || action == "share" {
+			where = "at a terminal" // the dashboard has neither
 		}
 		return fmt.Errorf("%s is the owner's decision, so it needs a person %s. "+
 			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action, where)
@@ -840,9 +860,9 @@ func removeOwnFiles(env hangar.Env) {
 	_ = os.Remove(listedPath(env))
 }
 
-// open opens the dashboard of this machine's running hangar serve, after it checks that the
+// dashboardPort is the port of this machine's running hangar serve, after it checks that the
 // program on the port is Agent Hangar for this machine and not another web server.
-func open(env hangar.Env, d *hangar.Hangar) error {
+func dashboardPort(env hangar.Env, d *hangar.Hangar) (int, error) {
 	ports := []int{loadConfig(env).Port}
 	if data, err := os.ReadFile(servePortPath(env)); err == nil {
 		if served, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && served != ports[0] {
@@ -853,23 +873,26 @@ func open(env hangar.Env, d *hangar.Hangar) error {
 		Timeout:       2 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	address := ""
 	for _, port := range ports {
-		candidate := fmt.Sprintf("http://127.0.0.1:%d", port)
 		var overview api.Overview
-		response, err := client.Get(candidate + "/api/overview")
+		response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/overview", port))
 		if err == nil {
 			err = json.NewDecoder(response.Body).Decode(&overview)
 			response.Body.Close()
 		}
 		if err == nil && response.StatusCode == http.StatusOK && overview.Self == d.MachineID() {
-			address = candidate
-			break
+			return port, nil
 		}
 	}
-	if address == "" {
-		return fmt.Errorf("Agent Hangar isn't running on this machine at 127.0.0.1:%d. Start it in the background with: hangar service install", ports[len(ports)-1])
+	return 0, fmt.Errorf("Agent Hangar isn't running on this machine at 127.0.0.1:%d. Start it in the background with: hangar service install", ports[len(ports)-1])
+}
+
+func open(env hangar.Env, d *hangar.Hangar) error {
+	port, err := dashboardPort(env, d)
+	if err != nil {
+		return err
 	}
+	address := fmt.Sprintf("http://127.0.0.1:%d", port)
 	var command *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":

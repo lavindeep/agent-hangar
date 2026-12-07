@@ -217,6 +217,24 @@ func (d *Hangar) advance(to string, l *local) error {
 		item := itemOf(path)
 		return keptItems[item] && d.rev(to+":"+item) == ""
 	})
+	// A tool that reads an item the library dropped, such as by rolling back its add, loses
+	// it now. Its copy goes to backup.zip first, as a discarded one does.
+	saved := map[string]bool{}
+	for _, path := range remove {
+		item := itemOf(path)
+		if saved[item] || d.rev(to+":"+item) != "" {
+			continue
+		}
+		saved[item] = true
+		for _, dest := range d.destinations(item, *l) {
+			if d.placer.Inspect(dest, d.libraryPath(item)) != place.Linked {
+				continue
+			}
+			if err := d.placer.SaveLinked(dest); err != nil {
+				return fmt.Errorf("the library no longer has %s, and %s couldn't be backed up before it goes: %w", item, d.placer.Show(dest), err)
+			}
+		}
+	}
 	var paths bytes.Buffer
 	for _, path := range checkout {
 		// A file can't land where an edit here is a file or a folder in its way.

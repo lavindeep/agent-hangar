@@ -45,7 +45,7 @@ func (s shared) off() []string {
 }
 
 // tailscaleApp is the command line inside the Tailscale app for macOS. The app puts no
-// tailscale on PATH until the owner chooses Install CLI in its settings.
+// tailscale on PATH until the owner installs its command line from the app.
 var tailscaleApp = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
 // tailscaleCommand is tailscale from PATH, or the Mac app's own when PATH has none. Commands
@@ -64,7 +64,12 @@ func tailscaleCommand() string {
 func tailscale(args ...string) (stdout, stderr string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, tailscaleCommand(), args...)
+	path := tailscaleCommand()
+	command := exec.CommandContext(ctx, path, args...)
+	if path == tailscaleApp {
+		// Without a terminal, the app's executable may open the app instead of acting as tailscale.
+		command.Env = append(os.Environ(), "TAILSCALE_BE_CLI=1")
+	}
 	command.WaitDelay = time.Second
 	var out, problems strings.Builder
 	command.Stdout, command.Stderr = &out, &problems
@@ -76,7 +81,7 @@ func tailscale(args ...string) (stdout, stderr string, err error) {
 func tailnetName() (string, error) {
 	out, problems, err := tailscale("status", "--json")
 	if errors.Is(err, exec.ErrNotFound) && runtime.GOOS == "darwin" {
-		return "", errors.New("hangar share can't find Tailscale's command line on this Mac. If the Tailscale app is installed, choose Install CLI in its settings. If not, install Tailscale from https://tailscale.com/download. Then run hangar share again")
+		return "", errors.New("hangar share can't find Tailscale's command line on this Mac. If the Tailscale app is installed, install its command line from the app: Install CLI in the Tailscale menu, or CLI integration in its settings. If not, install Tailscale from https://tailscale.com/download. Then run hangar share again")
 	}
 	if errors.Is(err, exec.ErrNotFound) {
 		return "", errors.New("Tailscale isn't installed on this machine, or its tailscale command isn't on your PATH. Install it from https://tailscale.com/download, then run hangar share again")

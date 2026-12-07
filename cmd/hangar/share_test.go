@@ -79,6 +79,10 @@ func sharingWorld(t *testing.T) (env hangar.Env, d *hangar.Hangar, tailscaleDir,
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	useApp(t, filepath.Join(root, "no Tailscale app"))
+	// A temporary folder that can't run programs would let the real tailscale answer instead.
+	if found, err := exec.LookPath("tailscale"); err != nil || found != filepath.Join(bin, "tailscale") {
+		t.Fatalf("the stand-in tailscale isn't the one that runs: %s %v", found, err)
+	}
 	t.Setenv("TAILSCALE_STANDIN", tailscaleDir)
 	write(t, filepath.Join(tailscaleDir, "status.json"), `{"BackendState": "Running", "Self": {"DNSName": "Box.tail1234.ts.net."}}`)
 	write(t, filepath.Join(tailscaleDir, "serve.json"), `{}`)
@@ -375,11 +379,13 @@ func TestNoChangeReplacesAConfigItCannotRead(t *testing.T) {
 	}
 }
 
-// The Tailscale app for macOS puts no tailscale on PATH until the owner chooses Install CLI.
+// The Tailscale app for macOS puts no tailscale on PATH until the owner installs its command line.
 func TestShareUsesTheMacAppWhenPATHHasNoTailscale(t *testing.T) {
 	env, d, tailscaleDir, _ := sharingWorld(t)
 	app := filepath.Join(t.TempDir(), "Tailscale")
-	if err := os.WriteFile(app, []byte(standIn), 0o700); err != nil {
+	// Like the app, it acts as tailscale only when told to.
+	cli := strings.Replace(standIn, "#!/bin/sh\n", "#!/bin/sh\n[ \"$TAILSCALE_BE_CLI\" = 1 ] || { echo opened the app >&2; exit 1; }\n", 1)
+	if err := os.WriteFile(app, []byte(cli), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	useApp(t, app)

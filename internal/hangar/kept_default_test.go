@@ -30,3 +30,19 @@ func TestKeepingBothToolsInstructionsLeavesNothingWaiting(t *testing.T) {
 		})
 	}
 }
+
+// Both tools had the same text, and one keep kept it on both. An edit to one copy stays
+// kept, and neither copy comes back.
+func TestAnEditToOneCopyOfASharedKeepStaysKept(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("linuxbox", map[string]string{".claude/CLAUDE.md": "# Rules\n", ".codex/AGENTS.md": "# Rules\n"})
+	a.must(a.KeepLocal([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
+	a.sync()
+	write(t, a.path(".codex/AGENTS.md"), "# Rules\nCodex only.\n")
+	for range 2 {
+		a.sync()
+		if left := a.changes(); len(left) != 0 {
+			t.Fatalf("both copies were kept, but these wait: %+v", left)
+		}
+	}
+}

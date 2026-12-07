@@ -400,8 +400,8 @@ func blank(path string) bool {
 }
 
 // proposeInstructions names the library file an instructions file found on this machine
-// would become. The first one found for an empty library becomes the default. A different
-// file kept under that name on another target holds it, so the name stays with the kept one.
+// would become. The first one found for an empty library becomes the default. A target that
+// kept its file under that name keeps it, and a different file on another target doesn't get it.
 func (d *Hangar) proposeInstructions(lib accepted, l local, t target, source string, already []found) string {
 	if lib.Manifest.Instructions.Default == "" {
 		taken := false
@@ -410,11 +410,15 @@ func (d *Hangar) proposeInstructions(lib accepted, l local, t target, source str
 				taken = true
 			}
 		}
+		keptOn := l.KeptOn["instructions/default.md"]
 		for id, dest := range d.destinations("instructions/default.md", l) {
+			if !slices.Contains(keptOn, id) || slices.Contains(keptOn, t.ID) {
+				continue
+			}
 			if resolved, err := filepath.EvalSymlinks(dest); err == nil {
 				dest = resolved
 			}
-			if slices.Contains(l.KeptOn["instructions/default.md"], id) && !place.SameContent(dest, source) {
+			if !place.SameContent(dest, source) {
 				taken = true
 			}
 		}

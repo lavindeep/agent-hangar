@@ -156,3 +156,52 @@ func TestARepositoryInsideASkillKeepsItsFiles(t *testing.T) {
 		t.Errorf("a discard removed a file in the repository inside the skill: %v", err)
 	}
 }
+
+// Outside skills/, an item is linked one accepted file at a time, so the owner's ignore
+// rules keep a file out of what is recorded, as they keep it out of review.
+func TestOutsideSkillsTheOwnersRulesKeepAFileLocal(t *testing.T) {
+	a := newWorld(t).library()
+	agent := filepath.Join(a.Folder(), "agents", "reviewer.md")
+	write(t, agent, "---\nname: reviewer\ndescription: Reviews.\n---\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "agents/reviewer.md")}, nil))
+	write(t, filepath.Join(a.Folder(), ".gitignore"), "*.bak\n")
+	a.must(os.Remove(agent))
+	write(t, filepath.Join(agent, "notes.bak"), "An old copy.\n")
+	a.sync()
+	if got := a.filesIn(pendingRef(a.MachineID()), "agents"); slices.Contains(got, "agents/reviewer.md/notes.bak") {
+		t.Errorf("an ignored file that review doesn't show was recorded: %q", got)
+	}
+}
+
+// main's clutter names leave a tool's usual output out of a skill.
+func TestAToolsNamedOutputDoesntWait(t *testing.T) {
+	a := newWorld(t).library()
+	review := filepath.Join(a.Folder(), "skills", "review")
+	write(t, filepath.Join(review, ".venv", ".gitignore"), "*\n")
+	write(t, filepath.Join(review, ".venv", "pyvenv.cfg"), "home = /usr/bin\n")
+	write(t, filepath.Join(review, ".ruff_cache", ".gitignore"), "*\n")
+	write(t, filepath.Join(review, ".ruff_cache", "0.1", "x"), "cache\n")
+	a.sync()
+	if changes := a.changes(); len(changes) != 0 {
+		t.Errorf("a tool's named output waits as %d changes, want none", len(changes))
+	}
+}
+
+// Under any other name, a folder that ignores itself is part of the skill and waits, as the
+// guide says. On purpose: this is no bug.
+func TestASelfIgnoringFolderUnderAnotherNameWaits(t *testing.T) {
+	a := newWorld(t).library()
+	review := filepath.Join(a.Folder(), "skills", "review")
+	write(t, filepath.Join(review, "venv", ".gitignore"), "*\n")
+	write(t, filepath.Join(review, "venv", "pyvenv.cfg"), "home = /usr/bin\n")
+	write(t, filepath.Join(review, "htmlcov", ".gitignore"), "# Created by coverage.py\n*\n")
+	write(t, filepath.Join(review, "htmlcov", "index.html"), "<html></html>\n")
+	a.sync()
+	waiting := a.filesIn(pendingRef(a.MachineID()), "skills/review")
+	for _, file := range []string{"skills/review/venv/pyvenv.cfg", "skills/review/htmlcov/index.html"} {
+		if !slices.Contains(waiting, file) {
+			t.Errorf("%s should wait as part of the skill, got %q", file, waiting)
+		}
+	}
+}

@@ -170,12 +170,18 @@ func (d *Hangar) inRepository(rel string) bool {
 	return false
 }
 
-// untracked lists the files under paths that the index c names doesn't track. No ignore
-// rule hides one: not a .gitignore, info/exclude or a global ignore file. Clutter that
+// untracked lists the files under paths that the index c names doesn't track. In skills/,
+// no ignore rule hides one: not a .gitignore, info/exclude or a global ignore file. Clutter that
 // place.Ignored names, such as node_modules, is left out, and so is a folder that is a
 // repository of its own, which git can't add file by file.
 func (d *Hangar) untracked(c gitx.Cmd, paths ...string) ([]string, error) {
-	out, err := d.repo.Raw(c, append([]string{"--literal-pathspecs", "ls-files", "-z", "--others", "--directory", "--"}, paths...)...)
+	args := []string{"--literal-pathspecs", "ls-files", "-z", "--others", "--directory"}
+	// git names a folder of ignored files as one entry, so outside skills/ each file is
+	// listed on its own, with the owner's rules applied, as git status applies them.
+	if !slices.ContainsFunc(paths, func(p string) bool { return p == "skills" || strings.HasPrefix(p, "skills/") }) {
+		args = []string{"--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard"}
+	}
+	out, err := d.repo.Raw(c, append(append(args, "--"), paths...)...)
 	if err != nil {
 		return nil, err
 	}

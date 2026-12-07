@@ -151,7 +151,7 @@ The dashboard listens on `127.0.0.1:4747` only. You do not need Tailscale to use
 hangar share
 ```
 
-It asks Tailscale for the machine's tailnet name, has Tailscale Serve forward `https://<machine>.<tailnet>.ts.net` to the dashboard, and prints that address with a code. It needs a person at a terminal.
+It asks Tailscale for the machine's tailnet name, has Tailscale Serve forward `https://<machine>.<tailnet>.ts.net` to the dashboard, and prints that address with a code. It needs a person at a terminal. On a Mac with only the Tailscale app in Applications, it uses the app's own `tailscale`, so you don't need to install the app's command line.
 
 Open the address on your phone or laptop. It shows a page that asks for the code and nothing else. Type the code, and that device is paired. It keeps a cookie and sees the dashboard from then on. A paired device can do everything the dashboard on the machine can, such as accept changes.
 

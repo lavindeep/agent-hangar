@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,12 +44,32 @@ func (s shared) off() []string {
 	return []string{"serve", fmt.Sprintf("--https=%d", s.HTTPS), "--set-path=/", "off"}
 }
 
+// tailscaleApp is the command line inside the Tailscale app for macOS. The app puts no
+// tailscale on PATH until the owner installs its command line from the app.
+var tailscaleApp = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+// tailscaleCommand is tailscale from PATH, or the Mac app's own when PATH has none. Commands
+// printed for the owner to run by hand use it too.
+func tailscaleCommand() string {
+	if _, err := exec.LookPath("tailscale"); err != nil {
+		if _, err := os.Stat(tailscaleApp); err == nil {
+			return tailscaleApp
+		}
+	}
+	return "tailscale"
+}
+
 // tailscale runs the tailscale command line. It gives up after 15 seconds, because tailscale
 // serve waits for the owner when Serve is turned off for the tailnet.
 func tailscale(args ...string) (stdout, stderr string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, "tailscale", args...)
+	path := tailscaleCommand()
+	command := exec.CommandContext(ctx, path, args...)
+	if path == tailscaleApp {
+		// Without a terminal, the app's executable may open the app instead of acting as tailscale.
+		command.Env = append(os.Environ(), "TAILSCALE_BE_CLI=1")
+	}
 	command.WaitDelay = time.Second
 	var out, problems strings.Builder
 	command.Stdout, command.Stderr = &out, &problems
@@ -58,6 +80,9 @@ func tailscale(args ...string) (stdout, stderr string, err error) {
 // tailnetName asks Tailscale for this machine's name on the tailnet.
 func tailnetName() (string, error) {
 	out, problems, err := tailscale("status", "--json")
+	if errors.Is(err, exec.ErrNotFound) && runtime.GOOS == "darwin" {
+		return "", errors.New("hangar share can't find Tailscale's command line on this Mac. If the Tailscale app is installed, install its command line from the app: Install CLI in the Tailscale menu, or CLI integration in its settings. If not, install Tailscale from https://tailscale.com/download. Then run hangar share again")
+	}
 	if errors.Is(err, exec.ErrNotFound) {
 		return "", errors.New("Tailscale isn't installed on this machine, or its tailscale command isn't on your PATH. Install it from https://tailscale.com/download, then run hangar share again")
 	}
@@ -72,7 +97,7 @@ func tailnetName() (string, error) {
 		return "", fmt.Errorf("Tailscale didn't say whether this machine is connected: %s. Start Tailscale, then run hangar share again", said(problems, err))
 	}
 	if status.BackendState != "Running" {
-		return "", errors.New("Tailscale isn't connected on this machine. Run tailscale up, then run hangar share again")
+		return "", fmt.Errorf("Tailscale isn't connected on this machine. Run %s up, then run hangar share again", tailscaleCommand())
 	}
 	name := strings.ToLower(strings.TrimSuffix(status.Self.DNSName, "."))
 	if name == "" {
@@ -174,7 +199,7 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 	}
 	// share --off removes the forward, so share doesn't take over one the owner made.
 	if !mine && routes.root(want) == want.target() {
-		return fmt.Errorf("Tailscale already forwards %s to the dashboard, and hangar share didn't set that up. Nothing was changed. To let hangar share take over, first run: tailscale %s", want.address(), strings.Join(want.off(), " "))
+		return fmt.Errorf("Tailscale already forwards %s to the dashboard, and hangar share didn't set that up. Nothing was changed. To let hangar share take over, first run: %s %s", want.address(), tailscaleCommand(), strings.Join(want.off(), " "))
 	}
 	if reason := routes.taken(want); reason != "" {
 		free := 8443
@@ -262,7 +287,7 @@ func stopSharing(env hangar.Env, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "No device can use the dashboard at %s anymore.\n", s.address())
-	byHand := "tailscale " + strings.Join(s.off(), " ")
+	byHand := tailscaleCommand() + " " + strings.Join(s.off(), " ")
 	routes, err := served()
 	if err != nil {
 		return stillForwarded{fmt.Errorf("%w. If Tailscale still forwards %s to this machine, stop it with: %s", err, s.address(), byHand)}

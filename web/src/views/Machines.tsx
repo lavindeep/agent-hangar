@@ -1,4 +1,4 @@
-import { ChevronRight, CircleAlert, Clock, Cpu, HardDrive, Inbox, Monitor, Moon, RotateCcw, Send, Tag as TagIcon } from "lucide-react";
+import { ChevronRight, CircleAlert, Clock, Cpu, HardDrive, Inbox, Link, Monitor, Moon, RotateCcw, Send, Tag as TagIcon } from "lucide-react";
 import { useLayoutEffect } from "react";
 import type { Change, Machine } from "../api/types";
 import { Tag } from "../components/Tag";
@@ -168,6 +168,25 @@ function MachineSection({ machine }: { machine: Machine }) {
                       Offer again
                     </Button>
                   )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {machine.leftAlone.length > 0 && (
+          <div className="mt-4 rounded-lg border border-line p-3 sm:ml-[3.375rem]">
+            <h3 className="flex items-center gap-2 font-medium">
+              <Link aria-hidden="true" className="size-4 text-faint" />
+              Linked from outside Agent Hangar
+            </h3>
+            <p className="text-sm text-muted">
+              Agent Hangar leaves these links in place. A real file in a link's place is treated like any other file on this machine.
+            </p>
+            <ul className="mt-2 space-y-1">
+              {machine.leftAlone.map((link) => (
+                <li key={link} className="font-mono text-[0.8125rem] [overflow-wrap:anywhere]">
+                  {link}
                 </li>
               ))}
             </ul>

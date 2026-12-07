@@ -384,7 +384,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			if resolved, err := filepath.EvalSymlinks(dest); err == nil {
 				named = resolved
 			}
-			item := d.proposeInstructions(lib, t, named, result.Found)
+			item := d.proposeInstructions(lib, l, t, named, result.Found)
 			if err != nil {
 				own(item, t, dest) // which file this tool gets is the owner's to settle first
 			} else {
@@ -518,12 +518,25 @@ func blank(path string) bool {
 }
 
 // proposeInstructions names the library file an instructions file found on this machine
-// would become. The first one found for an empty library becomes the default.
-func (d *Hangar) proposeInstructions(lib accepted, t target, source string, already []found) string {
+// would become. The first one found for an empty library becomes the default. A target that
+// kept its file under that name keeps it, and a different file on another target doesn't get it.
+func (d *Hangar) proposeInstructions(lib accepted, l local, t target, source string, already []found) string {
 	if lib.Manifest.Instructions.Default == "" {
 		taken := false
 		for _, other := range already {
 			if other.Item == "instructions/default.md" && !place.SameContent(other.Source, source) {
+				taken = true
+			}
+		}
+		keptOn := l.KeptOn["instructions/default.md"]
+		for id, dest := range d.destinations("instructions/default.md", l) {
+			if !slices.Contains(keptOn, id) || slices.Contains(keptOn, t.ID) {
+				continue
+			}
+			if resolved, err := filepath.EvalSymlinks(dest); err == nil {
+				dest = resolved
+			}
+			if !place.SameContent(dest, source) {
 				taken = true
 			}
 		}

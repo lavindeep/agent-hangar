@@ -43,7 +43,7 @@ type pendingItem struct {
 	Version string `json:"version"`
 
 	source string    // for a found item, the real path
-	latest time.Time // newest modification among its files
+	latest time.Time // when this machine first saw its current version
 }
 
 // machineState is state.json, one machine's report to the others.
@@ -60,6 +60,10 @@ type machineState struct {
 	Problems  []string      `json:"problems"`
 	Pending   []pendingItem `json:"pending"`
 	Kept      []string      `json:"kept,omitempty"`
+	LeftAlone []string      `json:"leftAlone,omitempty"`
+	// Snapshot is the survey's commit of the waiting changes. Only this machine's state.json
+	// keeps it, beside the list it belongs to, so a diff can be read without a new survey.
+	Snapshot string `json:"snapshot,omitempty"`
 }
 
 // survey is one look at this machine: what it links, what it found, what waits.
@@ -72,8 +76,10 @@ type survey struct {
 // Report is what one sync did, for the command line.
 type Report struct {
 	Problems []string
-	Waiting  int
-	Online   bool
+	// LeftAlone names the links to folders outside Agent Hangar that it doesn't touch.
+	LeftAlone []string
+	Waiting   int
+	Online    bool
 	// Recheck is when an edit that auto mode can't accept yet becomes old enough. Zero
 	// when there is none.
 	Recheck time.Time
@@ -103,11 +109,8 @@ func (d *Hangar) sync() (Report, error) {
 			l.RemoteDigest = digest
 		}
 	}
-	// Edits are noticed against the accepted version they were made on, before the clone
-	// moves to a newer one. That is how an edit made offline is known to be stale.
-	d.notice(&l)
 	if origin := d.rev(originRef); origin != "" {
-		if err := d.advance(origin); err != nil {
+		if err := d.advance(origin, &l); err != nil {
 			problems = append(problems, fmt.Sprintf("couldn't apply the newest accepted changes: %v.", err))
 		}
 	}
@@ -146,7 +149,7 @@ func (d *Hangar) sync() (Report, error) {
 	if err := d.saveLocal(l); err != nil {
 		return Report{}, err
 	}
-	return Report{Problems: s.State.Problems, Waiting: len(s.State.Pending), Online: online, Recheck: recheck}, nil
+	return Report{Problems: s.State.Problems, LeftAlone: s.State.LeftAlone, Waiting: len(s.State.Pending), Online: online, Recheck: recheck}, nil
 }
 
 // notice records when each edited item was first seen and what its accepted version was.
@@ -192,10 +195,22 @@ func (d *Hangar) survey(l *local) (survey, error) {
 	if err != nil {
 		return survey{}, err
 	}
+	// A file's modification time can be set back, so the quiet period runs from when this
+	// machine first saw each version.
+	for index := range pending {
+		p := &pending[index]
+		seen := l.Seen[p.Item]
+		if seen.Version != p.Version {
+			seen.Version, seen.VersionAt = p.Version, d.env.Now()
+			l.Seen[p.Item] = seen
+		}
+		p.latest = seen.VersionAt
+	}
 	state := machineState{
 		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
-		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal,
+		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal, Snapshot: snapshot,
+		LeftAlone: applied.LeftAlone,
 	}
 	for _, p := range applied.Placements {
 		t := api.Target{
@@ -247,30 +262,24 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 			{Event: "PreToolUse", Matcher: "Bash|PowerShell", Command: exe + " hook guard --tool " + string(tool), Timeout: 10},
 		}
 	}
+	for _, file := range sortedKeys(lib.Settings) {
+		if file != "claude.json" && file != "codex.toml" {
+			settings.Problems = append(settings.Problems, fmt.Sprintf("settings/%s in the library isn't a file Agent Hangar applies, so no tool gets it. Shared settings go in settings/claude.json or settings/codex.toml.", file))
+		}
+	}
 	for _, t := range targets {
 		hooks := hookFor(t.Layout.Tool)
 		switch t.Layout.Tool {
 		case tools.Claude:
-			path := filepath.Join(t.Dir, "settings.json")
-			if data, found := readSettings("claude.json"); found {
-				settings.MergeJSONFile(path, data, "settings/claude.json")
-			}
-			if hooks != nil {
-				settings.ClaudeHooks(path, hooks)
-			}
+			shared, _ := readSettings("claude.json")
+			settings.Claude(filepath.Join(t.Dir, "settings.json"), shared, hooks)
 		case tools.Codex:
-			config := filepath.Join(t.Dir, "config.toml")
-			if data, found := readSettings("codex.toml"); found {
-				settings.MergeTOMLFile(config, data, "settings/codex.toml")
-			}
-			if hooks != nil {
-				settings.CodexHooks(filepath.Join(t.Dir, "hooks.json"), config, hooks)
-			}
+			shared, _ := readSettings("codex.toml")
+			settings.Codex(filepath.Join(t.Dir, "hooks.json"), filepath.Join(t.Dir, "config.toml"), shared, hooks)
 		case tools.Antigravity:
+			// apply already reports a linked config folder, because the skills folder is in it.
 			path := filepath.Join(t.Dir, "config", "hooks.json")
-			if blocked := d.placer.ForeignParent(t.Dir, path); blocked != "" {
-				settings.Problems = append(settings.Problems, fmt.Sprintf("%s links to %s, so Agent Hangar won't write into it.", d.placer.Show(blocked), place.LinkTarget(blocked)))
-			} else if hooks != nil {
+			if d.placer.ForeignParent(t.Dir, path) == "" && hooks != nil {
 				settings.AntigravityHooks(path, hooks)
 			}
 		}
@@ -337,13 +346,18 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 				}
 			}
 		}
-		files, latest := readFiles(root, item)
+		first, known := l.Seen[item]
+		if !known {
+			first = noticed{At: now, Base: d.rev(head + ":" + item)}
+		}
+		p.Since, p.Base = first.At, first.Base
+		seen[item] = first
+		files := readFiles(root, item)
 		// An edit is judged on the files it touched. An accepted file is not judged again.
 		changed := map[string]bool{}
 		for _, file := range p.Files {
 			changed[file.Path] = true
 		}
-		p.latest = latest
 		p.Checks = []api.Check{}
 		scanned := files
 		if p.Origin == "edit" {
@@ -383,7 +397,11 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 			}
 			p.Checks = append(p.Checks, api.Check{Name: "settings", OK: false, Detail: detail})
 		}
-		if p.Origin == "edit" && changed[item+"/"+sourceFile] {
+		// An item new to the library with a source record is an import, even when an ignore
+		// rule keeps git from listing the record.
+		record, err := os.Lstat(filepath.Join(root, sourceFile))
+		recorded := err == nil && record.Mode().IsRegular()
+		if p.Origin == "edit" && (changed[item+"/"+sourceFile] || (first.Base == "" && recorded)) {
 			p.Checks = append(p.Checks, api.Check{Name: "import", OK: false, Detail: importNote(filepath.Join(root, sourceFile))})
 		}
 		if p.Origin == "found" && p.Held {
@@ -391,12 +409,6 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 				p.Files = append(p.Files, api.FileChange{Path: file.Path, Status: "added"})
 			}
 		}
-		first, known := l.Seen[item]
-		if !known {
-			first = noticed{At: now, Base: d.rev(head + ":" + item)}
-		}
-		p.Since, p.Base = first.At, first.Base
-		seen[item] = first
 		p.LiveOn = orEmpty(p.LiveOn)
 		out = append(out, *p)
 	}
@@ -424,11 +436,10 @@ func importNote(path string) string {
 	return fmt.Sprintf("Imported from %s at commit %s. %s", shown, short(source.Commit), waits)
 }
 
-// readFiles reads a file or folder as library paths under item, with the newest
-// modification time among them. A missing path reads as no files.
-func readFiles(root, item string) ([]checks.File, time.Time) {
+// readFiles reads a file or folder as library paths under item. A missing path reads as
+// no files.
+func readFiles(root, item string) []checks.File {
 	var files []checks.File
-	var latest time.Time
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -455,12 +466,9 @@ func readFiles(root, item string) ([]checks.File, time.Time) {
 			name = item + "/" + filepath.ToSlash(rel)
 		}
 		files = append(files, checks.File{Path: name, Content: content})
-		if info.ModTime().After(latest) {
-			latest = info.ModTime()
-		}
 		return nil
 	})
-	return files, latest
+	return files
 }
 
 // snapshot builds a commit holding the accepted library plus every waiting change that may
@@ -472,8 +480,9 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 		return "", err
 	}
 	defer ix.close()
-	for _, p := range pending {
+	for index, p := range pending {
 		if p.Held {
+			pending[index].Version = d.heldVersion(p)
 			continue
 		}
 		if p.Origin == "found" {
@@ -532,6 +541,36 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	return commit, nil
 }
 
+// heldVersion stands in for the version of a held change, whose content never reaches the
+// repository. It comes from each file's name, size and modification time, so it moves when
+// the content does and says nothing about the content.
+func (d *Hangar) heldVersion(p pendingItem) string {
+	root := p.source
+	if p.Origin != "found" {
+		root = d.libraryPath(p.Item)
+	}
+	hash := sha256.New()
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if place.Ignored(entry.Name()) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info, err := entry.Info(); err == nil && entry.Type().IsRegular() {
+			fmt.Fprintf(hash, "%s %d %d\n", path, info.Size(), info.ModTime().UnixNano())
+		} else if target, err := os.Readlink(path); err == nil {
+			// A link pointed somewhere else is a new version too.
+			fmt.Fprintf(hash, "%s -> %s\n", path, target)
+		}
+		return nil
+	})
+	return "held-" + hex.EncodeToString(hash.Sum(nil)[:8])
+}
+
 // scanLimit is the largest file Agent Hangar reads to look for secrets. A larger one is held.
 const scanLimit = 32 << 20
 
@@ -546,7 +585,7 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 	if len(changed) == 0 {
 		return ""
 	}
-	sizes := map[string]int{}
+	sizes, modes := map[string]int{}, map[string]string{}
 	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-l", "-z", commit, "--", item)
 	if err != nil {
 		return item + unreadable
@@ -555,6 +594,7 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		meta, path, found := strings.Cut(string(record), "\t")
 		if fields := strings.Fields(meta); found && len(fields) == 4 {
 			sizes[path], _ = strconv.Atoi(fields[3])
+			modes[path] = fields[0]
 		}
 	}
 	for _, file := range changed {
@@ -564,6 +604,9 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		size, listed := sizes[file.Path]
 		if !listed {
 			return file.Path + unreadable
+		}
+		if modes[file.Path] == "120000" {
+			return file.Path + " is a link, so what it shows on each machine can't be checked"
 		}
 		if size > scanLimit {
 			return file.Path + " is too large to check for secrets"
@@ -604,7 +647,7 @@ func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {
 // can tell this one is awake.
 func (d *Hangar) report(s survey, l *local) error {
 	state := s.State
-	state.SeenAt = time.Time{}
+	state.SeenAt, state.Snapshot = time.Time{}, ""
 	body, _ := json.Marshal(state)
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:8])

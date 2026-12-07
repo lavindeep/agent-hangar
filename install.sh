@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or update hangar on Linux or macOS:
 #
-#   curl -fsSL https://raw.githubusercontent.com/lavindeep/agent-hangar/main/install.sh | sh
+#   curl -fsSLo hangar-install.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/install.sh && sh hangar-install.sh && rm hangar-install.sh
 #
 # Downloads the latest release for this system, checks it against the release's checksums,
 # and puts it in ~/.local/bin. When Agent Hangar already runs in the background from there,
@@ -42,9 +42,18 @@ curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt"
 	exit 1
 }
 
+# The new binary replaces the old one only after it runs here. The rename keeps the swap
+# atomic, so a failed update leaves the working copy in place.
 mkdir -p "$dir"
-install -m 755 "$tmp/$file" "$dir/hangar"
-echo "Installed $("$dir/hangar" version) in $dir"
+new=$(mktemp "$dir/.hangar.XXXXXX")
+trap 'rm -rf "$tmp" "$new"' EXIT
+install -m 755 "$tmp/$file" "$new"
+if ! version=$("$new" version) || [ -z "$version" ]; then
+	echo "The downloaded hangar doesn't run on this system, so nothing was installed." >&2
+	exit 1
+fi
+mv -f "$new" "$dir/hangar"
+echo "Installed $version in $dir"
 
 # The background program keeps running the old version until it restarts.
 for service in "$HOME/.config/systemd/user/hangar.service" "$HOME/Library/LaunchAgents/dev.hangar.serve.plist"; do

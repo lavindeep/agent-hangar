@@ -101,3 +101,49 @@ func TestARollbackThatStoppedFinishesNextSync(t *testing.T) {
 		t.Errorf("the folder should go on the next sync: %v", err)
 	}
 }
+
+// The machine that offered a skill finds it again after a stopped sync, though neither
+// end of its move has the skill.
+func TestAnOfferedSkillThatStoppedFinishesNextSync(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only folder still allows deletes on Windows")
+	}
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{})
+	b.must(b.ImportFiles("skill", "tool", map[string][]byte{"tool/SKILL.md": []byte("---\nname: tool\ndescription: A tool.\n---\n")}))
+	b.sync()
+	venv := filepath.Join(b.Folder(), "skills", "tool", ".venv")
+	write(t, filepath.Join(venv, "pyvenv.cfg"), "home = /usr/bin\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/tool")}, nil))
+	a.must(a.Rollback(a.Overview().History[0].Commit))
+	b.must(os.Chmod(venv, 0o500))
+	t.Cleanup(func() { os.Chmod(venv, 0o700) })
+	if report := b.sync(); len(report.Problems) == 0 {
+		t.Fatal("the sync should stop while .venv can't be emptied")
+	}
+	b.must(os.Chmod(venv, 0o700))
+	b.sync()
+	if _, err := os.Stat(filepath.Join(b.Folder(), "skills", "tool")); !os.IsNotExist(err) {
+		t.Errorf("the folder should go on the next sync: %v", err)
+	}
+}
+
+// Only a skill's folder goes whole. A folder of drafts where an agent file was stays.
+func TestARollbackLeavesAFolderWhereAnAgentWas(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	a.must(a.ImportFiles("agent", "helper.md", map[string][]byte{"helper.md": []byte("---\nname: helper\ndescription: Helps.\n---\n")}))
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "agents/helper.md")}, nil))
+	b := w.machine("beta", map[string]string{})
+	agent := filepath.Join(b.Folder(), "agents", "helper.md")
+	b.must(os.Remove(agent))
+	write(t, filepath.Join(agent, "draft.md"), "draft\n")
+	a.must(a.Rollback(a.Overview().History[0].Commit))
+	b.sync()
+	if _, err := os.Stat(filepath.Join(agent, "draft.md")); err != nil {
+		t.Errorf("the draft should stay: %v", err)
+	}
+}

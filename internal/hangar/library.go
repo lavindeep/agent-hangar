@@ -263,9 +263,18 @@ func (d *Hangar) advance(to string, l *local) error {
 		return err
 	}
 	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
-	// dropped holds the paths the library deleted. A sync that stopped partway has removed
-	// some of their files already, and their item's folder still goes.
+	// dropped holds every skill file a commit since from touched, so a skill the library
+	// no longer has is found even when a sync that stopped partway has removed its files.
+	touched, err := d.repo.Raw(gitx.Cmd{}, "log", "--format=", "--name-only", "-z", "--no-renames", from+".."+to, "--", "skills")
+	if err != nil {
+		return err
+	}
 	var checkout, remove, dropped []string
+	for _, path := range bytes.Split(touched, []byte{0}) {
+		if path := strings.TrimSpace(string(path)); path != "" && !added[itemOf(path)] {
+			dropped = append(dropped, path)
+		}
+	}
 	for _, path := range superseded {
 		// The library never took an item added here, so none of its files follow it.
 		if added[itemOf(path)] {
@@ -283,9 +292,6 @@ func (d *Hangar) advance(to string, l *local) error {
 	}
 	for index := 0; index+1 < len(fields); index += 2 {
 		status, path := string(fields[index]), string(fields[index+1])
-		if status == "D" && !added[itemOf(path)] {
-			dropped = append(dropped, path)
-		}
 		switch {
 		case edited[path] || added[itemOf(path)]:
 		case status == "D":
@@ -322,10 +328,10 @@ func (d *Hangar) advance(to string, l *local) error {
 			}
 			linked = true
 		}
-		// The item's folder goes whole below, with what git leaves, such as a .venv, so the
-		// item can be imported again. A tool's link saved it already, and otherwise it is
-		// saved here.
-		if !linked {
+		// A skill's folder goes whole below, with what git leaves, such as a .venv, so the
+		// skill can be imported again. A tool's link saved it already, and otherwise it is
+		// saved here. An agent or instructions file is one file, so it needs neither.
+		if !linked && strings.HasPrefix(item, "skills/") {
 			if err := d.placer.SaveAs(d.libraryPath(item), "removed/"+item); err != nil {
 				return fmt.Errorf("the library no longer has %s, and its folder here couldn't be backed up before it goes: %w", item, err)
 			}
@@ -371,6 +377,9 @@ func (d *Hangar) advance(to string, l *local) error {
 		}
 	}
 	for item := range saved {
+		if !strings.HasPrefix(item, "skills/") {
+			continue
+		}
 		if err := os.RemoveAll(d.libraryPath(item)); err != nil {
 			return undo(err)
 		}

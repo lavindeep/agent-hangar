@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/lavindeep/agent-hangar/internal/gitx"
@@ -14,7 +15,45 @@ import (
 
 // Clutter that operating systems and interpreters leave in folders. Listed in the clone's
 // own exclude file, so it never shows up as an edit and never enters the library.
-const excludes = ".DS_Store\nThumbs.db\ndesktop.ini\n__pycache__/\nnode_modules/\n*.pyc\n"
+const excludes = ".DS_Store\nThumbs.db\ndesktop.ini\n__pycache__/\nnode_modules/\n*.pyc\n.venv/\n.pytest_cache/\n.ruff_cache/\n.mypy_cache/\n"
+
+// addExcludes appends each rule in excludes that the clone's exclude file lacks, so a clone
+// made by an older version keeps newer clutter out of every commit. The owner's lines stay.
+// Lines compare as git reads them: a leading space is part of a rule, a trailing one isn't.
+func (d *Hangar) addExcludes() error {
+	path := filepath.Join(d.repo.Dir, ".git", "info", "exclude")
+	current, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("couldn't read %s: %w", path, err)
+	}
+	var have []string
+	for _, line := range strings.Split(string(current), "\n") {
+		have = append(have, strings.TrimRight(line, "\r "))
+	}
+	var missing string
+	for _, rule := range strings.Fields(excludes) {
+		if !slices.Contains(have, rule) {
+			missing += rule + "\n"
+		}
+	}
+	if missing == "" {
+		return nil
+	}
+	if len(current) > 0 && !strings.HasSuffix(string(current), "\n") {
+		missing = "\n" + missing
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err == nil {
+		_, err = file.WriteString(missing)
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("couldn't add Agent Hangar's clutter rules to %s: %w", path, err)
+	}
+	return nil
+}
 
 // Init sets Agent Hangar up on this machine against a repository. An empty repository becomes a
 // new library. A repository that already is one is joined. Either way the machine's own

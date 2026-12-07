@@ -180,6 +180,9 @@ func (d *Hangar) statePath() string { return filepath.Join(d.env.Dir, "state.jso
 
 // survey applies the accepted library to this machine and lists what waits.
 func (d *Hangar) survey(l *local) (survey, error) {
+	if err := d.addExcludes(); err != nil {
+		return survey{}, err
+	}
 	head := d.head()
 	if head == "" {
 		return survey{}, fmt.Errorf("the library clone at %s has no commit. Remove %s and run hangar init again", d.repo.Dir, d.env.Dir)

@@ -77,15 +77,15 @@ func TestABatchWithTwoChangesToOneItemAcceptsNothing(t *testing.T) {
 	}
 }
 
-// A selection with a manifest edit and a new instructions file keeps both, in either order:
-// the edit the owner read, and the default the new file sets.
-func TestAManifestEditAndANewInstructionsFileBothLand(t *testing.T) {
+// A manifest edit and a new instructions file can both assign a tool, so a selection with
+// both is refused whole, in either order.
+func TestAManifestEditAndANewInstructionsFileAreRefusedTogether(t *testing.T) {
 	for _, manifestFirst := range []bool{true, false} {
-		t.Run(fmt.Sprint("manifest first ", manifestFirst), func(t *testing.T) { bothLand(t, manifestFirst) })
+		t.Run(fmt.Sprint("manifest first ", manifestFirst), func(t *testing.T) { refusedTogether(t, manifestFirst) })
 	}
 }
 
-func bothLand(t *testing.T, manifestFirst bool) {
+func refusedTogether(t *testing.T, manifestFirst bool) {
 	w := newWorld(t)
 	a := w.machine("linuxbox", map[string]string{".claude/CLAUDE.md": "# My rules\n"})
 	path := filepath.Join(a.Folder(), manifest.File)
@@ -95,14 +95,30 @@ func bothLand(t *testing.T, manifestFirst bool) {
 	}
 	write(t, path, string(current)+"\n[skills.review]\nonly = [\"tool:claude\"]\n")
 	a.sync()
+	before := run(t, w.remote, "git", "rev-parse", "main")
 	edit, found := ChangeID(a.MachineID(), manifest.File), ChangeID(a.MachineID(), "instructions/default.md")
 	ids := []string{found, edit}
 	if manifestFirst {
 		ids = []string{edit, found}
 	}
-	a.must(a.Accept(ids, nil))
-	got := run(t, w.remote, "git", "show", "main:"+manifest.File)
-	if !strings.Contains(got, "tool:claude") || !strings.Contains(got, "default.md") {
-		t.Fatalf("the library's manifest lost part of the selection:\n%s", got)
+	if err := a.Accept(ids, nil); err == nil || !strings.Contains(err.Error(), "Nothing in this selection was accepted") {
+		t.Fatalf("want the selection refused, got %v", err)
+	}
+	if after := run(t, w.remote, "git", "rev-parse", "main"); after != before {
+		t.Fatal("part of the selection was accepted")
+	}
+}
+
+// Two machines' own versions of one instructions file each become a separate file.
+func TestTwoMachinesOwnInstructionsCanBothBeAddedAsSeparateFiles(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/CLAUDE.md": "Beta's rules.\n"})
+	c := w.machine("gamma", map[string]string{".claude/CLAUDE.md": "Gamma's rules.\n"})
+	a.sync()
+	a.must(a.AcceptSeparate([]string{ChangeID(b.MachineID(), "instructions/default.md"), ChangeID(c.MachineID(), "instructions/default.md")}, nil))
+	files := run(t, w.remote, "git", "ls-tree", "--name-only", "main", "instructions/")
+	if !strings.Contains(files, "beta-claude.md") || !strings.Contains(files, "gamma-claude.md") {
+		t.Fatalf("both machines' files should be in the library:\n%s", files)
 	}
 }

@@ -386,20 +386,13 @@ func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bo
 		if err != nil {
 			return err
 		}
-		if other, twice := from[item]; twice {
-			if other == machine || separate {
-				continue
-			}
+		if other, twice := from[item]; twice && other == machine {
+			continue
+		} else if twice && !separate {
 			return fmt.Errorf("%s has more than one change in this selection, so nothing was accepted. Accept one of them, then look at the others again", item)
 		}
 		from[item] = machine
 		picks = append(picks, pick{machine, item, versions[id]})
-	}
-	// A new instructions file adds its assignment to the manifest, so a manifest edit in the
-	// same selection goes first instead of writing over it.
-	if at := slices.IndexFunc(picks, func(pk pick) bool { return pk.item == manifest.File }); at > 0 {
-		edit := picks[at]
-		picks = append([]pick{edit}, slices.Delete(picks, at, at+1)...)
 	}
 	if err := d.accept(picks, Owner, separate); err != nil {
 		return err
@@ -419,8 +412,9 @@ func (d *Hangar) accept(picks []pick, by Actor, separate bool) error {
 	err := d.publish(&l, func(base string) (string, error) {
 		var own *survey
 		head := base
+		withManifest := slices.ContainsFunc(picks, func(pk pick) bool { return pk.item == manifest.File })
 		for _, pk := range picks {
-			commit, err := d.acceptOne(&l, &own, base, head, pk, by, separate)
+			commit, err := d.acceptOne(&l, &own, base, head, pk, by, separate, withManifest)
 			if err != nil {
 				if len(picks) > 1 {
 					err = fmt.Errorf("%w. Nothing in this selection was accepted", err)
@@ -444,7 +438,7 @@ func (d *Hangar) accept(picks []pick, by Actor, separate bool) error {
 
 // acceptOne commits one pick on head. It checks the pick against base, the library the
 // owner saw, and against own, this machine's survey, which it takes on first use.
-func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, by Actor, separate bool) (string, error) {
+func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, by Actor, separate, withManifest bool) (string, error) {
 	machine, item, version := pk.machine, pk.item, pk.version
 	offered, library, _ := strings.Cut(version, ":")
 	var p pendingItem
@@ -498,6 +492,12 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 	}
 	// The report can be older than the library, so ask the library itself.
 	p.InLibrary = d.rev(head+":"+item) != ""
+	kind, name := kindOf(item)
+	// A new instructions file is assigned in the manifest. The owner's manifest edit could
+	// assign the same tool, and one would quietly win.
+	if assigns := separate || (kind == "instructions" && p.Origin == "found" && !p.InLibrary); assigns && withManifest {
+		return "", fmt.Errorf("%s and the edit to %s can both set which instructions file a tool reads. Accept %s on its own first", item, manifest.File, manifest.File)
+	}
 	if separate {
 		return d.acceptSeparate(head, source, machine, from, p, targets)
 	}
@@ -516,7 +516,6 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 		if err := ix.copyItem(source, item); err != nil {
 			return err
 		}
-		kind, name := kindOf(item)
 		if kind != "instructions" || p.Origin != "found" || p.InLibrary {
 			return nil
 		}

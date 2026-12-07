@@ -14,7 +14,7 @@ import (
 
 // Clutter that operating systems and interpreters leave in folders. Listed in the clone's
 // own exclude file, so it never shows up as an edit and never enters the library.
-const excludes = ".DS_Store\nThumbs.db\ndesktop.ini\n__pycache__/\nnode_modules/\n*.pyc\n"
+const excludes = ".DS_Store\nThumbs.db\ndesktop.ini\n__pycache__/\nnode_modules/\n*.pyc\n.venv/\n.pytest_cache/\n.ruff_cache/\n.mypy_cache/\n"
 
 // Init sets Agent Hangar up on this machine against a repository. An empty repository becomes a
 // new library. A repository that already is one is joined. Either way the machine's own

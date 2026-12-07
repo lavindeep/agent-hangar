@@ -134,8 +134,8 @@ func (p Placer) Link(dest, source string) error {
 			if err := p.Save(dest); err != nil {
 				return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
 			}
+			keepInstalled(dest, source)
 		}
-		keepInstalled(dest, source)
 		if err := os.RemoveAll(dest); err != nil {
 			return err
 		}
@@ -385,7 +385,8 @@ func holdsUncounted(root string) bool {
 // They are never part of a skill.
 func Ignored(name string) bool {
 	switch name {
-	case ".DS_Store", "Thumbs.db", "desktop.ini", "__pycache__", ".git", "node_modules":
+	case ".DS_Store", "Thumbs.db", "desktop.ini", "__pycache__", ".git", "node_modules",
+		".venv", ".pytest_cache", ".ruff_cache", ".mypy_cache":
 		return true
 	}
 	return false

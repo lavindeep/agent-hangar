@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,7 @@ func TestJoiningKeepsASkillsInstalledPackages(t *testing.T) {
 		".claude/skills/review/node_modules/pkg/index.js": "claude\n",
 		".claude/skills/review/.git/HEAD":                 "ref: refs/heads/main\n",
 		".claude/skills/review/runtime/node_modules/x.js": "runtime\n",
+		".claude/skills/review/.venv/pyvenv.cfg":          "home = /usr/bin\n",
 		".codex/skills/review/SKILL.md":                   skill,
 		".codex/skills/review/node_modules/pkg/index.js":  "codex\n",
 	})
@@ -31,6 +33,9 @@ func TestJoiningKeepsASkillsInstalledPackages(t *testing.T) {
 	}
 	if got := b.read(".claude/skills/review/runtime/node_modules/x.js"); got != "runtime\n" {
 		t.Fatalf("node_modules in a folder the library lacks should move too, got %q", got)
+	}
+	if got := b.read(".claude/skills/review/.venv/pyvenv.cfg"); got != "home = /usr/bin\n" {
+		t.Fatalf("the skill's .venv should move along, got %q", got)
 	}
 	if len(reached) != 1 {
 		t.Fatalf("both tools should reach the one node_modules in the library, got %v", reached)
@@ -79,5 +84,29 @@ func TestAFailedBackupLeavesTheInstalledPackagesInPlace(t *testing.T) {
 	})
 	if b.isLink(".claude/skills/review") || b.read(".claude/skills/review/node_modules/pkg/index.js") != "claude\n" {
 		t.Fatalf("the skill should stay as it was when backup.zip can't be read")
+	}
+}
+
+// A found skill is offered without its Python environment, so adding it doesn't upload one.
+func TestAFoundSkillIsOfferedWithoutItsPythonEnvironment(t *testing.T) {
+	w := newWorld(t)
+	w.library()
+	b := w.machine("beta", map[string]string{
+		".claude/skills/notes/SKILL.md":         "---\nname: notes\ndescription: Take notes.\n---\n\nWrite it down.\n",
+		".claude/skills/notes/.venv/pyvenv.cfg": "home = /usr/bin\n",
+	})
+	id := ChangeID(b.MachineID(), "skills/notes")
+	change, found := b.changes()[id]
+	if !found {
+		t.Fatalf("the notes skill should be offered: %+v", b.changes())
+	}
+	for _, file := range change.Files {
+		if strings.Contains(file.Path, ".venv") {
+			t.Fatalf("the offer holds the Python environment: %+v", change.Files)
+		}
+	}
+	b.must(b.Accept([]string{id}, nil))
+	if tree := run(t, b.Folder(), "git", "ls-tree", "-r", "--name-only", "HEAD", "--", "skills/notes"); strings.Contains(tree, ".venv") {
+		t.Fatalf("adding the skill committed its Python environment:\n%s", tree)
 	}
 }

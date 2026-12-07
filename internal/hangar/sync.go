@@ -96,6 +96,7 @@ func (d *Hangar) Sync() (Report, error) {
 }
 
 func (d *Hangar) sync() (Report, error) {
+	d.addExcludes()
 	l := d.loadLocal()
 	var problems []string
 	online := true

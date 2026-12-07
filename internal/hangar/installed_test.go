@@ -110,3 +110,27 @@ func TestAFoundSkillIsOfferedWithoutItsPythonEnvironment(t *testing.T) {
 		t.Fatalf("adding the skill committed its Python environment:\n%s", tree)
 	}
 }
+
+// A clone made before a clutter name was added gets the new rule at its next sync, so an
+// edit to a skill doesn't commit the .venv beside it.
+func TestAnOlderClonesExcludeFileGainsNewClutterRules(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	exclude := filepath.Join(a.Folder(), ".git", "info", "exclude")
+	write(t, exclude, "# the owner's own rule\nscratch/\n.DS_Store\nThumbs.db\ndesktop.ini\n__pycache__/\nnode_modules/\n*.pyc\n")
+	write(t, a.path(".claude/skills/review/.venv/pyvenv.cfg"), "home = /usr/bin\n")
+	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"\nRead the tests too.\n")
+	a.sync()
+	id := ChangeID(a.MachineID(), "skills/review")
+	if _, found := a.changes()[id]; !found {
+		t.Fatalf("the edit should wait: %+v", a.changes())
+	}
+	a.must(a.Accept([]string{id}, nil))
+	if tree := run(t, a.Folder(), "git", "ls-tree", "-r", "--name-only", "HEAD", "--", "skills/review"); strings.Contains(tree, ".venv") {
+		t.Fatalf("the edit committed the skill's .venv:\n%s", tree)
+	}
+	data, _ := os.ReadFile(exclude)
+	if got := string(data); !strings.HasPrefix(got, "# the owner's own rule\nscratch/\n") || !strings.Contains(got, ".venv/") {
+		t.Fatalf("the exclude file should keep the owner's rules and gain .venv/:\n%s", got)
+	}
+}

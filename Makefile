@@ -15,7 +15,9 @@ test:
 	$(GO) test ./...
 	cd web && pnpm install --frozen-lockfile && pnpm typecheck
 
-# One binary per system, each with the dashboard inside.
+# One static binary per system, each with the dashboard inside. With cgo, the Linux build
+# would need the build machine's glibc or newer.
+release: export CGO_ENABLED = 0
 release: web
 	GOOS=linux GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS)" -o dist/hangar-linux-amd64 ./cmd/hangar
 	GOOS=linux GOARCH=arm64 $(GO) build -ldflags "$(LDFLAGS)" -o dist/hangar-linux-arm64 ./cmd/hangar

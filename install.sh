@@ -10,6 +10,12 @@ set -eu
 
 dir=${HANGAR_INSTALL_DIR:-$HOME/.local/bin}
 base=${HANGAR_DOWNLOAD:-https://github.com/lavindeep/agent-hangar/releases/latest/download}
+case $dir in
+*:*)
+	echo "PATH can't hold a folder whose name has a colon. Set HANGAR_INSTALL_DIR to another folder." >&2
+	exit 1
+	;;
+esac
 
 case $(uname -s) in
 Linux) os=linux ;;
@@ -45,6 +51,7 @@ curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt"
 # The new binary replaces the old one only after it runs here. The rename keeps the swap
 # atomic, so a failed update leaves the working copy in place.
 mkdir -p "$dir"
+dir=$(CDPATH= cd -- "$dir" && pwd)
 new=$(mktemp "$dir/.hangar.XXXXXX")
 trap 'rm -rf "$tmp" "$new"' EXIT
 install -m 755 "$tmp/$file" "$new"
@@ -77,10 +84,16 @@ shell=${shell##*/}
 case ${shown#\$HOME} in
 *[\'\"\$\`\\]*) shell= ;;
 esac
+# A new terminal on macOS starts a login shell, and bash reads only the first of these it finds.
 rc='~/.bashrc'
-if [ "$os" = macos ]; then rc='~/.bash_profile'; fi
+if [ "$os" = macos ]; then
+	rc='~/.bash_profile'
+	for file in .bash_profile .bash_login .profile; do
+		if [ -f "$HOME/$file" ]; then rc="~/$file" && break; fi
+	done
+fi
 case $shell in
-zsh) add="echo 'export PATH=\"$shown:\$PATH\"' >> ~/.zshrc" ;;
+zsh) add="echo 'export PATH=\"$shown:\$PATH\"' >> \"\${ZDOTDIR:-\$HOME}/.zshrc\"" ;;
 bash) add="echo 'export PATH=\"$shown:\$PATH\"' >> $rc" ;;
 fish) add="fish_add_path \"$shown\"" ;;
 *) add= ;;

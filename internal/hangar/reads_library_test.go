@@ -1,0 +1,53 @@
+package hangar
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/api"
+)
+
+// A tool can reach a library file through a link of the owner's. It reads that library item,
+// named by where the link leads, and it isn't a file of the tool's own.
+func TestAToolReadingTheLibraryThroughAnotherLinkCountsTheItemItReaches(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	a.must(a.ImportFiles("skill", "lint", map[string][]byte{"lint/SKILL.md": []byte("---\nname: lint\ndescription: Lint.\n---\n")}))
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/lint")}, nil))
+	library, err := os.Readlink(a.path(".claude/CLAUDE.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	library = filepath.Dir(filepath.Dir(library))
+	relink := func(rel, alias, to string) {
+		t.Helper()
+		os.RemoveAll(a.path(rel))
+		a.must(os.MkdirAll(filepath.Dir(a.path(alias)), 0o755))
+		a.must(os.Symlink(filepath.Join(library, to), a.path(alias)))
+		a.must(os.Symlink(a.path(alias), a.path(rel)))
+	}
+	relink(".claude/CLAUDE.md", "aliases/CLAUDE.md", "instructions/default.md")
+	relink(".claude/skills/review", "aliases/review", "skills/review")
+	// Codex's skills folder is the owner's, and its review entry leads to the library's lint.
+	os.RemoveAll(a.path(".codex/skills"))
+	a.must(os.MkdirAll(a.path("codex-skills"), 0o755))
+	a.must(os.Symlink(filepath.Join(library, "skills", "lint"), a.path("codex-skills/review")))
+	a.must(os.Symlink(a.path("codex-skills"), a.path(".codex/skills")))
+	a.sync()
+
+	targets := map[string]api.Target{}
+	for _, machine := range a.Overview().Machines {
+		for _, target := range machine.Targets {
+			targets[target.Name] = target
+		}
+	}
+	claude, codex := targets["Claude Code"], targets["Codex"]
+	if claude.Instructions == nil || *claude.Instructions != "default.md" || !slices.Equal(claude.Skills, []string{"lint", "review"}) || len(claude.Own) > 0 {
+		t.Errorf("Claude Code reads default.md, lint and review from the library, got %v %v own %v", claude.Instructions, claude.Skills, claude.Own)
+	}
+	if !slices.Equal(codex.Skills, []string{"lint"}) || len(codex.Own) > 0 {
+		t.Errorf("Codex reads the library's lint through its review entry, got %v own %v", codex.Skills, codex.Own)
+	}
+}

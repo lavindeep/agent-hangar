@@ -235,10 +235,30 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	if resolved, err := filepath.EvalSymlinks(library); err == nil {
 		library = resolved
 	}
-	// A folder linked into the library reads the library's file, not one of its own.
-	fromLibrary := func(file string) bool {
+	// libraryItem names the library item a file resolves to, such as "skills/lint", through
+	// any links on the way. It is "" for a file outside the library.
+	libraryItem := func(file string) string {
 		resolved, err := filepath.EvalSymlinks(file)
-		return err == nil && within(resolved, library)
+		if err != nil || !within(resolved, library) {
+			return ""
+		}
+		rel, _ := filepath.Rel(library, resolved)
+		root, rest, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		if root == "skills" || root == "agents" {
+			rest, _, _ = strings.Cut(rest, "/")
+		}
+		return root + "/" + rest
+	}
+	// readsLibrary counts a file a tool reads from the library under the item it resolves to.
+	readsLibrary := func(placed *[]string, root, file string) bool {
+		item := libraryItem(file)
+		if item == "" {
+			return false
+		}
+		if strings.HasPrefix(item, root+"/") && readable(file) {
+			*placed = append(*placed, strings.TrimSuffix(strings.TrimPrefix(item, root+"/"), ".md"))
+		}
+		return true
 	}
 	own := func(item string, t target, path string) {
 		file := path
@@ -248,7 +268,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		if d.placer.Owns(path) || !readable(file) || slices.Contains(ownBy[t.ID], item) {
 			return
 		}
-		if fromLibrary(file) {
+		if libraryItem(file) != "" {
 			return
 		}
 		ownBy[t.ID] = append(ownBy[t.ID], item)
@@ -339,8 +359,8 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		if file != "" {
 			if link(t, dest, "instructions/"+file) {
 				p.Instructions = file
-			} else if rel, err := filepath.Rel(filepath.Join(d.placer.Library, "instructions"), place.LinkTarget(dest)); err == nil && d.placer.Owns(dest) && readable(dest) && !strings.HasPrefix(rel, "..") {
-				p.Instructions = filepath.ToSlash(rel) // another target's library file in a folder they share
+			} else if item := libraryItem(dest); strings.HasPrefix(item, "instructions/") && readable(dest) {
+				p.Instructions = strings.TrimPrefix(item, "instructions/") // reached through another link
 			}
 		} else if d.placer.Owns(dest) {
 			os.Remove(dest)
@@ -385,10 +405,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 					}
 					switch {
 					case place.Ignored(name) || !group.isFolder && !strings.HasSuffix(name, ".md"):
-					case d.placer.Owns(path) || fromLibrary(file):
-						if readable(file) {
-							*group.placed = append(*group.placed, strings.TrimSuffix(name, ".md"))
-						}
+					case readsLibrary(group.placed, group.root, file):
 					default:
 						own(group.root+"/"+name, t, path)
 					}
@@ -402,8 +419,13 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 					continue
 				}
 				wanted[name] = true
-				if link(t, filepath.Join(group.dir, name), group.root+"/"+name) {
+				dest := filepath.Join(group.dir, name)
+				if link(t, dest, group.root+"/"+name) {
 					*group.placed = append(*group.placed, limitName)
+				} else if group.isFolder {
+					readsLibrary(group.placed, group.root, filepath.Join(dest, "SKILL.md"))
+				} else {
+					readsLibrary(group.placed, group.root, dest)
 				}
 			}
 			d.placer.Prune(group.dir, wanted)
@@ -420,10 +442,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				}
 				switch {
 				case !group.isFolder && !strings.HasSuffix(name, ".md"):
-				case fromLibrary(file):
-					if readable(file) {
-						*group.placed = append(*group.placed, strings.TrimSuffix(name, ".md"))
-					}
+				case readsLibrary(group.placed, group.root, file):
 				default:
 					own(item, t, path)
 				}
@@ -442,6 +461,11 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			}
 		}
 		p.Own, p.Kept = ownBy[t.ID], keptBy[t.ID]
+		// Two entries can lead to the same library item.
+		for _, placed := range []*[]string{&p.Skills, &p.Agents} {
+			slices.Sort(*placed)
+			*placed = slices.Compact(*placed)
+		}
 		result.Placements = append(result.Placements, p)
 	}
 	sort.Slice(result.Found, func(a, b int) bool { return result.Found[a].Item < result.Found[b].Item })

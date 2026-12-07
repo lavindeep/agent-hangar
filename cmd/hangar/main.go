@@ -646,7 +646,7 @@ func status(d *hangar.Hangar) error {
 			for _, item := range own {
 				switch {
 				case slices.ContainsFunc(overview.Changes, func(change api.Change) bool {
-					return change.Item == item && slices.Contains(change.LiveOn, target.ID)
+					return change.Origin == "found" && change.Item == item && slices.Contains(change.LiveOn, target.ID)
 				}):
 					waits = append(waits, item)
 				case slices.Contains(target.Kept, item):
@@ -674,10 +674,14 @@ func status(d *hangar.Hangar) error {
 				reads += ", " + plural(agents, "1 subagent", "%d subagents")
 			}
 			fmt.Printf("    %-22s %-14s %s\n", target.Name, target.Dir, reads)
+			keptOn := "Its own, kept on " + machine.Name
+			if machine.Self {
+				keptOn = "Its own, kept on this machine"
+			}
 			for _, group := range []struct {
 				label string
 				items []string
-			}{{"Its own, waiting for you", waits}, {"Its own, kept on this machine", kept}, {"Its own", other}} {
+			}{{"Its own, waiting for you", waits}, {keptOn, kept}, {"Its own", other}} {
 				if len(group.items) > 0 {
 					fmt.Printf("        %s: %s\n", group.label, strings.Join(group.items, ", "))
 				}

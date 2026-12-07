@@ -302,7 +302,9 @@ function Own({ items, target }: { items: string[]; target: Target }) {
   return (
     <ul className="text-sm">
       {items.map((item) => {
-        const change = overview.changes.find((each) => each.item === item && each.liveOn.includes(target.id));
+        const change = overview.changes.find(
+          (each) => each.origin === "found" && each.item === item && each.liveOn.includes(target.id),
+        );
         const name = change?.name ?? item.replace(/^agents\/(.+)\.md$/, "$1").split("/").at(-1);
         return (
           <li key={item}>

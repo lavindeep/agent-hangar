@@ -145,8 +145,9 @@ func (d *Hangar) localEdits() ([]statusEntry, error) {
 		listed[entry.Path] = true
 	}
 	// git status leaves out the files an ignore rule hides, such as dist/ in
-	// ~/.config/git/ignore. A tool still reads them, so they wait for review too.
-	files, err := d.untracked(gitx.Cmd{}, contentRoots...)
+	// ~/.config/git/ignore. A tool reads every file in a skill through its folder's link, so
+	// those wait for review too. Other items are linked one accepted file at a time.
+	files, err := d.untracked(gitx.Cmd{}, "skills")
 	if err != nil {
 		return nil, err
 	}
@@ -159,8 +160,9 @@ func (d *Hangar) localEdits() ([]statusEntry, error) {
 }
 
 // untracked lists the files under paths that the index c names doesn't track. No ignore
-// rule hides one: not a .gitignore, info/exclude or a global ignore file. Only clutter that
-// place.Ignored names, such as node_modules, is left out.
+// rule hides one: not a .gitignore, info/exclude or a global ignore file. Clutter that
+// place.Ignored names, such as node_modules, is left out, and so is a folder that is a
+// repository of its own, which git can't add file by file.
 func (d *Hangar) untracked(c gitx.Cmd, paths ...string) ([]string, error) {
 	out, err := d.repo.Raw(c, append([]string{"--literal-pathspecs", "ls-files", "-z", "--others", "--directory", "--"}, paths...)...)
 	if err != nil {
@@ -178,12 +180,17 @@ func (d *Hangar) untracked(c gitx.Cmd, paths ...string) ([]string, error) {
 		}
 		// git names a folder it tracks nothing in once, so its files are found here.
 		err := filepath.WalkDir(d.libraryPath(rel), func(full string, file fs.DirEntry, err error) error {
-			switch {
-			case err != nil:
+			if err != nil {
 				return err
-			case place.Ignored(file.Name()) && file.IsDir():
-				return filepath.SkipDir
-			case !place.Ignored(file.Name()) && !file.IsDir():
+			}
+			if file.IsDir() {
+				if _, repo := os.Lstat(filepath.Join(full, ".git")); place.Ignored(file.Name()) || repo == nil {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			// git records only files and links, not a pipe or a device.
+			if !place.Ignored(file.Name()) && (file.Type().IsRegular() || file.Type()&fs.ModeSymlink != 0) {
 				inside, _ := filepath.Rel(d.repo.Dir, full)
 				files = append(files, filepath.ToSlash(inside))
 			}

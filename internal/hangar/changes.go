@@ -14,6 +14,7 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/api"
 	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
+	"github.com/lavindeep/agent-hangar/internal/place"
 )
 
 // ChangeID names a waiting change: the machine it is on and the library item it touches.
@@ -198,16 +199,26 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 		return err
 	}
 	for _, file := range ignored {
-		full := filepath.Join(d.repo.Dir, filepath.FromSlash(file))
-		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := os.Remove(d.libraryPath(file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it before you import the skill again", p.Item, file, err)
-		}
-		// Git keeps no empty folders, so the ones this leaves empty in the item go here.
-		for dir := filepath.Dir(full); strings.HasPrefix(dir+string(filepath.Separator), path+string(filepath.Separator)) && os.Remove(dir) == nil; dir = filepath.Dir(dir) {
 		}
 	}
 	if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
 		return err
+	}
+	// Git keeps no folders, so the empty ones left in the item go here, deepest first.
+	var folders []string
+	filepath.WalkDir(path, func(full string, file fs.DirEntry, err error) error {
+		if err == nil && file.IsDir() {
+			if _, repo := os.Lstat(filepath.Join(full, ".git")); place.Ignored(file.Name()) || repo == nil {
+				return filepath.SkipDir
+			}
+			folders = append(folders, full)
+		}
+		return nil
+	})
+	for i := len(folders) - 1; i >= 0; i-- {
+		os.Remove(folders[i]) // only when empty
 	}
 	edits, err := d.localEdits()
 	if err != nil {

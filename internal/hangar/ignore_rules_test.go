@@ -47,6 +47,8 @@ func TestNoIgnoreRuleOutsideASkillHidesItsFiles(t *testing.T) {
 	if _, err := a.ImportLink(repo + "#skills/tool"); err != nil {
 		t.Fatal(err)
 	}
+	// An ignored folder the owner emptied goes too.
+	a.must(os.Remove(filepath.Join(a.Folder(), "skills", "tool", "dist", "cli.js")))
 	a.must(a.Discard([]string{id}, nil))
 	if _, err := os.Stat(filepath.Join(a.Folder(), "skills", "tool")); !os.IsNotExist(err) {
 		t.Fatalf("the discarded skill's folder is still there: %v", err)
@@ -103,19 +105,31 @@ func TestNoIgnoreRuleHidesAFoundSkillsFiles(t *testing.T) {
 	}
 }
 
-func TestNoIgnoreRuleHidesAnEditInTheLibrary(t *testing.T) {
+func TestNoIgnoreRuleHidesAnEditToASkill(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
-	write(t, filepath.Join(a.Folder(), ".gitignore"), "*.md\ndist/\n")
-	write(t, filepath.Join(a.Folder(), "instructions", "new.md"), "A new file a rule hides whole.\n")
+	write(t, filepath.Join(a.Folder(), ".gitignore"), "skills/new/\ndist/\n*.bak\n")
+	write(t, filepath.Join(a.Folder(), "skills", "new", "SKILL.md"), "---\nname: new\ndescription: A rule hides it whole.\n---\n")
 	// A file the owner staged with git add -f is still part of the edit.
 	write(t, filepath.Join(a.Folder(), "skills", "review", "dist", "staged.js"), "console.log('staged')\n")
 	run(t, a.Folder(), "git", "add", "-f", "skills/review/dist/staged.js")
+	// A tool reads an agent only once it is accepted, so the owner's rule keeps this local.
+	write(t, filepath.Join(a.Folder(), "agents", "reviewer.md.bak"), "An old copy.\n")
+	// A repository inside a skill is the owner's own, and git can't add it file by file.
+	vendor := filepath.Join(a.Folder(), "skills", "review", "vendor")
+	write(t, filepath.Join(vendor, "cli.js"), "console.log('vendor')\n")
+	run(t, vendor, "git", "init", "--quiet")
 	a.sync()
 
-	for _, file := range []string{"instructions/new.md", "skills/review/dist/staged.js"} {
-		if got := a.filesIn(pendingRef(a.MachineID()), file); len(got) != 1 {
-			t.Errorf("%s should wait for review, the waiting changes hold %q", file, got)
+	waiting := a.filesIn(pendingRef(a.MachineID()), ".")
+	for file, want := range map[string]bool{"skills/new/SKILL.md": true, "skills/review/dist/staged.js": true, "agents/reviewer.md.bak": false, "skills/review/vendor/cli.js": false} {
+		if slices.Contains(waiting, file) != want {
+			t.Errorf("%s waiting for review: %v, want %v. The waiting changes hold %q", file, !want, want, waiting)
 		}
+	}
+	// As on main, git clean leaves that repository, so the discard reports it still there.
+	a.Discard([]string{ChangeID(a.MachineID(), "skills/review")}, nil)
+	if _, err := os.Stat(filepath.Join(vendor, "cli.js")); err != nil {
+		t.Errorf("a discard removed a file in the repository inside the skill: %v", err)
 	}
 }

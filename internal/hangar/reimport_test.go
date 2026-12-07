@@ -165,3 +165,16 @@ func TestARollbackElsewhereLeavesAFolderOfTheSameName(t *testing.T) {
 		t.Errorf("beta's own .venv should stay: %v", err)
 	}
 }
+
+// Rolling back the only skill leaves no skills folder, and the sync still succeeds.
+func TestRollingBackTheOnlySkillSucceeds(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("alpha", map[string]string{})
+	a.must(a.ImportFiles("skill", "tool", map[string][]byte{"tool/SKILL.md": []byte("---\nname: tool\ndescription: A tool.\n---\n")}))
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/tool")}, nil))
+	a.must(a.Rollback(a.Overview().History[0].Commit))
+	if report := a.sync(); len(report.Problems) > 0 {
+		t.Errorf("the rollback should apply cleanly, got %v", report.Problems)
+	}
+}

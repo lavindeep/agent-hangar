@@ -752,14 +752,15 @@ func (d *Hangar) treeFiles(commit string) []string {
 	return paths
 }
 
-// removeSkill removes a skill's whole folder, which is saved first. A skills folder that
-// leads out of the library is left alone.
+// removeSkill removes a skill's whole folder, which is saved first. It goes only from the
+// clone's own skills folder, not through a link to some other folder.
 func (d *Hangar) removeSkill(item string) error {
 	path := d.libraryPath(item)
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
-	root, rootErr := filepath.EvalSymlinks(d.repo.Dir)
-	if err != nil || rootErr != nil || !within(parent, root) {
-		return fmt.Errorf("%s isn't a plain folder inside the library, so %s was left alone", filepath.Dir(path), item)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if info, err := os.Lstat(filepath.Dir(path)); err != nil || !info.IsDir() {
+		return fmt.Errorf("%s isn't a plain folder, so %s was left alone", filepath.Dir(path), item)
 	}
 	return os.RemoveAll(path)
 }

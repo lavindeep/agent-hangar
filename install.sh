@@ -15,6 +15,11 @@ case $dir in
 	echo "PATH can't hold a folder whose name has a colon. Set HANGAR_INSTALL_DIR to another folder." >&2
 	exit 1
 	;;
+/*) ;;
+*)
+	echo "HANGAR_INSTALL_DIR needs a full path, such as $HOME/bin." >&2
+	exit 1
+	;;
 esac
 
 case $(uname -s) in
@@ -51,7 +56,6 @@ curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt"
 # The new binary replaces the old one only after it runs here. The rename keeps the swap
 # atomic, so a failed update leaves the working copy in place.
 mkdir -p "$dir"
-dir=$(CDPATH= cd -- "$dir" && pwd)
 new=$(mktemp "$dir/.hangar.XXXXXX")
 trap 'rm -rf "$tmp" "$new"' EXIT
 install -m 755 "$tmp/$file" "$new"

@@ -21,7 +21,7 @@ import { DiffView } from "../components/DiffView";
 import { isMainKey, kindIcons, mainKey } from "../components/icons";
 import { Tag } from "../components/Tag";
 import { PaneHeader, PaneRow, TwoPane } from "../components/TwoPane";
-import { Ago, Button, Callout, Chip, Confirm, Direction } from "../components/ui";
+import { Ago, Button, Callout, Chip, Confirm, cx, Direction } from "../components/ui";
 import { currentRoute, href, moveOn, useFocusWhenLost, useHangar, useLoaded, useMedia } from "../lib/hangar";
 import { ago, foundBy, isAway, isRemoval, kindNames, machineName, plural, whereSentence, type Index } from "../lib/words";
 
@@ -42,7 +42,7 @@ function moveOnFrom(decided: Change[], next: Overview) {
 
 export function Changes({ selected }: { selected: string | null }) {
   const hangar = useHangar();
-  const { changes, mode } = hangar.overview;
+  const { changes, mode, machines } = hangar.overview;
   const waiting = changes.filter((change) => !change.request).length;
   const picked = changes.find((change) => change.id === selected);
   // The last copy of the named change seen here, to tell a request its machine carried out.
@@ -66,8 +66,18 @@ export function Changes({ selected }: { selected: string | null }) {
   }, [wide, shown, picked]);
 
   if (changes.length === 0) {
+    const behind = machines.filter((machine) => machine.behind).length;
     return (
-      <Direction icon={PartyPopper} title="Every machine matches the library">
+      <Direction icon={PartyPopper} title="Nothing waits for you">
+        {behind > 0 && (
+          <p className="text-fg">
+            {plural(behind, "machine hasn't", "machines haven't")} caught up with the library yet.{" "}
+            <a href={href("machines")} className="text-accent hover:underline">
+              Machines
+            </a>{" "}
+            shows where each one is.
+          </p>
+        )}
         {gone && (
           <p className="text-fg">
             {gone}. {reason}
@@ -167,7 +177,10 @@ function AddAll() {
       {groups.map(([machine, found]) => (
         <p key={machine} className="border-b border-line px-4 py-2.5">
           <Button size="sm" icon={ListPlus} disabled={busy} onClick={() => setAsked([machine, found])} className="w-full">
-            Add all {found.length} from {machines.get(machine)?.name ?? machine}
+            <Squeezed
+              label={`Add all ${found.length} from ${machines.get(machine)?.name ?? machine}`}
+              name={machines.get(machine)?.name ?? machine}
+            />
           </Button>
         </p>
       ))}
@@ -388,6 +401,19 @@ function actionsFor(change: Change, origin: string): Action[] {
   ];
 }
 
+/** A label with a long machine name in it. The name gives way first, so the rest of the label still shows on a phone. */
+function Squeezed({ label, name }: { label: string; name: string }) {
+  const at = label.indexOf(name);
+  if (at < 0) return <span className="truncate">{label}</span>;
+  return (
+    <span className="flex min-w-0 whitespace-pre">
+      {label.slice(0, at)}
+      <span className="truncate">{name}</span>
+      {label.slice(at + name.length)}
+    </span>
+  );
+}
+
 function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   const hangar = useHangar();
   const { api, act, busy, machines, now } = hangar;
@@ -424,8 +450,10 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
     if (!main) return;
     const onKey = (event: KeyboardEvent) => {
       if (!isMainKey(event) || event.repeat || busy || opening || diff.status !== "ready") return;
-      // A focused link opens in a new tab on these keys, so it keeps them.
-      if (event.target instanceof Element && event.target.closest("a[href]")) return;
+      // A focused link opens in a new tab on these keys, so it keeps them. The row of the open change is
+      // where focus rests after picking it, so there the keys take the action.
+      const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+      if (link && !link.matches("[data-row] a[aria-current]")) return;
       // Only a change the owner can see is decided: a tablet showing the list keeps the pane hidden.
       const button = document.querySelector<HTMLButtonElement>("[data-main-action]");
       if (!button?.checkVisibility()) return;
@@ -560,9 +588,9 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
                 if (action.confirm) setAsking(action);
                 else void run(action);
               }}
-              className={action.solid ? "sm:order-last" : undefined}
+              className={cx("max-w-full", action.solid && "sm:order-last")}
             >
-              {action.label}
+              <Squeezed label={action.label} name={origin} />
             </Button>
           ))}
         </div>

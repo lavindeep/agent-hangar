@@ -64,7 +64,9 @@ export function Machines({ focused }: { focused: string | null }) {
 function MachineSection({ machine }: { machine: Machine }) {
   const { overview, now, act, busy } = useHangar();
   const away = isAway(machine, now, overview.checkedAt);
-  const waiting = overview.changes.filter((change) => change.machine === machine.id && !change.request).length;
+  const own = overview.changes.filter((change) => change.machine === machine.id && !change.request);
+  const waiting = own.length;
+  const [first] = own;
   return (
     <section
       aria-labelledby={machine.id}
@@ -111,9 +113,9 @@ function MachineSection({ machine }: { machine: Machine }) {
                 <StepSentence machine={machine} away={away} head={overview.head} />
               </p>
             )}
-            {waiting > 0 && (
+            {first && (
               <a
-                href={href("changes")}
+                href={href("changes", first.id)}
                 className="inline-flex items-center gap-2 rounded-lg border border-warn/25 bg-warn-wash px-3 py-1.5 font-medium text-warn transition-colors hover:border-warn/50"
               >
                 <Inbox aria-hidden="true" className="size-4" />

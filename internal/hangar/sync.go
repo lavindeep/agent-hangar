@@ -527,7 +527,7 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 		if p.Origin == "found" {
 			err = ix.addFolder(p.source, p.Item)
 		} else {
-			_, err = ix.run(nil, "add", "-A", "--", p.Item)
+			err = ix.addItem(p.Item)
 		}
 		if err != nil {
 			return "", fmt.Errorf("couldn't record %s: %w", p.Item, err)

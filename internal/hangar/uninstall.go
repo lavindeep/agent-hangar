@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/lavindeep/agent-hangar/internal/gitx"
@@ -137,7 +138,13 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, path := range append(saves, ignored...) {
+	// localEdits already lists the ignored files in items.
+	for _, path := range ignored {
+		if !slices.Contains(saves, path) {
+			saves = append(saves, path)
+		}
+	}
+	for _, path := range saves {
 		if err := d.placer.SaveAs(filepath.Join(d.repo.Dir, filepath.FromSlash(path)), "library/"+path); err != nil {
 			return []string{fmt.Sprintf("couldn't back up %s from the library folder: %v.", path, err)}, nil
 		}

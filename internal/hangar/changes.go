@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
+	"github.com/lavindeep/agent-hangar/internal/place"
 )
 
 // ChangeID names a waiting change: the machine it is on and the library item it touches.
@@ -190,17 +192,33 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 			return err
 		}
 	}
+	// git clean leaves the files an ignore rule hides, such as a source record. They go
+	// too, so the item matches the library and an import can be tried again.
+	ignored, err := d.untracked(gitx.Cmd{}, p.Item)
+	if err != nil {
+		return err
+	}
+	for _, file := range ignored {
+		if err := os.Remove(d.libraryPath(file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it before you import the skill again", p.Item, file, err)
+		}
+	}
 	if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
 		return err
 	}
-	// git clean leaves a source record that an ignore rule hides. It goes too, so the
-	// import can be tried again.
-	if d.rev(d.head()+":"+p.Item) == "" {
-		record := filepath.Join(path, sourceFile)
-		if err := os.Remove(record); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it and its folder before you import the skill again", p.Item, record, err)
+	// Git keeps no folders, so the empty ones left in the item go here, deepest first.
+	var folders []string
+	filepath.WalkDir(path, func(full string, file fs.DirEntry, err error) error {
+		if err == nil && file.IsDir() {
+			if _, repo := os.Lstat(filepath.Join(full, ".git")); place.Ignored(file.Name()) || repo == nil {
+				return filepath.SkipDir
+			}
+			folders = append(folders, full)
 		}
-		os.Remove(path) // only when empty, so other ignored files stay
+		return nil
+	})
+	for i := len(folders) - 1; i >= 0; i-- {
+		os.Remove(folders[i]) // only when empty
 	}
 	edits, err := d.localEdits()
 	if err != nil {

@@ -140,7 +140,85 @@ func (d *Hangar) localEdits() ([]statusEntry, error) {
 		}
 		entries = append(entries, statusEntry{Path: path, Status: status})
 	}
+	listed := map[string]bool{}
+	for _, entry := range entries {
+		listed[entry.Path] = true
+	}
+	// git status leaves out the files an ignore rule hides, such as dist/ in
+	// ~/.config/git/ignore. A tool reads every file in a skill through its folder's link, so
+	// those wait for review too. Other items are linked one accepted file at a time.
+	files, err := d.untracked(gitx.Cmd{}, "skills")
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range files {
+		if !listed[path] {
+			entries = append(entries, statusEntry{Path: path, Status: "added"})
+		}
+	}
 	return entries, nil
+}
+
+// inRepository says whether a folder above rel, inside the library, is a repository of its
+// own. git lists the files in one below a folder it tracks, but can't add them.
+func (d *Hangar) inRepository(rel string) bool {
+	for dir := pathpkg.Dir(rel); dir != "."; dir = pathpkg.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(d.libraryPath(dir), ".git")); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// untracked lists the files under paths that the index c names doesn't track. In skills/,
+// no ignore rule hides one: not a .gitignore, info/exclude or a global ignore file. Clutter that
+// place.Ignored names, such as node_modules, is left out, and so is a folder that is a
+// repository of its own, which git can't add file by file.
+func (d *Hangar) untracked(c gitx.Cmd, paths ...string) ([]string, error) {
+	args := []string{"--literal-pathspecs", "ls-files", "-z", "--others", "--directory"}
+	// git names a folder of ignored files as one entry, so outside skills/ each file is
+	// listed on its own, with the owner's rules applied, as git status applies them.
+	if !slices.ContainsFunc(paths, func(p string) bool { return p == "skills" || strings.HasPrefix(p, "skills/") }) {
+		args = []string{"--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard"}
+	}
+	out, err := d.repo.Raw(c, append(append(args, "--"), paths...)...)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, entry := range strings.Split(string(out), "\x00") {
+		rel := strings.TrimSuffix(entry, "/")
+		if rel == "" || hasIgnoredPart(rel) || d.inRepository(rel) {
+			continue
+		}
+		if rel == entry {
+			files = append(files, rel)
+			continue
+		}
+		// git names a folder it tracks nothing in once, so its files are found here.
+		err := filepath.WalkDir(d.libraryPath(rel), func(full string, file fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if file.IsDir() {
+				if _, repo := os.Lstat(filepath.Join(full, ".git")); place.Ignored(file.Name()) || repo == nil {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			// git records only files and links, not a pipe or a device.
+			if !place.Ignored(file.Name()) && (file.Type().IsRegular() || file.Type()&fs.ModeSymlink != 0) {
+				inside, _ := filepath.Rel(d.repo.Dir, full)
+				files = append(files, filepath.ToSlash(inside))
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(files)
+	return files, nil
 }
 
 // advance moves the clone to a newer accepted commit. A path this machine has edited keeps
@@ -400,8 +478,30 @@ func (ix *index) close() {
 	os.Remove(ix.path + ".lock")
 }
 
+func (ix *index) cmd(stdin []byte) gitx.Cmd {
+	return gitx.Cmd{Env: []string{"GIT_INDEX_FILE=" + ix.path}, Stdin: stdin}
+}
+
 func (ix *index) run(stdin []byte, args ...string) (string, error) {
-	return ix.d.repo.RunWith(gitx.Cmd{Env: []string{"GIT_INDEX_FILE=" + ix.path}, Stdin: stdin}, args...)
+	return ix.d.repo.RunWith(ix.cmd(stdin), args...)
+}
+
+// addItem records item as it is in the clone. git add -A would leave out the files an ignore
+// rule hides, and fail when a rule hides the whole item.
+func (ix *index) addItem(item string) error {
+	if tracked, err := ix.run(nil, "--literal-pathspecs", "ls-files", "--", item); err != nil {
+		return err
+	} else if tracked != "" {
+		if _, err := ix.run(nil, "--literal-pathspecs", "add", "-u", "--", item); err != nil {
+			return err
+		}
+	}
+	files, err := ix.d.untracked(ix.cmd(nil), item)
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	_, err = ix.run([]byte(strings.Join(files, "\x00")), "--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul")
+	return err
 }
 
 // drop removes everything at or under path.

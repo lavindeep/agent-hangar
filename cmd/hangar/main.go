@@ -468,13 +468,26 @@ func initMachine(env hangar.Env, args []string) error {
 		if _, err := exec.LookPath("gh"); err != nil {
 			return errors.New("give the address of an empty private git repository: hangar init <address>. With the GitHub CLI installed, hangar init creates one for you")
 		}
-		out, err := exec.Command("gh", "repo", "create", "agent-hangar-library", "--private", "--description", "My agent setup, kept in step by Agent Hangar").CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("couldn't create a private GitHub repository named agent-hangar-library: %s. Create an empty private repository yourself and run: hangar init <address>", strings.TrimSpace(string(out)))
+		// gh prints the new address on stdout. Notices and errors go to stderr.
+		var said strings.Builder
+		create := exec.Command("gh", "repo", "create", "agent-hangar-library", "--private", "--description", "My agent setup, kept in step by Agent Hangar")
+		create.Stderr = &said
+		out, err := create.Output()
+		switch {
+		case err != nil && strings.Contains(said.String(), "already exists"):
+			return errors.New("your GitHub account already has a repository named agent-hangar-library, so you may already have a library. " +
+				"On a machine that has Agent Hangar, hangar status prints its address. Then run here: hangar init <address>")
+		case err != nil:
+			return fmt.Errorf("couldn't create a private GitHub repository named agent-hangar-library. The GitHub CLI said: %s\n"+
+				"Create an empty private repository yourself and run: hangar init <address>", strings.TrimSpace(said.String()))
 		}
 		fields := strings.Fields(string(out))
+		if len(fields) == 0 {
+			return errors.New("the GitHub CLI didn't print the address of agent-hangar-library. Find it with gh repo view agent-hangar-library --json url, then run: hangar init <address>")
+		}
 		address = fields[len(fields)-1]
 		fmt.Println("Created the private repository " + address)
+		fmt.Println("On each other machine, run: hangar init " + address)
 	}
 	d, err := hangar.Init(env, address, *name)
 	if err != nil {

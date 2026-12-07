@@ -176,6 +176,12 @@ export const foundBy = (change: Change, index: Index) =>
     }),
   );
 
+/** The targets other than the ones it was found on that read the library's instructions file a change would replace. */
+export const readersOf = (change: Change, index: Index) =>
+  [...index.targets]
+    .filter(([id, { target }]) => target.instructions === change.name && !change.liveOn.includes(id))
+    .map(([id]) => id);
+
 /** Where a change is live now and where a decision would send it. */
 export function whereSentence(change: Change, index: Index, now: number, checkedAt: string | null): string {
   const origin = machineName(change.machine, index);
@@ -199,7 +205,12 @@ export function whereSentence(change: Change, index: Index, now: number, checked
     const spread = others.length > 0 ? ` and sends it to ${otherNames}` : "";
     const instructions = change.kind === "instructions";
     const where = instructions ? ` in ${foundBy(change, index)}` : "";
-    return `${origin} has its own version of ${change.name}${where}, and the library has a different one. Using ${origin}'s version puts it in the library${spread}. Using the library's version replaces the copy on ${origin} and saves that copy to a backup first.${
+    const readers = instructions ? readersOf(change, index) : [];
+    const use =
+      readers.length > 0
+        ? `Using ${origin}'s version replaces ${change.name} for everything that reads it: ${places(readers, index).join("; ")}.`
+        : `Using ${origin}'s version puts it in the library${spread}.`;
+    return `${origin} has its own version of ${change.name}${where}, and the library has a different one. ${use} Using the library's version replaces the copy on ${origin} and saves that copy to a backup first.${
       instructions
         ? ` Adding it as a separate file puts ${origin}'s text in the library under its own name, read only by ${foundBy(change, index)} on ${origin}.`
         : ""

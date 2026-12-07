@@ -134,9 +134,9 @@ func reaches(states []machineState, from string, p pendingItem, kind, name strin
 			case kind == "manifest" || kind == "settings":
 				gets = true
 			case !p.InLibrary && kind == "instructions":
-				// The first instructions file becomes everyone's default. A later one stays
-				// with the targets it was found on until the owner assigns it.
-				gets = gets || m.Instructions.Default == ""
+				// With no default yet, default.md becomes everyone's. Any other stays with
+				// the targets it was found on until the owner assigns it.
+				gets = gets || (m.Instructions.Default == "" && name == "default.md")
 			case !p.InLibrary:
 				// New to the library, so it goes wherever its kind can go.
 				gets = gets || kind != "agent" || t.Tool == string(tools.Claude)

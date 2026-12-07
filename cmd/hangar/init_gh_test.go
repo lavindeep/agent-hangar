@@ -11,12 +11,17 @@ import (
 
 // ghStandIn is a gh for repo create. It makes a local bare repository and prints its address,
 // with an update notice on stderr as gh can. A taken file makes it refuse the way GitHub
-// refuses a name the account already has, and a silent file makes it print nothing.
+// refuses a name the account already has, a broken file makes it fail on its own config, and a
+// silent file makes it print nothing.
 const ghStandIn = `#!/bin/sh
 dir=$GH_STANDIN
 echo "$*" >> "$dir/calls"
 [ "$1 $2" = "repo create" ] || { echo "the stand-in doesn't know: $*" >&2; exit 1; }
 echo "A new release of gh is available: 2.0.0 → 3.0.0" >&2
+if [ -f "$dir/broken" ]; then
+	echo "failed to read configuration: open $dir/config already exists" >&2
+	exit 1
+fi
 if [ -f "$dir/taken" ]; then
 	echo "GraphQL: Name already exists on this account (createRepository)" >&2
 	exit 1
@@ -93,6 +98,14 @@ func TestInitWithoutAnAddressLeadsTheOtherMachinesToTheSameLibrary(t *testing.T)
 	_, err = second()
 	if err == nil || !strings.Contains(err.Error(), "hangar status") || strings.Contains(err.Error(), "Create an empty private repository") {
 		t.Errorf("a second machine should be sent to the library that exists, got: %v", err)
+	}
+	// Any other failure keeps the advice to make a repository, with gh's own words.
+	if err := os.WriteFile(filepath.Join(gh, "broken"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = second()
+	if err == nil || !strings.Contains(err.Error(), "failed to read configuration") || !strings.Contains(err.Error(), "Create an empty private repository") {
+		t.Errorf("another gh failure should keep the usual advice, got: %v", err)
 	}
 }
 

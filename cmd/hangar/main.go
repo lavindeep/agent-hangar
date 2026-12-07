@@ -474,18 +474,18 @@ func initMachine(env hangar.Env, args []string) error {
 		create.Stderr = &said
 		out, err := create.Output()
 		switch {
-		case err != nil && strings.Contains(said.String(), "already exists"):
+		case err != nil && strings.Contains(said.String(), "Name already exists on this account"):
 			return errors.New("your GitHub account already has a repository named agent-hangar-library, so you may already have a library. " +
 				"On a machine that has Agent Hangar, hangar status prints its address. Then run here: hangar init <address>")
 		case err != nil:
 			return fmt.Errorf("couldn't create a private GitHub repository named agent-hangar-library. The GitHub CLI said: %s\n"+
 				"Create an empty private repository yourself and run: hangar init <address>", strings.TrimSpace(said.String()))
 		}
-		fields := strings.Fields(string(out))
-		if len(fields) == 0 {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		address = strings.TrimSpace(lines[len(lines)-1])
+		if address == "" {
 			return errors.New("the GitHub CLI didn't print the address of agent-hangar-library. Find it with gh repo view agent-hangar-library --json url, then run: hangar init <address>")
 		}
-		address = fields[len(fields)-1]
 		fmt.Println("Created the private repository " + address)
 		fmt.Println("On each other machine, run: hangar init " + address)
 	}

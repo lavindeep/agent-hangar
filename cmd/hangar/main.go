@@ -827,29 +827,35 @@ func interactive() bool {
 	return err != nil || !os.SameFile(info, null)
 }
 
-// agentShell reports whether an agent tool started this command. Claude Code, Codex and
-// Antigravity each set one of these in the shells their agents run commands in, and Codex and
-// Antigravity can give such a shell a terminal.
-func agentShell() bool {
-	for _, name := range []string{"CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_AGENT"} {
-		if _, set := os.LookupEnv(name); set {
-			return true
+// agentTool names the agent tool that started this command, or returns "" when none did.
+// Claude Code, Codex and Antigravity each set one of these in the shells their agents run
+// commands in, and Codex and Antigravity can give such a shell a terminal.
+func agentTool() string {
+	for _, tool := range []struct{ variable, name string }{
+		{"CLAUDECODE", "Claude Code"}, {"CODEX_THREAD_ID", "Codex"}, {"ANTIGRAVITY_AGENT", "Antigravity"},
+	} {
+		if _, set := os.LookupEnv(tool.variable); set {
+			return tool.name
 		}
 	}
-	return false
+	return ""
 }
 
 // ownerOnly refuses a decision that belongs to the owner unless a person is at a terminal
 // that no agent tool started. This stops an agent that didn't mean harm.
 func ownerOnly(action string) error {
-	if agentShell() || !interactive() {
-		where := "at a terminal"
-		switch action {
-		case "accept", "rollback", "mode": // the dashboard has only these
-			where += " or in the dashboard"
-		}
-		return fmt.Errorf("%s is the owner's decision, so it needs a person %s. "+
-			"If you are an agent: tell the owner what is waiting, and do not look for another way to do this", action, where)
+	const forAgents = "If you are an agent: tell the owner what is waiting, and do not look for another way to do this"
+	dashboard := ""
+	switch action {
+	case "accept", "rollback", "mode": // the dashboard has only these
+		dashboard = " or in the dashboard"
+	}
+	if tool := agentTool(); tool != "" {
+		return fmt.Errorf("%s is the owner's decision, and this shell was started by %s, so it doesn't count as a person at a terminal. "+
+			"Run it in a terminal outside %s%s. %s", action, tool, tool, dashboard, forAgents)
+	}
+	if !interactive() {
+		return fmt.Errorf("%s is the owner's decision, so it needs a person at a terminal%s. %s", action, dashboard, forAgents)
 	}
 	return nil
 }

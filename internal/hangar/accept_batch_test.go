@@ -116,9 +116,10 @@ func TestTwoMachinesOwnInstructionsCanBothBeAddedAsSeparateFiles(t *testing.T) {
 	b := w.machine("beta", map[string]string{".claude/CLAUDE.md": "Beta's rules.\n"})
 	c := w.machine("gamma", map[string]string{".claude/CLAUDE.md": "Gamma's rules.\n"})
 	a.sync()
-	a.must(a.AcceptSeparate([]string{ChangeID(b.MachineID(), "instructions/default.md"), ChangeID(c.MachineID(), "instructions/default.md")}, nil))
+	fromBeta, fromGamma := ChangeID(b.MachineID(), "instructions/default.md"), ChangeID(c.MachineID(), "instructions/default.md")
+	a.must(a.AcceptSeparate([]string{fromBeta, fromGamma, fromBeta}, nil))
 	files := run(t, w.remote, "git", "ls-tree", "--name-only", "main", "instructions/")
-	if !strings.Contains(files, "beta-claude.md") || !strings.Contains(files, "gamma-claude.md") {
+	if files != "instructions/beta-claude.md\ninstructions/default.md\ninstructions/gamma-claude.md" {
 		t.Fatalf("both machines' files should be in the library:\n%s", files)
 	}
 }

@@ -380,18 +380,19 @@ func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bo
 	}
 	defer release()
 	var picks []pick
-	from := map[string]string{}
+	seen, items := map[string]bool{}, map[string]bool{}
 	for _, id := range ids {
 		machine, item, err := splitChangeID(id)
 		if err != nil {
 			return err
 		}
-		if other, twice := from[item]; twice && other == machine {
+		if seen[id] {
 			continue
-		} else if twice && !separate {
+		}
+		if items[item] && !separate {
 			return fmt.Errorf("%s has more than one change in this selection, so nothing was accepted. Accept one of them, then look at the others again", item)
 		}
-		from[item] = machine
+		seen[id], items[item] = true, true
 		picks = append(picks, pick{machine, item, versions[id]})
 	}
 	if err := d.accept(picks, Owner, separate); err != nil {

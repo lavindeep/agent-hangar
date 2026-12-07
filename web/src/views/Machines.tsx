@@ -1,6 +1,6 @@
 import { ChevronRight, CircleAlert, Clock, Cpu, HardDrive, Inbox, Link, Monitor, Moon, RotateCcw, Send, Tag as TagIcon } from "lucide-react";
 import { useLayoutEffect } from "react";
-import type { Machine } from "../api/types";
+import type { Machine, Target } from "../api/types";
 import { Tag } from "../components/Tag";
 import { PaneHeader } from "../components/TwoPane";
 import { Ago, Button, Chip, Direction } from "../components/ui";
@@ -215,8 +215,11 @@ function MachineSection({ machine }: { machine: Machine }) {
           <tbody>
             {machine.targets.map((target) => {
               // The items it reads its own copy of. A report from an older version names only the waiting ones.
-              const waiting = overview.changes.filter((change) => change.origin === "found" && change.liveOn.includes(target.id));
-              const items = [...new Set([...target.own, ...waiting.map((change) => change.item)])];
+              const items =
+                target.own ??
+                overview.changes
+                  .filter((change) => change.origin === "found" && change.liveOn.includes(target.id))
+                  .map((change) => change.item);
               const own = (root: string) => items.filter((item) => item.startsWith(`${root}/`));
               const [ownInstructions, ownSkills, ownAgents] = [own("instructions"), own("skills"), own("agents")];
               return (
@@ -236,15 +239,15 @@ function MachineSection({ machine }: { machine: Machine }) {
                     ) : (
                       ownInstructions.length === 0 && <span className="text-faint">None</span>
                     )}
-                    <Own items={ownInstructions} machine={machine} target={target.id} />
+                    <Own items={ownInstructions} target={target} />
                   </td>
                   <td data-label="Skills">
                     {(target.skills.length > 0 || ownSkills.length === 0) && <Names names={target.skills} one="skill" />}
-                    <Own items={ownSkills} machine={machine} target={target.id} />
+                    <Own items={ownSkills} target={target} />
                   </td>
                   <td data-label="Subagents">
                     {(target.agents.length > 0 || ownAgents.length === 0) && <Names names={target.agents} one="subagent" />}
-                    <Own items={ownAgents} machine={machine} target={target.id} />
+                    <Own items={ownAgents} target={target} />
                   </td>
                 </tr>
               );
@@ -293,13 +296,13 @@ function StepSentence({ machine, away, head }: { machine: Machine; away: boolean
 }
 
 /** A tool's own copies, each marked as waiting for a decision, kept on this machine, or neither. */
-function Own({ items, machine, target }: { items: string[]; machine: Machine; target: string }) {
+function Own({ items, target }: { items: string[]; target: Target }) {
   const { overview } = useHangar();
   if (items.length === 0) return null;
   return (
     <ul className="text-sm">
       {items.map((item) => {
-        const change = overview.changes.find((each) => each.item === item && each.liveOn.includes(target));
+        const change = overview.changes.find((each) => each.item === item && each.liveOn.includes(target.id));
         const name = change?.name ?? item.replace(/^agents\/(.+)\.md$/, "$1").split("/").at(-1);
         return (
           <li key={item}>
@@ -311,7 +314,7 @@ function Own({ items, machine, target }: { items: string[]; machine: Machine; ta
               name
             )}
             <span className="text-faint">
-              , own version{change ? " waiting" : machine.kept.includes(item) ? " kept here" : ""}
+              , own version{change ? " waiting" : target.kept.includes(item) ? " kept here" : ""}
             </span>
           </li>
         );

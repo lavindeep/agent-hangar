@@ -47,7 +47,9 @@ type Target struct {
 	Agents       []string `json:"agents"`
 	// Own lists library paths of the items this target reads a copy of its own of: one that
 	// waits for a decision, one kept on this machine, or one that matches what the library has.
-	Own []string `json:"own"`
+	// Null in a report from an older version. Kept lists those this machine keeps.
+	Own  []string `json:"own"`
+	Kept []string `json:"kept"`
 }
 
 type FileChange struct {

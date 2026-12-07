@@ -165,8 +165,10 @@ type placement struct {
 	Instructions string
 	Skills       []string
 	Agents       []string
-	// Own lists the items this target reads a copy of its own of, not the library's.
-	Own []string
+	// Own lists the items this target reads a copy of its own of, not the library's. Kept lists
+	// those this machine keeps.
+	Own  []string
+	Kept []string
 }
 
 // found is a real file or folder in a tool's config folder that did not come from the library.
@@ -226,14 +228,18 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			result.LeftAlone = append(result.LeftAlone, note)
 		}
 	}
-	ownBy := map[string][]string{}
+	ownBy, keptBy := map[string][]string{}, map[string][]string{}
 	own := func(item string, t target, path string) {
 		file := path
 		if strings.HasPrefix(item, "skills/") {
 			file = filepath.Join(path, "SKILL.md")
 		}
-		if !d.placer.Owns(path) && ownFile(path, file) && !slices.Contains(ownBy[t.ID], item) {
-			ownBy[t.ID] = append(ownBy[t.ID], item)
+		if d.placer.Owns(path) || !readable(file) || slices.Contains(ownBy[t.ID], item) {
+			return
+		}
+		ownBy[t.ID] = append(ownBy[t.ID], item)
+		if kept(item, t, path) {
+			keptBy[t.ID] = append(keptBy[t.ID], item)
 		}
 	}
 	foundAt := map[string]int{}
@@ -285,6 +291,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		case place.Linked, place.Inside:
 			return true
 		case place.Foreign:
+			own(item, t, dest)
 			problem("%s links to %s, not Agent Hangar, so Agent Hangar left it alone. Remove that link to let Agent Hangar manage it.",
 				d.placer.Show(dest), place.LinkTarget(dest))
 			return false
@@ -344,6 +351,13 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			}
 			if blocked := d.placer.ForeignParent(t.Dir, filepath.Join(group.dir, "x")); blocked != "" {
 				problem("%s links to %s, so Agent Hangar won't write into it.", d.placer.Show(blocked), place.LinkTarget(blocked))
+				// The tool still reads what is in there.
+				entries, _ := os.ReadDir(group.dir)
+				for _, entry := range entries {
+					if name := entry.Name(); !place.Ignored(name) && (group.isFolder || strings.HasSuffix(name, ".md")) {
+						own(group.root+"/"+name, t, filepath.Join(group.dir, name))
+					}
+				}
 				continue
 			}
 			wanted := map[string]bool{}
@@ -380,7 +394,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				addFound(item, path, inLibrary, t)
 			}
 		}
-		p.Own = ownBy[t.ID]
+		p.Own, p.Kept = ownBy[t.ID], keptBy[t.ID]
 		result.Placements = append(result.Placements, p)
 	}
 	sort.Slice(result.Found, func(a, b int) bool { return result.Found[a].Item < result.Found[b].Item })
@@ -403,6 +417,17 @@ func ownFile(item, file string) bool {
 		return realFile(file)
 	}
 	info, err := os.Stat(file)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// readable reports whether path opens for reading as a regular file, following links.
+func readable(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
 	return err == nil && info.Mode().IsRegular()
 }
 

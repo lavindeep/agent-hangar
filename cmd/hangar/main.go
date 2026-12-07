@@ -641,8 +641,6 @@ func status(d *hangar.Hangar) error {
 		}
 		fmt.Printf("%-28s %-8s %-18s seen %s\n", name, machine.OS, state, ago(machine.SeenAt))
 		for _, target := range machine.Targets {
-			// A tool reads its own copy of some items: one waiting for a decision, one kept here, or one
-			// that matches the library. A report from an older version names only the waiting ones.
 			own := ownItems(overview.Changes, target)
 			var waits, kept, other []string
 			for _, item := range own {
@@ -651,7 +649,7 @@ func status(d *hangar.Hangar) error {
 					return change.Item == item && slices.Contains(change.LiveOn, target.ID)
 				}):
 					waits = append(waits, item)
-				case slices.Contains(machine.Kept, item):
+				case slices.Contains(target.Kept, item):
 					kept = append(kept, item)
 				default:
 					other = append(other, item)
@@ -696,11 +694,15 @@ func status(d *hangar.Hangar) error {
 	return nil
 }
 
-// ownItems lists the items a target reads its own copy of, with the found changes that name it.
+// ownItems lists the items a target reads its own copy of. A report from an older version
+// doesn't list them, so its found changes stand in.
 func ownItems(changes []api.Change, target api.Target) []string {
-	items := slices.Clone(target.Own)
+	if target.Own != nil {
+		return target.Own
+	}
+	var items []string
 	for _, change := range changes {
-		if change.Origin == "found" && slices.Contains(change.LiveOn, target.ID) && !slices.Contains(items, change.Item) {
+		if change.Origin == "found" && slices.Contains(change.LiveOn, target.ID) {
 			items = append(items, change.Item)
 		}
 	}

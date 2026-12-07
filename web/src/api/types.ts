@@ -65,10 +65,12 @@ export interface Target {
   agents: string[];
   /**
    * Library paths of the items this target reads a copy of its own of: one that waits for a
-   * decision, one kept on this machine, or one that matches the library. Empty in a report from an
+   * decision, one kept on this machine, or one that matches the library. Null in a report from an
    * older version.
    */
-  own: string[];
+  own: string[] | null;
+  /** The items in own that this machine keeps. */
+  kept: string[];
 }
 
 /** A difference between one machine and the library that waits for a decision. */

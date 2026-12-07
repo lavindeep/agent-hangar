@@ -190,17 +190,23 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 			return err
 		}
 	}
-	if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
+	// git clean leaves the files an ignore rule hides, such as a source record. They go
+	// too, so the item matches the library and an import can be tried again.
+	ignored, err := d.ignoredFiles(p.Item)
+	if err != nil {
 		return err
 	}
-	// git clean leaves a source record that an ignore rule hides. It goes too, so the
-	// import can be tried again.
-	if d.rev(d.head()+":"+p.Item) == "" {
-		record := filepath.Join(path, sourceFile)
-		if err := os.Remove(record); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it and its folder before you import the skill again", p.Item, record, err)
+	for _, file := range ignored {
+		full := filepath.Join(d.repo.Dir, filepath.FromSlash(file))
+		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it before you import the skill again", p.Item, file, err)
 		}
-		os.Remove(path) // only when empty, so other ignored files stay
+		// Git keeps no empty folders, so the ones this leaves empty in the item go here.
+		for dir := filepath.Dir(full); strings.HasPrefix(dir+string(filepath.Separator), path+string(filepath.Separator)) && os.Remove(dir) == nil; dir = filepath.Dir(dir) {
+		}
+	}
+	if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
+		return err
 	}
 	edits, err := d.localEdits()
 	if err != nil {

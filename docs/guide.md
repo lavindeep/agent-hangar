@@ -118,7 +118,7 @@ The link can point at any branch, tag or commit, so a GitHub permalink works too
 
 In the dashboard, **Import** also takes a skill folder, an instructions file, or a subagent from your computer. A browser doesn't say which files are runnable, so on Linux and macOS a dropped file that starts with `#!` is made runnable. In auto mode, Agent Hangar accepts these like your own edits, once they pass every check and have not changed for 30 seconds.
 
-Either way, Agent Hangar leaves out the skill's `.gitignore` files, so their rules can't hide files from your review.
+Either way, Agent Hangar leaves out the skill's `.gitignore` files, so their rules can't hide files from your review. Your own git ignore rules can't hide them either, such as `dist/` in `~/.config/git/ignore` or a `.gitignore` at the top of your library.
 
 ## Share settings
 

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/lavindeep/agent-hangar/internal/gitx"
@@ -137,7 +138,13 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, path := range append(saves, ignored...) {
+	// localEdits already lists the ignored files in items.
+	for _, path := range ignored {
+		if !slices.Contains(saves, path) {
+			saves = append(saves, path)
+		}
+	}
+	for _, path := range saves {
 		if err := d.placer.SaveAs(filepath.Join(d.repo.Dir, filepath.FromSlash(path)), "library/"+path); err != nil {
 			return []string{fmt.Sprintf("couldn't back up %s from the library folder: %v.", path, err)}, nil
 		}
@@ -190,11 +197,12 @@ func (d *Hangar) removeReports() error {
 	return err
 }
 
-// ignoredFiles lists the files git ignores in the clone, such as notes the owner keeps out
-// of the library with a .gitignore. The clutter in excludes is left out.
-func (d *Hangar) ignoredFiles() ([]string, error) {
+// ignoredFiles lists the files git ignores in the clone, or under paths, such as notes the
+// owner keeps out of the library with a .gitignore. The clutter in excludes is left out.
+func (d *Hangar) ignoredFiles(paths ...string) ([]string, error) {
 	list := func(rules ...string) (map[string]bool, error) {
-		out, err := d.repo.Raw(gitx.Cmd{}, append([]string{"ls-files", "-z", "--others", "--ignored"}, rules...)...)
+		args := append([]string{"--literal-pathspecs", "ls-files", "-z", "--others", "--ignored"}, rules...)
+		out, err := d.repo.Raw(gitx.Cmd{}, append(append(args, "--"), paths...)...)
 		files := map[string]bool{}
 		for _, path := range strings.Split(string(out), "\x00") {
 			if path != "" {

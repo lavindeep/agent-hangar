@@ -140,6 +140,15 @@ func (d *Hangar) localEdits() ([]statusEntry, error) {
 		}
 		entries = append(entries, statusEntry{Path: path, Status: status})
 	}
+	// An ignore rule from outside an item, such as dist/ in ~/.config/git/ignore, must not
+	// hide a file in it from review.
+	ignored, err := d.ignoredFiles(contentRoots...)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range ignored {
+		entries = append(entries, statusEntry{Path: path, Status: "added"})
+	}
 	return entries, nil
 }
 
@@ -402,6 +411,16 @@ func (ix *index) close() {
 
 func (ix *index) run(stdin []byte, args ...string) (string, error) {
 	return ix.d.repo.RunWith(gitx.Cmd{Env: []string{"GIT_INDEX_FILE=" + ix.path}, Stdin: stdin}, args...)
+}
+
+// addIgnored adds the files under item that git's ignore rules leave out of git add.
+func (ix *index) addIgnored(item string) error {
+	ignored, err := ix.d.ignoredFiles(item)
+	if err != nil || len(ignored) == 0 {
+		return err
+	}
+	_, err = ix.run([]byte(strings.Join(ignored, "\x00")), "--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul")
+	return err
 }
 
 // drop removes everything at or under path.

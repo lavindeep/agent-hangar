@@ -78,10 +78,18 @@ func sharingWorld(t *testing.T) (env hangar.Env, d *hangar.Hangar, tailscaleDir,
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	useApp(t, filepath.Join(root, "no Tailscale app"))
 	t.Setenv("TAILSCALE_STANDIN", tailscaleDir)
 	write(t, filepath.Join(tailscaleDir, "status.json"), `{"BackendState": "Running", "Self": {"DNSName": "Box.tail1234.ts.net."}}`)
 	write(t, filepath.Join(tailscaleDir, "serve.json"), `{}`)
 	return env, d, tailscaleDir, port
+}
+
+// useApp stands path in for the Tailscale app for macOS, so a test never runs the real one.
+func useApp(t *testing.T, path string) {
+	before := tailscaleApp
+	tailscaleApp = path
+	t.Cleanup(func() { tailscaleApp = before })
 }
 
 func read(t *testing.T, path string) string {
@@ -346,6 +354,7 @@ func TestAChangeToPairingsWaitsForTheOtherAndKeepsIt(t *testing.T) {
 // Tailscale forwards is lost before the owner can fix the typo and try again.
 func TestNoChangeReplacesAConfigItCannotRead(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
+	useApp(t, filepath.Join(t.TempDir(), "no Tailscale app"))
 	for _, broken := range []string{
 		`{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 4747},}`,
 		`{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": "8443", "port": 4747}}`,
@@ -363,5 +372,36 @@ func TestNoChangeReplacesAConfigItCannotRead(t *testing.T) {
 		if got := read(t, configPath(env)); got != broken {
 			t.Errorf("config.json is now %s", got)
 		}
+	}
+}
+
+// The Tailscale app for macOS puts no tailscale on PATH until the owner chooses Install CLI.
+func TestShareUsesTheMacAppWhenPATHHasNoTailscale(t *testing.T) {
+	env, d, tailscaleDir, _ := sharingWorld(t)
+	app := filepath.Join(t.TempDir(), "Tailscale")
+	if err := os.WriteFile(app, []byte(standIn), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	useApp(t, app)
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.Symlink(cat, filepath.Join(bin, "cat")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+
+	if err := share(env, d, nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if calls := read(t, filepath.Join(tailscaleDir, "calls")); !strings.Contains(calls, "serve --bg --https=443") {
+		t.Errorf("share didn't reach Tailscale through the app:\n%s", calls)
+	}
+	write(t, filepath.Join(tailscaleDir, "serve.json"), "not json")
+	want := app + " serve --https=443 --set-path=/ off"
+	if err := stopSharing(env, io.Discard); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("share --off should name the app's command to run by hand, %q, got %v", want, err)
 	}
 }

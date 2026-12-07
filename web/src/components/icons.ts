@@ -36,7 +36,7 @@ export const isSidebarKey = (event: KeyboardEvent) =>
 /** Whether a key event is the main-action shortcut as `mainKey` shows it, typed outside a field. */
 export const isMainKey = (event: KeyboardEvent) =>
   event.key === "Enter" &&
-  (mac ? event.metaKey : event.ctrlKey) &&
+  (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
   !event.shiftKey &&
   !event.altKey &&
   !typing(event);

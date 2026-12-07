@@ -73,18 +73,18 @@ Each tool keeps a real copy of every file it reads, Agent Hangar's hooks leave e
 
 ## Let an agent set it up
 
-You can ask an agent to do the setup, such as with "Set up Agent Hangar on my machines by following the 'Let an agent set it up' section of github.com/lavindeep/agent-hangar". Setup adds Agent Hangar's hooks to each tool. Each machine's first sync uploads the files it already has to your repository, for you to review, so the repository must be private.
+You can ask an agent to do the setup, such as with "Set up Agent Hangar on my machines by following the 'Let an agent set it up' section of github.com/lavindeep/agent-hangar". Setup adds Agent Hangar's hooks to each tool it finds. Each machine's first sync uploads its instructions, skills, and subagents to your repository for you to review, so the repository must be private.
 
 If you are an agent doing this setup for the owner:
 
 1. On each machine, install `hangar` as [Install](#install) says.
-2. On the first machine, run `hangar init`, or `hangar init <address>` with an empty private repository.
-3. On each other machine, run `hangar init <address>` with the address that `hangar status` prints on the first machine.
+2. On the first machine, run `hangar init`. To use a repository the owner already has, first confirm with them that it is empty and private, then run `hangar init <address>`.
+3. On each other machine, run `hangar init <address>` with the address the first machine used. If `hangar init` created the repository, `hangar status` on the first machine prints its address.
 4. On each machine, run `hangar status` and `hangar changes`.
 
-Stop and ask the owner when git can't reach the repository from a machine: they sign in with `gh auth login` or add an SSH key. Never put a token in the address, because `hangar status` prints it. On Windows, stop until the owner turns on Developer Mode. After `hangar init`, every file that waits is the owner's to decide. Don't run `discard` or `keep`, or the owner's commands `accept`, `rollback`, `mode`, `share`, `pair`, `unpair` and `uninstall`, on this machine or on another one over ssh.
+Stop and ask the owner when git can't reach the repository from a machine: they sign in with `gh auth login` or add an SSH key. Never put a token in the address, because Agent Hangar saves the address in plain text on the machine. On Windows, stop until the owner turns on Developer Mode. After `hangar init`, every file that waits is the owner's to decide. Don't run `discard` or `keep`, or the owner's commands `accept`, `rollback`, `mode review`, `mode auto`, `share`, `pair`, `unpair` and `uninstall`, on this machine or on another one over ssh.
 
-Then tell the owner the library's address and that the repository is private, what waits on which machine from `hangar changes`, and that nothing has reached another machine's tools yet. They review it with `hangar open`, or with `hangar accept` in a terminal they opened themselves.
+Then tell the owner the library's address and that the repository is private, and what waits on which machine from `hangar changes`. Nothing that waits has reached another machine's tools. The owner reviews it with `hangar open`, or in a terminal they opened themselves with `hangar changes` and `hangar accept <number>`.
 
 ## "So what's the catch?"
 

@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -318,6 +319,11 @@ func (d *Hangar) mustBeNew(item string) error {
 		}
 	}
 	if _, err := os.Lstat(d.libraryPath(item)); err == nil {
+		// A rollback leaves what the library never held, such as a .venv, in the folder.
+		edits, err := d.localEdits()
+		if err == nil && strings.HasPrefix(item, "skills/") && !slices.ContainsFunc(edits, func(e statusEntry) bool { return itemOf(e.Path) == item }) {
+			return fmt.Errorf("%s's folder still holds files left from before, such as a .venv, and nothing in it waits for review. Delete %s, then import the skill again", item, d.libraryPath(item))
+		}
 		return fmt.Errorf("%s is already waiting for your review on this machine", item)
 	}
 	// An import writes files. The folder they go in must be the clone's own, not a link

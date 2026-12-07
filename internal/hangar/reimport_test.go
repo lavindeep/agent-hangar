@@ -86,3 +86,22 @@ func TestAnImportThroughALinkedSkillsFolderSaysNothingAboutDeleting(t *testing.T
 		t.Fatalf("the import should refuse without advice to delete, got %v", err)
 	}
 }
+
+// A leftover .venv that is a link still counts as a leftover, as review leaves it out.
+func TestAnImportAfterALinkedVenvNamesTheLeftoverFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need Developer Mode on Windows")
+	}
+	a := newWorld(t).library()
+	a.must(a.ImportFiles("skill", "tool", toolSkill))
+	a.sync()
+	folder := filepath.Join(a.Folder(), "skills", "tool")
+	a.must(os.Symlink(t.TempDir(), filepath.Join(folder, ".venv")))
+	a.must(a.Discard([]string{ChangeID(a.MachineID(), "skills/tool")}, nil))
+	a.must(os.MkdirAll(folder, 0o755))
+	a.must(os.Symlink(t.TempDir(), filepath.Join(folder, ".venv")))
+	a.sync()
+	if err := a.ImportFiles("skill", "tool", toolSkill); err == nil || !strings.Contains(err.Error(), "still here from before") {
+		t.Fatalf("the import should name the leftover folder, got %v", err)
+	}
+}

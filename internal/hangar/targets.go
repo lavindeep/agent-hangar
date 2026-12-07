@@ -325,13 +325,18 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			}
 		} else if d.placer.Owns(dest) {
 			os.Remove(dest)
-		} else if ownFile(dest, dest) && !blank(dest) && err == nil {
+		} else if ownFile(dest, dest) && !blank(dest) {
 			// A link is named by the file it points at, so a kept file moved behind one keeps its name.
 			named := dest
 			if resolved, err := filepath.EvalSymlinks(dest); err == nil {
 				named = resolved
 			}
-			addFound(d.proposeInstructions(lib, t, named, result.Found), dest, false, t)
+			item := d.proposeInstructions(lib, t, named, result.Found)
+			if err != nil {
+				own(item, t, dest) // which file this tool gets is the owner's to settle first
+			} else {
+				addFound(item, dest, false, t)
+			}
 		}
 
 		// Skills and subagents.
@@ -354,8 +359,13 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				// The tool still reads what is in there.
 				entries, _ := os.ReadDir(group.dir)
 				for _, entry := range entries {
-					if name := entry.Name(); !place.Ignored(name) && (group.isFolder || strings.HasSuffix(name, ".md")) {
-						own(group.root+"/"+name, t, filepath.Join(group.dir, name))
+					name, path := entry.Name(), filepath.Join(group.dir, entry.Name())
+					switch {
+					case place.Ignored(name) || !group.isFolder && !strings.HasSuffix(name, ".md"):
+					case d.placer.Owns(path):
+						*group.placed = append(*group.placed, strings.TrimSuffix(name, ".md"))
+					default:
+						own(group.root+"/"+name, t, path)
 					}
 				}
 				continue
@@ -378,6 +388,10 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				if wanted[name] || place.Ignored(name) || place.SameAsKept(group.dir, name, wanted) {
 					continue
 				}
+				item := group.root + "/" + name
+				if group.isFolder || strings.HasSuffix(name, ".md") {
+					own(item, t, path)
+				}
 				if group.isFolder {
 					if !ownFile(path, filepath.Join(path, "SKILL.md")) {
 						continue
@@ -385,9 +399,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				} else if !strings.HasSuffix(name, ".md") || !ownFile(path, path) {
 					continue
 				}
-				item := group.root + "/" + name
 				inLibrary := group.names[name]
-				own(item, t, path)
 				if inLibrary && place.SameContent(path, d.libraryPath(item)) {
 					continue // a copy of something the library sends elsewhere
 				}
@@ -420,15 +432,16 @@ func ownFile(item, file string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// readable reports whether path opens for reading as a regular file, following links.
+// readable reports whether path is a regular file, following links, that opens for reading.
 func readable(path string) bool {
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return false
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	return err == nil && info.Mode().IsRegular()
+	return file.Close() == nil
 }
 
 func blank(path string) bool {

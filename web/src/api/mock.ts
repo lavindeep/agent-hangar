@@ -300,6 +300,13 @@ function initialState(now: number) {
       version: "3fdba35f04dc",
     },
   ];
+  // Each tool reads its own copy of what it found. old-thinkpad runs an older version, whose report doesn't list them.
+  for (const change of changes.filter((each) => each.origin === "found")) {
+    for (const target of machines.flatMap((machine) => machine.targets)) {
+      if (change.liveOn.includes(target.id)) target.own?.push(change.item);
+    }
+  }
+  for (const target of machines.find((machine) => machine.id === THINKPAD)?.targets ?? []) target.own = null;
 
   const history: HistoryEntry[] = [
     {
@@ -864,14 +871,22 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
     for (const target of machine.targets) target.kept = target.kept.filter((item) => !items.includes(item));
   };
 
-  const drop = (change: Change) => {
+  // A decided change is no longer its tools' own copy, unless it is kept there.
+  const drop = (change: Change, keep = false) => {
     state.changes = state.changes.filter((other) => other !== change);
+    const machine = state.machines.find((each) => each.id === change.machine);
+    for (const target of machine?.targets ?? []) {
+      if (!change.liveOn.includes(target.id)) continue;
+      if (keep) target.kept.push(change.item);
+      else if (target.own) target.own = target.own.filter((item) => item !== change.item);
+    }
+    if (keep) machine?.kept.push(change.item);
   };
 
   // A decision about another machine waits until that machine reports.
   const send = (decided: Decided[], request: NonNullable<Change["request"]>) => {
     for (const change of take(decided)) {
-      if (change.machine === state.self) drop(change);
+      if (change.machine === state.self) drop(change, request === "keep-local");
       else change.request = request;
     }
     return state;

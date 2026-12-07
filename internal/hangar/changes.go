@@ -206,19 +206,27 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 	if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
 		return err
 	}
-	// Git keeps no folders, so the empty ones left in the item go here, deepest first.
-	var folders []string
-	filepath.WalkDir(path, func(full string, file fs.DirEntry, err error) error {
-		if err == nil && file.IsDir() {
-			if _, repo := os.Lstat(filepath.Join(full, ".git")); place.Ignored(file.Name()) || repo == nil {
-				return filepath.SkipDir
-			}
-			folders = append(folders, full)
+	// An item the library doesn't have goes whole, with what git leaves such as a .venv, so
+	// it can be imported again. It is saved above.
+	if d.rev(d.head()+":"+p.Item) == "" {
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("%s was discarded and saved in the backup, but some of its folder is still there (%w). Delete %s before you import it again", p.Item, err, path)
 		}
-		return nil
-	})
-	for i := len(folders) - 1; i >= 0; i-- {
-		os.Remove(folders[i]) // only when empty
+	} else {
+		// Git keeps no folders, so the empty ones left in the item go here, deepest first.
+		var folders []string
+		filepath.WalkDir(path, func(full string, file fs.DirEntry, err error) error {
+			if err == nil && file.IsDir() {
+				if _, repo := os.Lstat(filepath.Join(full, ".git")); place.Ignored(file.Name()) || repo == nil {
+					return filepath.SkipDir
+				}
+				folders = append(folders, full)
+			}
+			return nil
+		})
+		for i := len(folders) - 1; i >= 0; i-- {
+			os.Remove(folders[i]) // only when empty
+		}
 	}
 	edits, err := d.localEdits()
 	if err != nil {

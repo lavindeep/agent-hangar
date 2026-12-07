@@ -304,12 +304,22 @@ func (d *Hangar) advance(to string, l *local) error {
 			continue
 		}
 		saved[item] = true
+		linked := false
 		for _, dest := range d.destinations(item, *l) {
 			if d.placer.Inspect(dest, d.libraryPath(item)) != place.Linked {
 				continue
 			}
 			if err := d.placer.SaveLinked(dest); err != nil {
 				return fmt.Errorf("the library no longer has %s, and %s couldn't be backed up before it goes: %w", item, d.placer.Show(dest), err)
+			}
+			linked = true
+		}
+		// The item's folder goes whole below, with what git leaves, such as a .venv, so the
+		// item can be imported again. A tool's link saved it already, and otherwise it is
+		// saved here.
+		if _, err := os.Lstat(d.libraryPath(item)); err == nil && !linked {
+			if err := d.placer.SaveAs(d.libraryPath(item), "removed/"+item); err != nil {
+				return fmt.Errorf("the library no longer has %s, and its folder here couldn't be backed up before it goes: %w", item, err)
 			}
 		}
 	}
@@ -350,6 +360,11 @@ func (d *Hangar) advance(to string, l *local) error {
 			if info, err := os.Lstat(dir); err != nil || !info.IsDir() || os.Remove(dir) != nil {
 				break
 			}
+		}
+	}
+	for item := range saved {
+		if err := os.RemoveAll(d.libraryPath(item)); err != nil {
+			return undo(err)
 		}
 	}
 	if paths.Len() > 0 {

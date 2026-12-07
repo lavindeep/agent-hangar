@@ -871,9 +871,16 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
     for (const target of machine.targets) target.kept = target.kept.filter((item) => !items.includes(item));
   };
 
-  // A machine runs an offer by putting each kept file back in Changes. The mock keeps only skills.
+  // Kept changes, so an offer puts the same files and checks back. Others become a plain skill.
+  const keptChanges = new Map<string, Change>();
+  // A machine runs an offer by putting each kept file back in Changes.
   const reoffer = (machine: Machine, items: string[]) => {
     for (const item of items) {
+      const before = keptChanges.get(`${machine.id}:${item}`);
+      if (before) {
+        state.changes.push({ ...before, since: new Date().toISOString(), version: commitId() });
+        continue;
+      }
       const name = item.split("/").at(-1) ?? item;
       const id = `${machine.id}:${item}`;
       changeDiffs[id] = {
@@ -911,6 +918,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
       else if (target.own) target.own = target.own.filter((item) => item !== change.item);
     }
     if (keep) machine?.kept.push(change.item);
+    if (keep) keptChanges.set(`${change.machine}:${change.item}`, change);
   };
 
   // A decision about another machine waits until that machine reports.

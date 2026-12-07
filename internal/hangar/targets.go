@@ -233,6 +233,11 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	if resolved, err := filepath.EvalSymlinks(library); err == nil {
 		library = resolved
 	}
+	// A folder linked into the library reads the library's file, not one of its own.
+	fromLibrary := func(file string) bool {
+		resolved, err := filepath.EvalSymlinks(file)
+		return err == nil && within(resolved, library)
+	}
 	own := func(item string, t target, path string) {
 		file := path
 		if strings.HasPrefix(item, "skills/") {
@@ -241,8 +246,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		if d.placer.Owns(path) || !readable(file) || slices.Contains(ownBy[t.ID], item) {
 			return
 		}
-		// A folder linked into the library reads the library's file, not one of its own.
-		if resolved, err := filepath.EvalSymlinks(file); err == nil && within(resolved, library) {
+		if fromLibrary(file) {
 			return
 		}
 		ownBy[t.ID] = append(ownBy[t.ID], item)
@@ -331,6 +335,8 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		if file != "" {
 			if link(t, dest, "instructions/"+file) {
 				p.Instructions = file
+			} else if rel, err := filepath.Rel(filepath.Join(d.placer.Library, "instructions"), place.LinkTarget(dest)); err == nil && d.placer.Owns(dest) && readable(dest) && !strings.HasPrefix(rel, "..") {
+				p.Instructions = filepath.ToSlash(rel) // another target's library file in a folder they share
 			}
 		} else if d.placer.Owns(dest) {
 			os.Remove(dest)
@@ -375,7 +381,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 					}
 					switch {
 					case place.Ignored(name) || !group.isFolder && !strings.HasSuffix(name, ".md"):
-					case d.placer.Owns(path):
+					case d.placer.Owns(path) || fromLibrary(file):
 						if readable(file) {
 							*group.placed = append(*group.placed, strings.TrimSuffix(name, ".md"))
 						}
@@ -404,7 +410,17 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 					continue
 				}
 				item := group.root + "/" + name
-				if group.isFolder || strings.HasSuffix(name, ".md") {
+				file := path
+				if group.isFolder {
+					file = filepath.Join(path, "SKILL.md")
+				}
+				switch {
+				case !group.isFolder && !strings.HasSuffix(name, ".md"):
+				case fromLibrary(file):
+					if readable(file) {
+						*group.placed = append(*group.placed, strings.TrimSuffix(name, ".md"))
+					}
+				default:
 					own(item, t, path)
 				}
 				if group.isFolder {

@@ -31,7 +31,7 @@ func TestADroppedFileOverTheLimitIsRefusedWhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := New(d, fstest.MapFS{}, func() []string { return nil })
+	s := New(d, fstest.MapFS{}, nil, nil)
 
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)

@@ -28,8 +28,8 @@ func TestGuardReadsPastShellKeywordsEvalAndXargs(t *testing.T) {
 		"echo 1 | xargs hangar accept",
 		"xargs -n 1 hangar accept < ids",
 		"xargs -P 2 -I {} sudo hangar accept {} < ids",
-		"xargs hangar allow laptop.example.ts.net < names",
-		`eval "hangar allow laptop.example.ts.net"`,
+		"xargs hangar unpair < devices",
+		`eval "hangar pair"`,
 		"xargs hangar share < /dev/null",
 		`eval "hangar share"`,
 	}

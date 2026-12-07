@@ -50,6 +50,8 @@ export interface Api {
   importLink(url: string): Promise<Overview>;
   libraryFile(path: string): Promise<LibraryFile>;
   sync(): Promise<Overview>;
+  /** Pairs this device with the code the owner got from hangar pair. The page reloads afterwards. */
+  pair(code: string): Promise<void>;
 }
 
 export const tools = ["claude", "codex", "antigravity"] as const satisfies readonly Tool[];
@@ -78,6 +80,9 @@ async function renewToken() {
 /** What a request that got no answer at all says, so the page can tell it from the server's errors. */
 export const unreachable = "Can't reach Agent Hangar.";
 
+/** What the server tells a device that reaches a shared dashboard and isn't paired with it. */
+export const unpaired = "This device isn't paired with Agent Hangar.";
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // An action that timed out, even partway through its answer, may still have run, so it isn't
   // called unreachable or unreadable.
@@ -90,6 +95,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const body: Partial<ApiError> = await response.json().catch(() => ({}));
     throw new OldToken(body.error ?? "This page is out of date. Reload it.");
   }
+  if (response.status === 401) throw new Error(unpaired);
   if (!response.ok) {
     const body: Partial<ApiError> = await response.json().catch(() => ({}));
     throw new Error(body.error ?? `Agent Hangar answered with an error (${response.status}).`);
@@ -156,11 +162,20 @@ const httpApi: Api = {
   importLink: (url) => post("api/import/link", { url }),
   libraryFile: (path) => get("api/library/file", { path }),
   sync: () => post("api/sync"),
+  // A device that isn't paired has no token yet, and the code is what the server checks.
+  pair: (code) =>
+    request<void>("pair", {
+      method: "POST",
+      signal: AbortSignal.timeout(10_000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    }),
 };
 
 /** Mock data is for `pnpm dev` only. A built dashboard always shows its server's data. */
 export async function loadApi(): Promise<Api> {
   if (!import.meta.env.DEV) return httpApi;
   const { createMockApi } = await import("./mock");
-  return createMockApi({ down: new URLSearchParams(location.search).get("mock") === "down" });
+  const mock = new URLSearchParams(location.search).get("mock");
+  return createMockApi({ down: mock === "down", paired: mock !== "unpaired" });
 }

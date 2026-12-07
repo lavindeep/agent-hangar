@@ -1,7 +1,7 @@
 // A pretend hangar binary, so the dashboard can be built and clicked through without one.
 // POSTs change the state held here. Nothing leaves the page.
 
-import type { Api, Decided, LibraryFile } from "./client";
+import { type Api, type Decided, type LibraryFile, unpaired } from "./client";
 import type { Change, Diff, DiffFile, HistoryEntry, Machine, Overview, Skill, Target, Tool } from "./types";
 
 const minute = 60_000;
@@ -808,7 +808,7 @@ function settle(overview: Overview): Overview {
 
 const commitId = () => Math.random().toString(16).slice(2, 9).padEnd(7, "0");
 
-export function createMockApi({ down = false } = {}): Api {
+export function createMockApi({ down = false, paired = true } = {}): Api {
   const { overview: state, changeDiffs, historyDiffs } = initialState(Date.now());
   settle(state);
 
@@ -817,6 +817,7 @@ export function createMockApi({ down = false } = {}): Api {
       window.setTimeout(() => {
         try {
           if (down) throw new Error("Agent Hangar isn't answering on this machine.");
+          if (!paired) throw new Error(unpaired);
           resolve(structuredClone(build()));
         } catch (cause) {
           reject(cause);
@@ -1119,6 +1120,18 @@ export function createMockApi({ down = false } = {}): Api {
           machine.offered = [];
         }
         return state;
+      }),
+
+    // Any code with eight letters or digits pairs. The page reloads, so the mock drops its setting.
+    pair: (code) =>
+      new Promise((resolve, reject) => {
+        window.setTimeout(() => {
+          if (code.replace(/[^a-z0-9]/gi, "").length !== 8) {
+            return reject(new Error("That code didn't work. A code works once, for 10 minutes. For a new one, run this at a terminal on the machine: hangar pair"));
+          }
+          history.replaceState(null, "", location.pathname + location.hash);
+          resolve();
+        }, 220);
       }),
   };
 }

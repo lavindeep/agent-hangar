@@ -12,7 +12,7 @@ func TestHelpChangesNothingAndAnUnknownCommandSaysSo(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HANGAR_DIR", filepath.Join(home, "hangar"))
-	for _, args := range [][]string{{"init", "--help"}, {"allow", "--help"}, {"share", "--help"}, {"uninstall", "-h"}, {"target", "add", "--help"}} {
+	for _, args := range [][]string{{"init", "--help"}, {"share", "--help"}, {"unpair", "--help"}, {"uninstall", "-h"}, {"target", "add", "--help"}} {
 		if err := run(args); err != nil {
 			t.Errorf("hangar %s: %v", strings.Join(args, " "), err)
 		}

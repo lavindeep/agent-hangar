@@ -68,6 +68,7 @@ const target = (machine: string, tool: Tool): Target => ({
   instructions: null,
   skills: [],
   agents: [],
+  kept: [],
 });
 
 function file(path: string, status: DiffFile["status"], patch: string): DiffFile {
@@ -131,7 +132,7 @@ function initialState(now: number) {
       behind: true,
       version: "0.4.0",
       tag: 2,
-      targets: [target(GAMING, "claude"), target(GAMING, "codex")],
+      targets: [{ ...target(GAMING, "claude"), kept: ["skills/unity"] }, target(GAMING, "codex")],
       problems: [
         "Codex is running, so its settings file is locked. Close Codex on gaming-pc and it catches up.",
       ],
@@ -857,6 +858,11 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
       }
       return change;
     });
+  const unkeep = (machine: Machine, items: string[]) => {
+    machine.kept = machine.kept.filter((item) => !items.includes(item));
+    for (const target of machine.targets) target.kept = target.kept.filter((item) => !items.includes(item));
+  };
+
   const drop = (change: Change) => {
     state.changes = state.changes.filter((other) => other !== change);
   };
@@ -978,7 +984,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
       respond(() => {
         const owner = state.machines.find((each) => each.id === machine);
         // Another machine runs the offer at its next sync, as the real engine does.
-        if (owner?.self) owner.kept = owner.kept.filter((kept) => kept !== item);
+        if (owner?.self) unkeep(owner, [item]);
         else if (owner && !owner.offered.includes(item)) owner.offered.push(item);
         return state;
       }),
@@ -1116,7 +1122,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
               version: commitId(),
             });
           }
-          machine.kept = machine.kept.filter((item) => !machine.offered.includes(item));
+          unkeep(machine, machine.offered);
           machine.offered = [];
         }
         return state;

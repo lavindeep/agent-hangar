@@ -63,6 +63,8 @@ export interface Target {
   instructions: string | null;
   skills: string[];
   agents: string[];
+  /** Library paths of the files kept on this machine that this target reads its own copy of. */
+  kept: string[];
 }
 
 /** A difference between one machine and the library that waits for a decision. */

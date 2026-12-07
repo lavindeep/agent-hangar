@@ -219,6 +219,8 @@ function MachineSection({ machine }: { machine: Machine }) {
                   (change) => change.origin === "found" && change.kind === kind && change.liveOn.includes(target.id),
                 );
               const [ownInstructions, ownSkills, ownAgents] = [own("instructions"), own("skill"), own("agent")];
+              const kept = (root: string) => target.kept.filter((item) => item.startsWith(`${root}/`));
+              const [keptInstructions, keptSkills, keptAgents] = [kept("instructions"), kept("skills"), kept("agents")];
               return (
                 <tr key={target.id}>
                   <td className="font-medium">
@@ -234,17 +236,21 @@ function MachineSection({ machine }: { machine: Machine }) {
                         {target.instructions}
                       </a>
                     ) : (
-                      ownInstructions.length === 0 && <span className="text-faint">None</span>
+                      ownInstructions.length + keptInstructions.length === 0 && <span className="text-faint">None</span>
                     )}
-                    <Own changes={ownInstructions} />
+                    <Own changes={ownInstructions} kept={keptInstructions} />
                   </td>
                   <td data-label="Skills">
-                    {(target.skills.length > 0 || ownSkills.length === 0) && <Names names={target.skills} one="skill" />}
-                    <Own changes={ownSkills} />
+                    {(target.skills.length > 0 || ownSkills.length + keptSkills.length === 0) && (
+                      <Names names={target.skills} one="skill" />
+                    )}
+                    <Own changes={ownSkills} kept={keptSkills} />
                   </td>
                   <td data-label="Subagents">
-                    {(target.agents.length > 0 || ownAgents.length === 0) && <Names names={target.agents} one="subagent" />}
-                    <Own changes={ownAgents} />
+                    {(target.agents.length > 0 || ownAgents.length + keptAgents.length === 0) && (
+                      <Names names={target.agents} one="subagent" />
+                    )}
+                    <Own changes={ownAgents} kept={keptAgents} />
                   </td>
                 </tr>
               );
@@ -292,9 +298,9 @@ function StepSentence({ machine, away, head }: { machine: Machine; away: boolean
   return <>In step with the library.</>;
 }
 
-/** Files a tool folder had before the machine joined, which still wait for a decision. */
-function Own({ changes }: { changes: Change[] }) {
-  if (changes.length === 0) return null;
+/** A tool's own files: ones that wait for a decision, and ones kept on this machine. */
+function Own({ changes, kept }: { changes: Change[]; kept: string[] }) {
+  if (changes.length === 0 && kept.length === 0) return null;
   return (
     <ul className="text-sm">
       {changes.map((change) => (
@@ -303,6 +309,12 @@ function Own({ changes }: { changes: Change[] }) {
             {change.name}
           </a>
           <span className="text-faint">, own version waiting</span>
+        </li>
+      ))}
+      {kept.map((item) => (
+        <li key={item}>
+          {item.replace(/^agents\/(.+)\.md$/, "$1").split("/").at(-1)}
+          <span className="text-faint">, own version kept here</span>
         </li>
       ))}
     </ul>

@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -640,11 +641,33 @@ func status(d *hangar.Hangar) error {
 		}
 		fmt.Printf("%-28s %-8s %-18s seen %s\n", name, machine.OS, state, ago(machine.SeenAt))
 		for _, target := range machine.Targets {
+			// A tool also reads the files of its own that wait for a decision or are kept here.
+			var waits []string
+			for _, change := range overview.Changes {
+				if change.Origin == "found" && slices.Contains(change.LiveOn, target.ID) {
+					waits = append(waits, change.Item)
+				}
+			}
+			own := append(slices.Clone(waits), target.Kept...)
 			instructions := "no instructions"
 			if target.Instructions != nil {
 				instructions = *target.Instructions
+			} else if slices.ContainsFunc(own, func(item string) bool { return strings.HasPrefix(item, "instructions/") }) {
+				instructions = "its own instructions"
 			}
-			fmt.Printf("    %-22s %-14s %s, %s\n", target.Name, target.Dir, instructions, plural(len(target.Skills), "1 skill", "%d skills"))
+			skills := len(target.Skills)
+			for _, item := range own {
+				if strings.HasPrefix(item, "skills/") {
+					skills++
+				}
+			}
+			fmt.Printf("    %-22s %-14s %s, %s\n", target.Name, target.Dir, instructions, plural(skills, "1 skill", "%d skills"))
+			if len(waits) > 0 {
+				fmt.Printf("        Its own, waiting for you: %s\n", strings.Join(waits, ", "))
+			}
+			if len(target.Kept) > 0 {
+				fmt.Printf("        Its own, kept on this machine: %s\n", strings.Join(target.Kept, ", "))
+			}
 		}
 		for _, problem := range machine.Problems {
 			fmt.Printf("    Needs you: %s\n", problem)

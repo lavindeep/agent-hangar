@@ -165,6 +165,8 @@ type placement struct {
 	Instructions string
 	Skills       []string
 	Agents       []string
+	// Kept lists the kept items this target reads its own copy of.
+	Kept []string
 }
 
 // found is a real file or folder in a tool's config folder that did not come from the library.
@@ -224,9 +226,16 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			result.LeftAlone = append(result.LeftAlone, note)
 		}
 	}
+	keptBy := map[string][]string{}
+	keptHere := func(item string, t target) {
+		if !slices.Contains(keptBy[t.ID], item) {
+			keptBy[t.ID] = append(keptBy[t.ID], item)
+		}
+	}
 	foundAt := map[string]int{}
 	addFound := func(item, source string, inLibrary bool, t target) {
 		if kept(item, t, source) {
+			keptHere(item, t)
 			return
 		}
 		if place.IsLink(source) {
@@ -264,6 +273,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		// A kept item stays this machine's own, even once the library's copy matches it.
 		if kept(item, t, dest) {
 			if _, err := os.Lstat(dest); err == nil && !d.placer.Owns(dest) {
+				keptHere(item, t)
 				return false
 			}
 		}
@@ -365,6 +375,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				addFound(item, path, inLibrary, t)
 			}
 		}
+		p.Kept = keptBy[t.ID]
 		result.Placements = append(result.Placements, p)
 	}
 	sort.Slice(result.Found, func(a, b int) bool { return result.Found[a].Item < result.Found[b].Item })

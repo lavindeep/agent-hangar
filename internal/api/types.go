@@ -45,6 +45,8 @@ type Target struct {
 	Instructions *string  `json:"instructions"`
 	Skills       []string `json:"skills"`
 	Agents       []string `json:"agents"`
+	// Kept lists library paths of the files kept on this machine that this target reads its own copy of.
+	Kept []string `json:"kept"`
 }
 
 type FileChange struct {

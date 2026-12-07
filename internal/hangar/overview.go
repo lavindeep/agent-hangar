@@ -58,7 +58,7 @@ func (d *Hangar) Overview() api.Overview {
 		// A report written by another version may leave lists out. The dashboard expects lists.
 		targets := []api.Target{}
 		for _, t := range state.Targets {
-			t.Skills, t.Agents = orEmpty(t.Skills), orEmpty(t.Agents)
+			t.Skills, t.Agents, t.Kept = orEmpty(t.Skills), orEmpty(t.Agents), orEmpty(t.Kept)
 			targets = append(targets, t)
 		}
 		state.Targets, state.Problems = targets, orEmpty(state.Problems)

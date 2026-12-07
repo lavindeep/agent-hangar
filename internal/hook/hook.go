@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -30,7 +31,9 @@ func notice(report hangar.Report, err error) []string {
 	}
 	var lines []string
 	for _, problem := range report.Problems {
-		lines = append(lines, "Agent Hangar: "+problem)
+		if !slices.Contains(report.OwnerOnly, problem) {
+			lines = append(lines, "Agent Hangar: "+problem)
+		}
 	}
 	if report.Waiting > 0 {
 		noun := "changes on this machine are"

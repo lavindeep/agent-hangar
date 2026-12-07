@@ -27,7 +27,7 @@ elif command -v hangar > /dev/null; then
 	BIN=$(command -v hangar)
 else
 	curl -fsSL https://raw.githubusercontent.com/lavindeep/agent-hangar/main/install.sh |
-		HANGAR_INSTALL_DIR="$WORLD/bin" sh > /dev/null
+		HANGAR_INSTALL_DIR="$(CDPATH= cd -- "$WORLD" && pwd)/bin" sh > /dev/null
 	BIN=$WORLD/bin/hangar
 fi
 git init --quiet --bare "$WORLD/remote.git"

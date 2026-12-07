@@ -94,6 +94,9 @@ type local struct {
 	// KeptOn lists the targets whose copy of a kept item was kept. A different copy in
 	// another target is still offered. An item missing here is kept on every target.
 	KeptOn map[string][]string `json:"keptOn,omitempty"`
+	// Consumed maps a file this machine has of its own to the version the library took,
+	// for a file the library no longer has. That version isn't offered again.
+	Consumed map[string]string `json:"consumed,omitempty"`
 	// Seen is when each waiting change was first noticed, and what the accepted version of
 	// its item was then.
 	Seen      map[string]noticed `json:"seen,omitempty"`

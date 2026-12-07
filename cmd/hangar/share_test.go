@@ -432,6 +432,11 @@ func TestShareNamesOnlyTheOperatorStepWhenTailscaleDeniesAChange(t *testing.T) {
 	if !reflect.DeepEqual(loadConfig(env), before) {
 		t.Errorf("a denied share changed the config:\n%s", read(t, configPath(env)))
 	}
+	// What Tailscale serves after a denial says nothing, so share mustn't read it then.
+	calls := strings.Split(strings.TrimSpace(read(t, filepath.Join(tailscaleDir, "calls"))), "\n")
+	if last := calls[len(calls)-1]; !strings.HasPrefix(last, "serve --bg") {
+		t.Errorf("share asked Tailscale %q after the denial", last)
+	}
 
 	if err := os.Remove(denied); err != nil {
 		t.Fatal(err)

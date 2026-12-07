@@ -234,19 +234,24 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 	}
 	if routes.root(want) != want.target() {
 		printed, problems, err := tailscale("serve", "--bg", fmt.Sprintf("--https=%d", want.HTTPS), want.target())
-		// Tailscale exits 0 when it only prints where to turn Serve on, so look at what it serves now.
-		now, readErr := served()
-		if readErr != nil && !deniedOperator(printed+problems) {
-			// Tailscale may forward now, so the record stays for share --off to find. A denied
-			// change changed nothing, so it goes on to put the record back.
-			return fmt.Errorf("%w, so the dashboard may or may not be shared now. Run hangar share --https %d again, or undo it with: hangar share --off", readErr, want.HTTPS)
+		denied := deniedOperator(printed + problems)
+		serving := false
+		// A denied change changed nothing. Otherwise, Tailscale exits 0 when it only prints where
+		// to turn Serve on, so look at what it serves now.
+		if !denied {
+			now, readErr := served()
+			if readErr != nil {
+				// Tailscale may forward now, so the record stays for share --off to find.
+				return fmt.Errorf("%w, so the dashboard may or may not be shared now. Run hangar share --https %d again, or undo it with: hangar share --off", readErr, want.HTTPS)
+			}
+			serving = now.root(want) == want.target()
 		}
-		if now.root(want) != want.target() {
+		if !serving {
 			if err == nil {
 				err = errors.New("it gave no reason")
 			}
 			reason := "Tailscale said: " + said(printed+problems, err)
-			if deniedOperator(printed + problems) {
+			if denied {
 				retry := "hangar share"
 				if want.HTTPS != 443 {
 					retry += fmt.Sprintf(" --https %d", want.HTTPS)
@@ -263,7 +268,7 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 			if err != nil {
 				return fmt.Errorf("Tailscale didn't start serving the dashboard, and the dashboard's settings couldn't be put back: %v. Run: hangar share --off. %s", err, reason)
 			}
-			return fmt.Errorf("Tailscale didn't start serving the dashboard, and nothing was changed. %s", reason)
+			return fmt.Errorf("Tailscale didn't start serving the dashboard. %s", reason)
 		}
 	}
 	fmt.Fprintf(out, "The dashboard is on your tailnet at %s\n", want.address())

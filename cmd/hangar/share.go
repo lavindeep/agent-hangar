@@ -109,7 +109,7 @@ func tailnetName() (string, error) {
 // notOperator is what to do when Tailscale lets only its operator change what it serves, as on
 // Linux after a fresh install. Tailscale's own advice starts with sudo tailscale serve, which
 // would make a forward that hangar share didn't set up and won't take over.
-const notOperator = "Tailscale lets only its operator change what it serves on this machine. Run sudo tailscale set --operator=$USER once"
+const notOperator = "Tailscale lets only root or its operator change what it serves on this machine. Run sudo tailscale set --operator=$USER once"
 
 // deniedOperator says whether Tailscale refused a change because this user isn't its operator.
 func deniedOperator(output string) bool { return strings.Contains(output, "set --operator=") }
@@ -244,7 +244,14 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 			if err == nil {
 				err = errors.New("it gave no reason")
 			}
-			reason := said(printed+problems, err)
+			reason := "Tailscale said: " + said(printed+problems, err)
+			if deniedOperator(printed + problems) {
+				retry := "hangar share"
+				if want.HTTPS != 443 {
+					retry += fmt.Sprintf(" --https %d", want.HTTPS)
+				}
+				reason = notOperator + ", then run " + retry
+			}
 			// A first share takes its record back. A second one leaves it, with only a new code.
 			err := updateConfig(env, func(c *config) error {
 				if !mine {
@@ -253,12 +260,9 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 				return nil
 			})
 			if err != nil {
-				return fmt.Errorf("Tailscale didn't start serving the dashboard, and the dashboard's settings couldn't be put back: %v. Run: hangar share --off. Tailscale said: %s", err, reason)
+				return fmt.Errorf("Tailscale didn't start serving the dashboard, and the dashboard's settings couldn't be put back: %v. Run: hangar share --off. %s", err, reason)
 			}
-			if deniedOperator(printed + problems) {
-				return fmt.Errorf("Tailscale didn't start serving the dashboard, and nothing was changed. %s, then run hangar share again", notOperator)
-			}
-			return fmt.Errorf("Tailscale didn't start serving the dashboard, and nothing was changed. Tailscale said: %s", reason)
+			return fmt.Errorf("Tailscale didn't start serving the dashboard, and nothing was changed. %s", reason)
 		}
 	}
 	fmt.Fprintf(out, "The dashboard is on your tailnet at %s\n", want.address())

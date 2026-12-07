@@ -425,9 +425,9 @@ func TestShareNamesOnlyTheOperatorStepWhenTailscaleDeniesAChange(t *testing.T) {
 	denied := filepath.Join(tailscaleDir, "denied")
 	write(t, denied, "")
 	before := loadConfig(env)
-	err := share(env, d, nil, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "Run sudo tailscale set --operator=$USER once, then run hangar share again") || strings.Contains(err.Error(), "sudo tailscale serve") {
-		t.Errorf("share should name only the operator step, got %v", err)
+	err := share(env, d, []string{"--https", "8443"}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "Run sudo tailscale set --operator=$USER once, then run hangar share --https 8443") || strings.Contains(err.Error(), "sudo tailscale serve") {
+		t.Errorf("share should name only the operator step and the same port, got %v", err)
 	}
 	if !reflect.DeepEqual(loadConfig(env), before) {
 		t.Errorf("a denied share changed the config:\n%s", read(t, configPath(env)))

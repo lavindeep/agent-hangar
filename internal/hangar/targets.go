@@ -183,7 +183,9 @@ type applyResult struct {
 	Placements []placement
 	Found      []found
 	Problems   []string
-	LeftAlone  []string
+	// OwnerOnly holds the Problems an agent can't fix, which agent sessions aren't told.
+	OwnerOnly []string
+	LeftAlone []string
 }
 
 func (d *Hangar) libraryPath(item string) string {
@@ -305,8 +307,10 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			return true
 		case place.Foreign:
 			own(item, t, dest)
-			problem("%s links to %s, not Agent Hangar, so Agent Hangar left it alone. Remove that link to let Agent Hangar manage it.",
-				d.placer.Show(dest), place.LinkTarget(dest))
+			message := fmt.Sprintf("%s links to %s, so Agent Hangar didn't put the library's %s there. Remove that link to let Agent Hangar put it there.",
+				d.placer.Show(dest), place.LinkTarget(dest), item)
+			problem("%s", message)
+			result.OwnerOnly = append(result.OwnerOnly, message)
 			return false
 		case place.Differs:
 			addFound(item, dest, true, t)

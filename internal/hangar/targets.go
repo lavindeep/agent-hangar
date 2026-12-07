@@ -273,7 +273,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		case place.Linked, place.Inside:
 			return true
 		case place.Foreign:
-			message := fmt.Sprintf("%s links to %s, so the tool doesn't get the library's %s. Remove that link to let Agent Hangar put it there.",
+			message := fmt.Sprintf("%s links to %s, so Agent Hangar didn't put the library's %s there. Remove that link to let Agent Hangar put it there.",
 				d.placer.Show(dest), place.LinkTarget(dest), item)
 			problem("%s", message)
 			result.OwnerOnly = append(result.OwnerOnly, message)

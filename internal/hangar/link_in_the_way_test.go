@@ -24,7 +24,7 @@ func TestALinkInTheWayOfALibraryItemIsToldToTheOwnerNotToAgents(t *testing.T) {
 	}
 	b := w.machine("beta", nil)
 	report := b.sync()
-	want := "~/.claude/skills/review links to " + dotfiles + ", so the tool doesn't get the library's skills/review. Remove that link to let Agent Hangar put it there."
+	want := "~/.claude/skills/review links to " + dotfiles + ", so Agent Hangar didn't put the library's skills/review there. Remove that link to let Agent Hangar put it there."
 	if !slices.Contains(report.Problems, want) {
 		t.Errorf("the owner should still hear about the link: %q", report.Problems)
 	}

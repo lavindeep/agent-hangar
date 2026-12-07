@@ -106,6 +106,14 @@ func tailnetName() (string, error) {
 	return name, nil
 }
 
+// notOperator is what to do when Tailscale lets only its operator change what it serves, as on
+// Linux after a fresh install. Tailscale's own advice starts with sudo tailscale serve, which
+// would make a forward that hangar share didn't set up and won't take over.
+const notOperator = "Tailscale lets only its operator change what it serves on this machine. Run sudo tailscale set --operator=$USER once"
+
+// deniedOperator says whether Tailscale refused a change because this user isn't its operator.
+func deniedOperator(output string) bool { return strings.Contains(output, "set --operator=") }
+
 // said is what Tailscale printed, without the usage text it adds to an error, or err when it
 // printed nothing.
 func said(output string, err error) string {
@@ -247,6 +255,9 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 			if err != nil {
 				return fmt.Errorf("Tailscale didn't start serving the dashboard, and the dashboard's settings couldn't be put back: %v. Run: hangar share --off. Tailscale said: %s", err, reason)
 			}
+			if deniedOperator(printed + problems) {
+				return fmt.Errorf("Tailscale didn't start serving the dashboard, and nothing was changed. %s, then run hangar share again", notOperator)
+			}
 			return fmt.Errorf("Tailscale didn't start serving the dashboard, and nothing was changed. Tailscale said: %s", reason)
 		}
 	}
@@ -293,7 +304,9 @@ func stopSharing(env hangar.Env, out io.Writer) error {
 		return stillForwarded{fmt.Errorf("%w. If Tailscale still forwards %s to this machine, stop it with: %s", err, s.address(), byHand)}
 	}
 	if routes.root(s) == s.target() {
-		if printed, problems, err := tailscale(s.off()...); err != nil {
+		if printed, problems, err := tailscale(s.off()...); deniedOperator(printed + problems) {
+			return stillForwarded{fmt.Errorf("Tailscale still forwards %s to this machine. %s, then stop it with: %s", s.address(), notOperator, byHand)}
+		} else if err != nil {
 			return stillForwarded{fmt.Errorf("Tailscale still forwards %s to this machine: %s. Stop it with: %s", s.address(), said(printed+problems, err), byHand)}
 		}
 		fmt.Fprintf(out, "Tailscale no longer forwards %s to this machine.\n", s.address())

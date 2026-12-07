@@ -96,8 +96,9 @@ func TestInitWithoutAnAddressLeadsTheOtherMachinesToTheSameLibrary(t *testing.T)
 	}
 	_, second := ghMachine(t, root, "beta")
 	_, err = second()
-	if err == nil || !strings.Contains(err.Error(), "hangar status") || strings.Contains(err.Error(), "Create an empty private repository") {
-		t.Errorf("a second machine should be sent to the library that exists, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "hangar status") || !strings.Contains(err.Error(), "gh repo view agent-hangar-library --json url") ||
+		strings.Contains(err.Error(), "Create an empty private repository") {
+		t.Errorf("a second machine, or a first one whose earlier init stopped, should be sent to the library that exists, got: %v", err)
 	}
 	// Any other failure keeps the advice to make a repository, with gh's own words.
 	if err := os.WriteFile(filepath.Join(gh, "broken"), nil, 0o600); err != nil {
@@ -121,5 +122,33 @@ func TestInitWithoutAnAddressStopsWhenGhPrintsNoAddress(t *testing.T) {
 	}
 	if _, err := init(); err == nil || !strings.Contains(err.Error(), "hangar init <address>") {
 		t.Errorf("init should say how to go on when gh prints no address, got: %v", err)
+	}
+}
+
+// Without gh, init still offers the way to join a library that exists, not only a new one.
+func TestInitWithoutAnAddressOrGhNamesBothWays(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the folder of programs is built with a symlink")
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	ghMachine(t, root, "alpha")
+	bin := filepath.Join(root, "git only")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if _, err := exec.LookPath("gh"); err == nil {
+		t.Fatal("gh is still on PATH")
+	}
+	err = run([]string{"init", "--no-service"})
+	if err == nil || !strings.Contains(err.Error(), "empty private git repository") || !strings.Contains(err.Error(), "hangar status") {
+		t.Errorf("init without gh should name a new repository and a library that exists, got: %v", err)
 	}
 }

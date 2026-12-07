@@ -466,7 +466,8 @@ func initMachine(env hangar.Env, args []string) error {
 	}
 	if address == "" {
 		if _, err := exec.LookPath("gh"); err != nil {
-			return errors.New("give the address of an empty private git repository: hangar init <address>. With the GitHub CLI installed, hangar init creates one for you")
+			return errors.New("give the address of an empty private git repository: hangar init <address>. With the GitHub CLI signed in, hangar init creates one for you. " +
+				"To add this machine to a library you already have, give that library's address. On a machine that has Agent Hangar, hangar status prints it")
 		}
 		// gh prints the new address on stdout. Notices and errors go to stderr.
 		var said strings.Builder
@@ -476,7 +477,8 @@ func initMachine(env hangar.Env, args []string) error {
 		switch {
 		case err != nil && strings.Contains(said.String(), "Name already exists on this account"):
 			return errors.New("your GitHub account already has a repository named agent-hangar-library, so you may already have a library. " +
-				"On a machine that has Agent Hangar, hangar status prints its address. Then run here: hangar init <address>")
+				"On a machine that has Agent Hangar, hangar status prints its address. If no machine has it yet, gh repo view agent-hangar-library --json url prints it. " +
+				"Then run here: hangar init <address>")
 		case err != nil:
 			return fmt.Errorf("couldn't create a private GitHub repository named agent-hangar-library. The GitHub CLI said: %s\n"+
 				"Create an empty private repository yourself and run: hangar init <address>", strings.TrimSpace(said.String()))

@@ -32,7 +32,8 @@ export type Decided = Pick<Change, "id" | "version">;
 
 export interface Api {
   overview(): Promise<Overview>;
-  changeDiff(id: string): Promise<Diff>;
+  /** Refused when the change no longer holds that version, so a diff always matches its row. */
+  changeDiff(change: Decided): Promise<Diff>;
   accept(changes: Decided[]): Promise<Overview>;
   /** Adds a machine's own instructions file to the library under its own name, for that tool alone. */
   acceptSeparate(changes: Decided[]): Promise<Overview>;
@@ -134,7 +135,7 @@ const decide = (path: string) => (changes: Decided[]) =>
 
 const httpApi: Api = {
   overview: () => get("api/overview"),
-  changeDiff: (id) => get("api/changes/diff", { id }),
+  changeDiff: ({ id, version }) => get("api/changes/diff", { id, version }),
   accept: decide("api/changes/accept"),
   discard: decide("api/changes/discard"),
   acceptSeparate: decide("api/changes/accept-separate"),
@@ -157,10 +158,9 @@ const httpApi: Api = {
   sync: () => post("api/sync"),
 };
 
-/** The mock data stays out of the page unless it is asked for. */
+/** Mock data is for `pnpm dev` only. A built dashboard always shows its server's data. */
 export async function loadApi(): Promise<Api> {
-  const mock = new URLSearchParams(location.search).get("mock");
-  if (!import.meta.env.DEV && mock === null) return httpApi;
+  if (!import.meta.env.DEV) return httpApi;
   const { createMockApi } = await import("./mock");
-  return createMockApi({ down: mock === "down" });
+  return createMockApi({ down: new URLSearchParams(location.search).get("mock") === "down" });
 }

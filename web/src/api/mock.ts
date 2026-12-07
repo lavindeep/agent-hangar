@@ -2,7 +2,7 @@
 // POSTs change the state held here. Nothing leaves the page.
 
 import type { Api, Decided, LibraryFile } from "./client";
-import type { Change, Diff, DiffFile, HistoryEntry, Machine, Overview, Target, Tool } from "./types";
+import type { Change, Diff, DiffFile, HistoryEntry, Machine, Overview, Skill, Target, Tool } from "./types";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -20,6 +20,45 @@ const toolTargets: Record<Tool, { name: string; dir: string }> = {
   antigravity: { name: "Antigravity", dir: "~/.gemini" },
 };
 
+// Reads a link as the engine does: a GitHub or GitLab page address names its own folder,
+// and any other address takes the folder after #. The ref is left out.
+function readLink(url: string) {
+  // Only the first # counts, so a folder can hold one.
+  const [address = "", fragment = ""] = url.trim().split(/#(.*)/s);
+  if (!address || /\s/.test(address) || !/[:/@]/.test(address)) return null;
+  // A page address's ?query, such as GitLab's ?ref_type=heads, isn't part of the folder. The
+  // engine reads the path with its escapes decoded, so c%23sharp is c#sharp.
+  let [pagePath = ""] = address.split("?");
+  try {
+    pagePath = decodeURIComponent(pagePath);
+  } catch {
+    // A broken escape stays as it is.
+  }
+  // A host name's letter case doesn't matter, and a folder can hold any character.
+  pagePath = pagePath.replace(/^[^/]*\/\/[^/]*/, (host) => host.toLowerCase());
+  const page =
+    /^https?:\/\/(?:[^/@]+@)?(?:www\.)?(github\.com\/[^/]+\/[^/]+?)(?:\.git)?(?:\/(tree|blob)\/[^/]+(?:\/(.*))?)?\/?$/s.exec(pagePath) ??
+    /^https?:\/\/([^/]+\/.+?)\/-\/(tree|blob)\/[^/]+(?:\/(.*))?$/s.exec(pagePath);
+  const parts = (page?.[3] ?? "").split("/").filter(Boolean);
+  const inPage = (page?.[2] === "blob" ? parts.slice(0, -1) : parts).join("/");
+  // A page address names its own folder, even the top. "." is the top too.
+  const named = page?.[2] ? inPage : fragment;
+  const folder: string[] = [];
+  for (const part of named.split("/")) {
+    if (part === ".." && !folder.pop()) throw new Error(`${named} is outside the repository. Name a folder inside it, like #skills/pdf.`);
+    if (part && part !== "." && part !== "..") folder.push(part);
+  }
+  // A GitHub page's repository is always https://github.com/owner/repo. A GitLab page keeps its
+  // scheme. The login before @ isn't shown, as the engine shows a source.
+  const pageRepo = page?.[1]?.replace(/^[^/]*@/, "");
+  const scheme = pageRepo?.startsWith("github.com/") ? "https" : pagePath.split(":")[0];
+  return {
+    repo: pageRepo ?? address.replace(/^[a-z+]+:\/\/|^[^@/]+@/, "").replace(/\.git$/, ""),
+    url: pageRepo ? `${scheme}://${pageRepo}` : address.replace(/^([a-z+]+:\/\/)[^/]*@/, "$1"),
+    path: folder.join("/"),
+  };
+}
+
 // Instructions, skills and agents are filled in by settle().
 const target = (machine: string, tool: Tool): Target => ({
   id: `${machine}/${tool}`,
@@ -32,7 +71,7 @@ const target = (machine: string, tool: Tool): Target => ({
 });
 
 function file(path: string, status: DiffFile["status"], patch: string): DiffFile {
-  return { path, status, binary: false, patch: patch.trim() };
+  return { path, status, binary: false, patch: patch.trim(), mode: "" };
 }
 
 function initialState(now: number) {
@@ -63,6 +102,8 @@ function initialState(now: number) {
       ],
       problems: [],
       kept: [],
+      leftAlone: [],
+      offered: [],
     },
     {
       id: STUDIO,
@@ -77,6 +118,8 @@ function initialState(now: number) {
       targets: [target(STUDIO, "claude"), target(STUDIO, "codex"), target(STUDIO, "antigravity")],
       problems: [],
       kept: [],
+      leftAlone: [],
+      offered: [],
     },
     {
       id: GAMING,
@@ -93,6 +136,8 @@ function initialState(now: number) {
         "Codex is running, so its settings file is locked. Close Codex on gaming-pc and it catches up.",
       ],
       kept: ["skills/unity"],
+      leftAlone: ["~/.claude/skills/blender links to ~/dotfiles/skills/blender"],
+      offered: [],
     },
     {
       id: THINKPAD,
@@ -107,6 +152,8 @@ function initialState(now: number) {
       targets: [target(THINKPAD, "claude"), target(THINKPAD, "codex")],
       problems: [],
       kept: [],
+      leftAlone: [],
+      offered: [],
     },
   ];
 
@@ -257,31 +304,34 @@ function initialState(now: number) {
       commit: "c41f9e2",
       subject: "Give Claude Code (work) on linuxbox work.md",
       at: at(hour + 20 * minute),
-      by: "sam",
+      by: "you",
       machine: null,
       items: ["instructions/work.md"],
       kind: "assign",
       rolledBack: false,
+      first: false,
     },
     {
       commit: "8a6d0b7",
       subject: "Accept default.md from linuxbox",
       at: at(3 * hour),
-      by: "sam",
+      by: "you",
       machine: LINUXBOX,
       items: ["instructions/default.md"],
       kind: "accept",
       rolledBack: false,
+      first: false,
     },
     {
       commit: "5d02c8a",
       subject: "Roll back “Accept writing-prs from studio-mac”",
       at: at(day + 2 * hour),
-      by: "sam",
+      by: "you",
       machine: null,
       items: ["skills/writing-prs"],
       kind: "rollback",
       rolledBack: false,
+      first: false,
     },
     {
       commit: "f3a91d4",
@@ -292,36 +342,40 @@ function initialState(now: number) {
       items: ["skills/writing-prs"],
       kind: "accept",
       rolledBack: true,
+      first: false,
     },
     {
       commit: "b7e4410",
-      subject: "Import frontend-design from github.com/anthropics/skills",
+      subject: "Accept frontend-design from linuxbox",
       at: at(3 * day),
-      by: "sam",
-      machine: null,
+      by: "you",
+      machine: LINUXBOX,
       items: ["skills/frontend-design"],
-      kind: "import",
+      kind: "accept",
       rolledBack: false,
+      first: false,
     },
     {
       commit: "2e7b310",
       subject: "Accept review from old-thinkpad",
       at: at(5 * day),
-      by: "sam",
+      by: "you",
       machine: THINKPAD,
       items: ["skills/review"],
       kind: "accept",
       rolledBack: false,
+      first: false,
     },
     {
       commit: "91c0aa6",
       subject: "Start the library from linuxbox",
       at: at(16 * day),
-      by: "sam",
+      by: "you",
       machine: LINUXBOX,
       items: ["instructions/default.md", "skills/review", "skills/unslop", "skills/writing-prs"],
       kind: "other",
       rolledBack: false,
+      first: true,
     },
   ];
 
@@ -642,7 +696,7 @@ function initialState(now: number) {
 +Ground every design in its subject before you choose a colour or a typeface.
 `,
         ),
-        { path: "skills/frontend-design/examples/cover.png", status: "added", binary: true, patch: "" },
+        { path: "skills/frontend-design/examples/cover.png", status: "added", binary: true, patch: "", mode: "" },
       ],
     },
     "2e7b310": {
@@ -772,14 +826,18 @@ export function createMockApi({ down = false } = {}): Api {
 
   const machineName = (id: string) => state.machines.find((machine) => machine.id === id)?.name ?? id;
 
-  const record = (entry: Pick<HistoryEntry, "subject" | "kind" | "items"> & { machine?: string }, diff: Diff = { files: [] }) => {
+  const record = (
+    entry: Pick<HistoryEntry, "subject" | "kind" | "items"> & Partial<Pick<HistoryEntry, "machine" | "by">>,
+    diff: Diff = { files: [] },
+  ) => {
     const commit = commitId();
     state.history.unshift({
       commit,
       at: new Date().toISOString(),
-      by: "sam",
+      by: "you",
       machine: null,
       rolledBack: false,
+      first: false,
       ...entry,
     });
     historyDiffs[commit] = diff;
@@ -811,7 +869,49 @@ export function createMockApi({ down = false } = {}): Api {
     return state;
   };
 
-  const acceptChange = (change: Change) => {
+  // An import waits in Changes on this machine until someone accepts it, as in the engine.
+  const imported: Record<string, { source: Skill["source"]; bytes: number }> = {};
+  const waitHere = (
+    { kind, item, name, paths, source = null, bytes = 0 }:
+      { kind: Change["kind"]; item: string; name: string; paths: string[]; source?: Skill["source"]; bytes?: number },
+  ) => {
+    const id = `${state.self}:${item}`;
+    const { library } = state;
+    const accepted =
+      kind === "skill" ? library.skills.some((each) => each.name === name)
+      : kind === "agent" ? library.agents.some((each) => each.name === name)
+      : library.instructions.some((each) => each.file === name);
+    if (accepted) throw new Error(`${item} is already in the library. Edit it in place, and the edit will wait here for you.`);
+    if (state.changes.some((change) => change.id === id)) throw new Error(`${item} is already waiting for your review on this machine.`);
+    imported[id] = { source, bytes };
+    changeDiffs[id] = { files: paths.map((path) => file(path, "added", "@@ -0,0 +1 @@\n+…")) };
+    const checks: Change["checks"] = [{ name: "secrets", ok: true, detail: "Nothing in it looks like a key or a password." }];
+    if (source) {
+      checks.push({ name: "import", ok: false, detail: `Imported from ${source.url} at commit ${source.commit}. Someone else wrote it, so it waits for you in auto mode too.` });
+    }
+    state.changes.push({
+      id,
+      machine: state.self,
+      item,
+      kind,
+      name,
+      origin: "edit",
+      inLibrary: false,
+      files: paths.map((path) => ({ path, status: "added" })),
+      since: new Date().toISOString(),
+      stale: false,
+      held: false,
+      checks,
+      liveOn: [],
+      // A new instructions file reaches nobody until someone assigns it.
+      reaches: kind === "instructions" ? [] : state.machines.filter((machine) => machine.id !== state.self).map((machine) => machine.id),
+      request: null,
+      version: commitId(),
+    });
+    return settle(state);
+  };
+
+  const acceptChange = (change: Change, by = "you") => {
     if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
     drop(change);
     if (change.kind === "skill" && !state.library.skills.some((skill) => skill.name === change.name)) {
@@ -820,8 +920,14 @@ export function createMockApi({ down = false } = {}): Api {
         description: `Added from ${machineName(change.machine)}.`,
         only: null,
         recipients: [],
-        source: null,
+        source: imported[change.id]?.source ?? null,
       });
+    }
+    if (change.kind === "agent" && !state.library.agents.some((agent) => agent.name === change.name)) {
+      state.library.agents.push({ name: change.name, only: null, recipients: [] });
+    }
+    if (change.kind === "instructions" && !state.library.instructions.some((each) => each.file === change.name)) {
+      state.library.instructions.push({ file: change.name, bytes: imported[change.id]?.bytes ?? 0, usedBy: [] });
     }
     const files = changeDiffs[change.id]?.files ?? [];
     record(
@@ -830,13 +936,14 @@ export function createMockApi({ down = false } = {}): Api {
         kind: "accept",
         items: [change.item],
         machine: change.machine,
+        by,
       },
-      { files: files.map((each) => ({ ...each, path: pathInLibrary(change.item, each.path) })) },
+      { files: files.map((each) => ({ ...each, path: pathInLibrary(change, each.path) })) },
     );
   };
 
-  const pathInLibrary = (item: string, path: string) =>
-    item.startsWith("instructions/") ? item : `${item}/${path}`;
+  // A skill is a folder. Every other kind is one file.
+  const pathInLibrary = ({ kind, item }: Change, path: string) => (kind === "skill" ? `${item}/${path}` : item);
 
   return {
     overview: () =>
@@ -848,7 +955,7 @@ export function createMockApi({ down = false } = {}): Api {
         return state;
       }),
 
-    changeDiff: (id) => respond(() => changeDiffs[id] ?? { files: [] }),
+    changeDiff: ({ id }) => respond(() => changeDiffs[id] ?? { files: [] }),
 
     accept: (decided) =>
       respond(() => {
@@ -869,7 +976,9 @@ export function createMockApi({ down = false } = {}): Api {
     offerAgain: (machine, item) =>
       respond(() => {
         const owner = state.machines.find((each) => each.id === machine);
-        if (owner) owner.kept = owner.kept.filter((kept) => kept !== item);
+        // Another machine runs the offer at its next sync, as the real engine does.
+        if (owner?.self) owner.kept = owner.kept.filter((kept) => kept !== item);
+        else if (owner && !owner.offered.includes(item)) owner.offered.push(item);
         return state;
       }),
 
@@ -898,7 +1007,7 @@ export function createMockApi({ down = false } = {}): Api {
               change.kind !== "manifest" &&
               change.checks.every((check) => check.ok),
           );
-          for (const change of ready) acceptChange(change);
+          for (const change of ready) acceptChange(change, "auto mode");
         }
         return state;
       }),
@@ -938,35 +1047,29 @@ export function createMockApi({ down = false } = {}): Api {
 
     importFiles: ({ kind, name, files }) =>
       respond(() => {
-        const { library } = state;
-        if (kind === "skill") {
-          if (!files.some(({ path }) => path === "SKILL.md")) {
-            throw new Error("A skill needs a SKILL.md at the top of its folder. Drop the folder that holds it.");
-          }
-          library.skills.push({ name, description: "Imported from files on this machine.", only: null, recipients: [], source: null });
-        } else if (kind === "agent") {
-          library.agents.push({ name, only: null, recipients: [] });
-        } else {
-          library.instructions.push({ file: name, bytes: files[0]?.file.size ?? 0, usedBy: [] });
+        if (kind === "skill" && !files.some(({ path }) => path === "SKILL.md")) {
+          throw new Error("A skill needs a SKILL.md at the top of its folder. Drop the folder that holds it.");
         }
-        const folder = kind === "instructions" ? "instructions" : `${kind}s`;
-        return record({ subject: `Import ${name} from files`, kind: "import", items: [`${folder}/${name}`] });
+        const base = name.replace(/\.md$/, "");
+        if (kind === "skill") return waitHere({ kind, item: `skills/${base}`, name: base, paths: files.map(({ path }) => path) });
+        const fileName = `${base}.md`;
+        const folder = kind === "agent" ? "agents" : "instructions";
+        return waitHere({ kind, item: `${folder}/${fileName}`, name: kind === "agent" ? base : fileName, paths: [fileName], bytes: files[0]?.file.size ?? 0 });
       }),
 
     importLink: (url) =>
       respond(() => {
-        const match = /^https?:\/\/([^/]+\/[^/]+\/[^/]+)(?:\/(?:tree|blob)\/[^/]+\/(.+))?/.exec(url);
-        if (!match) throw new Error("That is not a link to a git repository. Paste the address of a skill's folder, like https://github.com/owner/repo/tree/main/skills/name.");
-        const [, repo = "", path = ""] = match;
+        const link = readLink(url);
+        if (!link) throw new Error("That is not a link to a git repository. Paste the address of a skill's folder, like https://github.com/owner/repo/tree/main/skills/name.");
+        const { repo, url: repoURL, path } = link;
         const name = path.split("/").filter(Boolean).at(-1) ?? repo.split("/").at(-1) ?? "skill";
-        state.library.skills.push({
+        return waitHere({
+          kind: "skill",
+          item: `skills/${name}`,
           name,
-          description: "Imported from someone else's repository and pinned to one commit.",
-          only: null,
-          recipients: [],
-          source: { url: `https://${repo}`, path, commit: commitId() },
+          paths: ["SKILL.md", ".hangar-source.json"],
+          source: { url: repoURL, path, commit: commitId() },
         });
-        return record({ subject: `Import ${name} from ${repo}`, kind: "import", items: [`skills/${name}`] });
       }),
 
     libraryFile: (path) =>
@@ -986,6 +1089,34 @@ export function createMockApi({ down = false } = {}): Api {
         for (const machine of state.machines) {
           if (machine.id === THINKPAD) continue;
           Object.assign(machine, { seenAt: now, head: state.head, behind: false });
+          // It runs the offers sent to it, so each kept file waits in Changes again. The mock keeps only skills.
+          for (const item of machine.offered) {
+            const name = item.split("/").at(-1) ?? item;
+            const id = `${machine.id}:${item}`;
+            changeDiffs[id] = {
+              files: [file("SKILL.md", "added", `@@ -0,0 +1,3 @@\n+---\n+name: ${name}\n+---`)],
+            };
+            state.changes.push({
+              id,
+              machine: machine.id,
+              item,
+              kind: "skill",
+              name,
+              origin: "found",
+              inLibrary: state.library.skills.some((skill) => skill.name === name),
+              files: [{ path: "SKILL.md", status: "added" }],
+              since: now,
+              stale: false,
+              held: false,
+              checks: [{ name: "secrets", ok: true, detail: "No keys, tokens or passwords in the file." }],
+              liveOn: machine.targets.map((target) => target.id),
+              reaches: state.machines.filter((other) => other.id !== machine.id).map((other) => other.id),
+              request: null,
+              version: commitId(),
+            });
+          }
+          machine.kept = machine.kept.filter((item) => !machine.offered.includes(item));
+          machine.offered = [];
         }
         return state;
       }),

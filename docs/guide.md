@@ -69,7 +69,7 @@ A rollback fails when a later change touched the same lines. Roll back the later
 
 If a machine was off while one of its own files was accepted and then rolled back, it keeps its copy when it returns. The file is not offered again until its content changes. To bring it back, roll back the rollback.
 
-Agent Hangar saves discarded content to `backup.zip` on the machine where the content was, before it removes it. Every copy stays. A later copy of the same file gets a number, such as `default (2).md`. The file is in Agent Hangar's folder: `~/.config/agent-hangar` on Linux, `~/Library/Application Support/agent-hangar` on macOS, and `%AppData%\agent-hangar` on Windows.
+Agent Hangar saves discarded content to `backup.zip` on the machine where the content was, before it removes it. Every copy stays. A later copy of the same file gets a number, such as `default (2).md`. A copy with the same content as one already there isn't added again. The file is in Agent Hangar's folder: `~/.config/agent-hangar` on Linux, `~/Library/Application Support/agent-hangar` on macOS, and `%AppData%\agent-hangar` on Windows.
 
 Agent Hangar does not upload a change that looks like it holds an API key, a token, or a private key. The change stays on its machine and the dashboard names the file and line.
 
@@ -88,7 +88,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 ## Agents cannot accept
 
-`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar share`, `hangar pair`, `hangar unpair`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
+`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar share`, `hangar pair`, `hangar unpair`, and `hangar uninstall` need a person at a terminal. A shell that Claude Code, Codex or Antigravity started doesn't count, even one with a terminal, and neither does a shell that inherits from one, such as a tmux session an agent started. Run them in a new terminal window of your own. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
 
 ## Give one tool or machine something different
 

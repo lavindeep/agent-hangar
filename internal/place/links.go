@@ -262,18 +262,57 @@ func sameEntry(a, b string, inFolder bool) bool {
 	return true
 }
 
+// numbered returns name for the first copy, and name with the number before its extension,
+// such as "CLAUDE (2).md", for a later one.
+func numbered(name string, number int) string {
+	if number == 1 {
+		return name
+	}
+	ext := path.Ext(name)
+	return fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), number, ext)
+}
+
 // freeName returns name, or name with the first number that no saved entry uses.
 func freeName(name string, saved []string) string {
-	ext := path.Ext(name)
 	for number := 1; ; number++ {
-		candidate := name
-		if number > 1 {
-			candidate = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), number, ext)
-		}
+		candidate := numbered(name, number)
 		if !slices.ContainsFunc(saved, func(entry string) bool {
 			return entry == candidate || strings.HasPrefix(entry, candidate+"/")
 		}) {
 			return candidate
+		}
+	}
+}
+
+// holdsCopy reports whether files already hold the bytes of the file at source under name or
+// one of the numbered names freeName gives. A failed write saves the same file before every
+// try, and one copy is enough. Folders and links are always saved again.
+func holdsCopy(files []*zip.File, source, name string) bool {
+	info, err := os.Lstat(source)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return false
+	}
+	byName := map[string]*zip.File{}
+	for _, item := range files {
+		byName[item.Name] = item
+	}
+	for number := 1; ; number++ {
+		item, found := byName[numbered(name, number)]
+		if !found {
+			return false
+		}
+		reader, err := item.Open()
+		if err != nil {
+			continue
+		}
+		saved, err := io.ReadAll(reader)
+		reader.Close()
+		if err == nil && bytes.Equal(saved, data) {
+			return true
 		}
 	}
 }
@@ -347,6 +386,20 @@ func (p Placer) Save(path string) error {
 
 // SaveAs is Save with the name the copy gets inside the archive.
 func (p Placer) SaveAs(path, name string) error {
+	old, err := zip.OpenReader(p.Backup)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the existing backup at %s can't be read: %w", p.Show(p.Backup), err)
+	}
+	closeOld := func() {
+		if old != nil {
+			old.Close()
+			old = nil
+		}
+	}
+	defer closeOld()
+	if old != nil && holdsCopy(old.File, path, name) {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(p.Backup), 0o700); err != nil {
 		return err
 	}
@@ -363,18 +416,15 @@ func (p Placer) SaveAs(path, name string) error {
 		return err
 	}
 	var saved []string
-	if old, err := zip.OpenReader(p.Backup); err == nil {
+	if old != nil {
 		for _, item := range old.File {
 			saved = append(saved, item.Name)
 			if err := writer.Copy(item); err != nil {
-				old.Close()
 				return fail(err)
 			}
 		}
-		old.Close()
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fail(fmt.Errorf("the existing backup at %s can't be read: %w", p.Show(p.Backup), err))
 	}
+	closeOld()
 	name = freeName(name, saved)
 	add := func(file, inside string, info fs.FileInfo) error {
 		header, err := zip.FileInfoHeader(info)

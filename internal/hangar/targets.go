@@ -314,7 +314,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		file, err := lib.Manifest.InstructionsFor(ref)
 		switch {
 		case err != nil:
-			problem("%s has no instructions: %v.", t.Name, err)
+			problem("Agent Hangar can't tell which library instructions %s gets: %v.", t.Name, err)
 		case file != "" && !lib.Instructions[file]:
 			problem("%s is set to read instructions/%s, which isn't in the library.", t.Name, file)
 			file = ""

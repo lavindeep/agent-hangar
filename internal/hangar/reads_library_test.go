@@ -31,8 +31,11 @@ func TestAToolReadingTheLibraryThroughAnotherLinkCountsTheItemItReaches(t *testi
 	}
 	relink(".claude/CLAUDE.md", "aliases/CLAUDE.md", "instructions/default.md")
 	relink(".claude/skills/review", "aliases/review", "skills/review")
-	// A subagent that leads to a skill's file isn't a library subagent, so it is Claude Code's own.
+	// Subagents that lead to a skill's file, or to a file in a folder under agents/, aren't
+	// library subagents, so they are Claude Code's own.
 	relink(".claude/agents/reader.md", "aliases/reader.md", "skills/review/SKILL.md")
+	write(t, filepath.Join(library, "agents", "templates", "writer.md"), "---\nname: writer\ndescription: Write.\n---\n")
+	relink(".claude/agents/writer.md", "aliases/writer.md", "agents/templates/writer.md")
 	// Codex's skills folder is the owner's, and its review entry leads to the library's lint.
 	os.RemoveAll(a.path(".codex/skills"))
 	a.must(os.MkdirAll(a.path("codex-skills"), 0o755))
@@ -48,8 +51,8 @@ func TestAToolReadingTheLibraryThroughAnotherLinkCountsTheItemItReaches(t *testi
 	}
 	claude, codex := targets["Claude Code"], targets["Codex"]
 	if claude.Instructions == nil || *claude.Instructions != "default.md" || !slices.Equal(claude.Skills, []string{"lint", "review"}) ||
-		len(claude.Agents) > 0 || !slices.Equal(claude.Own, []string{"agents/reader.md"}) {
-		t.Errorf("Claude Code reads default.md, lint and review from the library and a subagent of its own, got %v %v %v own %v",
+		len(claude.Agents) > 0 || !slices.Equal(claude.Own, []string{"agents/reader.md", "agents/writer.md"}) {
+		t.Errorf("Claude Code reads default.md, lint and review from the library and two subagents of its own, got %v %v %v own %v",
 			claude.Instructions, claude.Skills, claude.Agents, claude.Own)
 	}
 	if !slices.Equal(codex.Skills, []string{"lint"}) || len(codex.Own) > 0 {

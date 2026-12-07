@@ -78,13 +78,13 @@ You can ask an agent to do the setup, such as with "Set up Agent Hangar on my ma
 If you are an agent doing this setup for the owner:
 
 1. On each machine, install `hangar` as [Install](#install) says.
-2. On the first machine, run `hangar init`. Without the GitHub CLI signed in, ask the owner once for the address of an empty private repository, and wait. To use a repository the owner already has, first confirm with them that it is empty and private, then run `hangar init <address>`.
+2. On the first machine, if the owner gave you an address, confirm with them that the repository is empty and private, then run `hangar init <address>`. Otherwise, with the GitHub CLI signed in, run `hangar init`. Without it, ask the owner once for the address of an empty private repository, and wait.
 3. On each other machine, run `hangar init <address>` with the address the first machine used, as Install says.
 4. On each machine, run `hangar status` and `hangar changes`.
 
 Stop and ask the owner when git can't reach the repository from a machine: they sign in with `gh auth login` or add an SSH key. Never put a token in the address, because Agent Hangar saves the address in plain text on the machine. On Windows, stop until the owner turns on Developer Mode. After `hangar init`, every file that waits is the owner's to decide. Don't run `discard` or `keep`, or the owner's commands `accept`, `rollback`, `mode review`, `mode auto`, `share`, `pair`, `unpair` and `uninstall`, on this machine or on another one over ssh.
 
-Then tell the owner the library's address and that the repository is private, and what waits on which machine from `hangar changes`. Nothing that waits has reached another machine's tools. Tell the owner where to review: on the machine they are at, `hangar open` opens a dashboard that shows every machine's changes, so don't give them another machine's `127.0.0.1` address. In a terminal they opened themselves, `hangar changes` and `hangar accept <number>` work too.
+Then tell the owner the library's address and that the repository is private, and what waits on which machine from `hangar changes`. Nothing that waits has reached another machine's tools. Tell the owner where to review: on the machine they are at, `hangar open` opens a dashboard that shows every machine's changes, so don't give them another machine's `127.0.0.1` address. The machine added last shows up there within about a minute, or at once after `hangar sync` on the machine they are at. In a terminal they opened themselves, `hangar changes` and `hangar accept <number>` work too.
 
 ## "So what's the catch?"
 

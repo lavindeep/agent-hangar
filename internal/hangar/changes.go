@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
 )
 
@@ -192,7 +193,7 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 	}
 	// git clean leaves the files an ignore rule hides, such as a source record. They go
 	// too, so the item matches the library and an import can be tried again.
-	ignored, err := d.ignoredFiles(p.Item)
+	ignored, err := d.untracked(gitx.Cmd{}, p.Item)
 	if err != nil {
 		return err
 	}

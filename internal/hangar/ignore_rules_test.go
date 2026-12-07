@@ -38,8 +38,9 @@ func TestNoIgnoreRuleOutsideASkillHidesItsFiles(t *testing.T) {
 		"skills/tool/dist/cli.js":    "console.log('dist')\n",
 		"skills/tool/scripts/run.sh": "echo run\n",
 		"skills/tool/build/out.js":   "console.log('build')\n",
+		"skills/tool/lib/cached.pyc": "compiled\n",
 	})
-	want := []string{"skills/tool/.hangar-source.json", "skills/tool/SKILL.md", "skills/tool/build/out.js", "skills/tool/dist/cli.js", "skills/tool/scripts/run.sh"}
+	want := []string{"skills/tool/.hangar-source.json", "skills/tool/SKILL.md", "skills/tool/build/out.js", "skills/tool/dist/cli.js", "skills/tool/lib/cached.pyc", "skills/tool/scripts/run.sh"}
 	id := ChangeID(a.MachineID(), "skills/tool")
 
 	// A discard removes every file the import wrote, so it can be imported again.
@@ -99,5 +100,22 @@ func TestNoIgnoreRuleHidesAFoundSkillsFiles(t *testing.T) {
 	want := []string{"skills/own/SKILL.md", "skills/own/build/out.js", "skills/own/dist/cli.js"}
 	if got := a.filesIn("origin/main", "skills/own"); !slices.Equal(got, want) {
 		t.Errorf("the library holds %q, want %q", got, want)
+	}
+}
+
+func TestNoIgnoreRuleHidesAnEditInTheLibrary(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, filepath.Join(a.Folder(), ".gitignore"), "*.md\ndist/\n")
+	write(t, filepath.Join(a.Folder(), "instructions", "new.md"), "A new file a rule hides whole.\n")
+	// A file the owner staged with git add -f is still part of the edit.
+	write(t, filepath.Join(a.Folder(), "skills", "review", "dist", "staged.js"), "console.log('staged')\n")
+	run(t, a.Folder(), "git", "add", "-f", "skills/review/dist/staged.js")
+	a.sync()
+
+	for _, file := range []string{"instructions/new.md", "skills/review/dist/staged.js"} {
+		if got := a.filesIn(pendingRef(a.MachineID()), file); len(got) != 1 {
+			t.Errorf("%s should wait for review, the waiting changes hold %q", file, got)
+		}
 	}
 }

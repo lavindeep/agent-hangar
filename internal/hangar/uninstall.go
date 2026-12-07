@@ -197,12 +197,11 @@ func (d *Hangar) removeReports() error {
 	return err
 }
 
-// ignoredFiles lists the files git ignores in the clone, or under paths, such as notes the
-// owner keeps out of the library with a .gitignore. The clutter in excludes is left out.
-func (d *Hangar) ignoredFiles(paths ...string) ([]string, error) {
+// ignoredFiles lists the files git ignores in the clone, such as notes the owner keeps out
+// of the library with a .gitignore. The clutter in excludes is left out.
+func (d *Hangar) ignoredFiles() ([]string, error) {
 	list := func(rules ...string) (map[string]bool, error) {
-		args := append([]string{"--literal-pathspecs", "ls-files", "-z", "--others", "--ignored"}, rules...)
-		out, err := d.repo.Raw(gitx.Cmd{}, append(append(args, "--"), paths...)...)
+		out, err := d.repo.Raw(gitx.Cmd{}, append([]string{"ls-files", "-z", "--others", "--ignored"}, rules...)...)
 		files := map[string]bool{}
 		for _, path := range strings.Split(string(out), "\x00") {
 			if path != "" {

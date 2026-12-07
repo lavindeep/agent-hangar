@@ -140,16 +140,61 @@ func (d *Hangar) localEdits() ([]statusEntry, error) {
 		}
 		entries = append(entries, statusEntry{Path: path, Status: status})
 	}
-	// An ignore rule from outside an item, such as dist/ in ~/.config/git/ignore, must not
-	// hide a file in it from review.
-	ignored, err := d.ignoredFiles(contentRoots...)
+	listed := map[string]bool{}
+	for _, entry := range entries {
+		listed[entry.Path] = true
+	}
+	// git status leaves out the files an ignore rule hides, such as dist/ in
+	// ~/.config/git/ignore. A tool still reads them, so they wait for review too.
+	files, err := d.untracked(gitx.Cmd{}, contentRoots...)
 	if err != nil {
 		return nil, err
 	}
-	for _, path := range ignored {
-		entries = append(entries, statusEntry{Path: path, Status: "added"})
+	for _, path := range files {
+		if !listed[path] {
+			entries = append(entries, statusEntry{Path: path, Status: "added"})
+		}
 	}
 	return entries, nil
+}
+
+// untracked lists the files under paths that the index c names doesn't track. No ignore
+// rule hides one: not a .gitignore, info/exclude or a global ignore file. Only clutter that
+// place.Ignored names, such as node_modules, is left out.
+func (d *Hangar) untracked(c gitx.Cmd, paths ...string) ([]string, error) {
+	out, err := d.repo.Raw(c, append([]string{"--literal-pathspecs", "ls-files", "-z", "--others", "--directory", "--"}, paths...)...)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, entry := range strings.Split(string(out), "\x00") {
+		rel := strings.TrimSuffix(entry, "/")
+		if rel == "" || hasIgnoredPart(rel) {
+			continue
+		}
+		if rel == entry {
+			files = append(files, rel)
+			continue
+		}
+		// git names a folder it tracks nothing in once, so its files are found here.
+		err := filepath.WalkDir(d.libraryPath(rel), func(full string, file fs.DirEntry, err error) error {
+			switch {
+			case err != nil:
+				return err
+			case place.Ignored(file.Name()) && file.IsDir():
+				return filepath.SkipDir
+			case !place.Ignored(file.Name()) && !file.IsDir():
+				inside, _ := filepath.Rel(d.repo.Dir, full)
+				files = append(files, filepath.ToSlash(inside))
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(files)
+	return files, nil
 }
 
 // advance moves the clone to a newer accepted commit. A path this machine has edited keeps
@@ -409,17 +454,29 @@ func (ix *index) close() {
 	os.Remove(ix.path + ".lock")
 }
 
-func (ix *index) run(stdin []byte, args ...string) (string, error) {
-	return ix.d.repo.RunWith(gitx.Cmd{Env: []string{"GIT_INDEX_FILE=" + ix.path}, Stdin: stdin}, args...)
+func (ix *index) cmd(stdin []byte) gitx.Cmd {
+	return gitx.Cmd{Env: []string{"GIT_INDEX_FILE=" + ix.path}, Stdin: stdin}
 }
 
-// addIgnored adds the files under item that git's ignore rules leave out of git add.
-func (ix *index) addIgnored(item string) error {
-	ignored, err := ix.d.ignoredFiles(item)
-	if err != nil || len(ignored) == 0 {
+func (ix *index) run(stdin []byte, args ...string) (string, error) {
+	return ix.d.repo.RunWith(ix.cmd(stdin), args...)
+}
+
+// addItem records item as it is in the clone. git add -A would leave out the files an ignore
+// rule hides, and fail when a rule hides the whole item.
+func (ix *index) addItem(item string) error {
+	if tracked, err := ix.run(nil, "--literal-pathspecs", "ls-files", "--", item); err != nil {
+		return err
+	} else if tracked != "" {
+		if _, err := ix.run(nil, "--literal-pathspecs", "add", "-u", "--", item); err != nil {
+			return err
+		}
+	}
+	files, err := ix.d.untracked(ix.cmd(nil), item)
+	if err != nil || len(files) == 0 {
 		return err
 	}
-	_, err = ix.run([]byte(strings.Join(ignored, "\x00")), "--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul")
+	_, err = ix.run([]byte(strings.Join(files, "\x00")), "--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul")
 	return err
 }
 

@@ -387,13 +387,19 @@ func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bo
 			return err
 		}
 		if other, twice := from[item]; twice {
-			if other == machine {
+			if other == machine || separate {
 				continue
 			}
 			return fmt.Errorf("%s has more than one change in this selection, so nothing was accepted. Accept one of them, then look at the others again", item)
 		}
 		from[item] = machine
 		picks = append(picks, pick{machine, item, versions[id]})
+	}
+	// A new instructions file adds its assignment to the manifest, so a manifest edit in the
+	// same selection goes first instead of writing over it.
+	if at := slices.IndexFunc(picks, func(pk pick) bool { return pk.item == manifest.File }); at > 0 {
+		edit := picks[at]
+		picks = append([]pick{edit}, slices.Delete(picks, at, at+1)...)
 	}
 	if err := d.accept(picks, Owner, separate); err != nil {
 		return err

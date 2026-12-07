@@ -166,8 +166,9 @@ func keepInstalled(dest, source string) {
 		}
 		if entry.Name() != ".git" {
 			rel, _ := filepath.Rel(dest, path)
-			if _, err := os.Lstat(filepath.Join(source, rel)); errors.Is(err, fs.ErrNotExist) {
-				_ = os.Rename(path, filepath.Join(source, rel))
+			target := filepath.Join(source, rel)
+			if _, err := os.Lstat(target); errors.Is(err, fs.ErrNotExist) && os.MkdirAll(filepath.Dir(target), 0o755) == nil {
+				_ = os.Rename(path, target)
 			}
 		}
 		return filepath.SkipDir

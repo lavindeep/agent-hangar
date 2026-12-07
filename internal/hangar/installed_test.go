@@ -18,6 +18,7 @@ func TestJoiningKeepsASkillsInstalledPackages(t *testing.T) {
 		".claude/skills/review/SKILL.md":                  skill,
 		".claude/skills/review/node_modules/pkg/index.js": "claude\n",
 		".claude/skills/review/.git/HEAD":                 "ref: refs/heads/main\n",
+		".claude/skills/review/runtime/node_modules/x.js": "runtime\n",
 		".codex/skills/review/SKILL.md":                   skill,
 		".codex/skills/review/node_modules/pkg/index.js":  "codex\n",
 	})
@@ -27,6 +28,9 @@ func TestJoiningKeepsASkillsInstalledPackages(t *testing.T) {
 			t.Fatalf("%s/skills/review should be a link to the library", tool)
 		}
 		reached[b.read(tool+"/skills/review/node_modules/pkg/index.js")] = true
+	}
+	if got := b.read(".claude/skills/review/runtime/node_modules/x.js"); got != "runtime\n" {
+		t.Fatalf("node_modules in a folder the library lacks should move too, got %q", got)
 	}
 	if len(reached) != 1 {
 		t.Fatalf("both tools should reach the one node_modules in the library, got %v", reached)

@@ -233,7 +233,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 		t := api.Target{
 			ID: p.Target.ID, Tool: string(p.Target.Layout.Tool), Name: p.Target.Name,
 			Dir: d.placer.Show(p.Target.Dir), Standard: p.Target.Standard,
-			Skills: orEmpty(p.Skills), Agents: orEmpty(p.Agents),
+			Skills: orEmpty(p.Skills), Agents: orEmpty(p.Agents), Own: orEmpty(p.Own), Kept: orEmpty(p.Kept),
 		}
 		if p.Instructions != "" {
 			file := p.Instructions

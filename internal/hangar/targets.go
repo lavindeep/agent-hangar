@@ -165,6 +165,10 @@ type placement struct {
 	Instructions string
 	Skills       []string
 	Agents       []string
+	// Own lists the items this target reads a copy of its own of, not the library's. Kept lists
+	// those this machine keeps.
+	Own  []string
+	Kept []string
 }
 
 // found is a real file or folder in a tool's config folder that did not come from the library.
@@ -226,8 +230,66 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			result.LeftAlone = append(result.LeftAlone, note)
 		}
 	}
+	ownBy, keptBy := map[string][]string{}, map[string][]string{}
+	library := d.placer.Library
+	if resolved, err := filepath.EvalSymlinks(library); err == nil {
+		library = resolved
+	}
+	// fromLibrary names the accepted library item of one kind ("instructions", "skills" or
+	// "agents") that file leads to through any links. For a skill, file is its SKILL.md.
+	fromLibrary := func(root, file string) (string, bool) {
+		resolved, err := filepath.EvalSymlinks(file)
+		if err != nil || !within(resolved, library) {
+			return "", false
+		}
+		rel, _ := filepath.Rel(library, resolved)
+		name, found := strings.CutPrefix(filepath.ToSlash(rel), root+"/")
+		if !found {
+			return "", false
+		}
+		switch root {
+		case "skills":
+			name = strings.TrimSuffix(name, "/SKILL.md")
+			return name, lib.Skills[name]
+		case "agents":
+			return name, lib.Agents[name]
+		}
+		return name, lib.Instructions[name]
+	}
+	// Each library item counts once for a target, however many entries lead to it.
+	counted := map[string]bool{}
+	count := func(t target, placed *[]string, item, name string) {
+		if key := t.ID + " " + item; !counted[key] {
+			counted[key] = true
+			*placed = append(*placed, name)
+		}
+	}
+	// readsLibrary counts a library file a tool reaches through another link.
+	readsLibrary := func(t target, placed *[]string, root, file string) bool {
+		name, found := fromLibrary(root, file)
+		if found && readable(file) {
+			count(t, placed, root+"/"+name, strings.TrimSuffix(name, ".md"))
+		}
+		return found
+	}
+	own := func(item string, t target, path string) {
+		file := path
+		if strings.HasPrefix(item, "skills/") {
+			file = filepath.Join(path, "SKILL.md")
+		}
+		root, _, _ := strings.Cut(item, "/")
+		_, libraryFile := fromLibrary(root, file)
+		if libraryFile || d.placer.Owns(path) || !readable(file) || slices.Contains(ownBy[t.ID], item) {
+			return
+		}
+		ownBy[t.ID] = append(ownBy[t.ID], item)
+		if kept(item, t, path) {
+			keptBy[t.ID] = append(keptBy[t.ID], item)
+		}
+	}
 	foundAt := map[string]int{}
 	addFound := func(item, source string, inLibrary bool, t target) {
+		own(item, t, source)
 		if kept(item, t, source) {
 			return
 		}
@@ -260,12 +322,14 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		if other, taken := claimed[key]; taken && other != item {
 			problem("%s is read by two targets that are set to get %s and %s. Give them the same one, or point one tool at its own folder.",
 				d.placer.Show(dest), other, item)
+			own(item, t, dest)
 			return false
 		}
 		claimed[key] = item
 		// A kept item stays this machine's own, even once the library's copy matches it.
 		if kept(item, t, dest) {
 			if _, err := os.Lstat(dest); err == nil && !d.placer.Owns(dest) {
+				own(item, t, dest)
 				return false
 			}
 		}
@@ -273,6 +337,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		case place.Linked, place.Inside:
 			return true
 		case place.Foreign:
+			own(item, t, dest)
 			message := fmt.Sprintf("%s links to %s, so Agent Hangar didn't put the library's %s there. Remove that link to let Agent Hangar put it there.",
 				d.placer.Show(dest), place.LinkTarget(dest), item)
 			problem("%s", message)
@@ -297,7 +362,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		file, err := lib.Manifest.InstructionsFor(ref)
 		switch {
 		case err != nil:
-			problem("%s has no instructions: %v.", t.Name, err)
+			problem("Agent Hangar can't tell which library instructions %s gets: %v.", t.Name, err)
 		case file != "" && !lib.Instructions[file]:
 			problem("%s is set to read instructions/%s, which isn't in the library.", t.Name, file)
 			file = ""
@@ -305,16 +370,26 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		if file != "" {
 			if link(t, dest, "instructions/"+file) {
 				p.Instructions = file
+			} else if name, found := fromLibrary("instructions", dest); found && readable(dest) {
+				p.Instructions = name // reached through another link
 			}
 		} else if d.placer.Owns(dest) {
 			os.Remove(dest)
-		} else if ownFile(dest, dest) && !blank(dest) && err == nil {
+		} else if ownFile(dest, dest) && !blank(dest) {
+			if name, found := fromLibrary("instructions", dest); found {
+				p.Instructions = name // a link of the owner's into the library
+			}
 			// A link is named by the file it points at, so a kept file moved behind one keeps its name.
 			named := dest
 			if resolved, err := filepath.EvalSymlinks(dest); err == nil {
 				named = resolved
 			}
-			addFound(d.proposeInstructions(lib, l, t, named, result.Found), dest, false, t)
+			item := d.proposeInstructions(lib, l, t, named, result.Found)
+			if err != nil {
+				own(item, t, dest) // which file this tool gets is the owner's to settle first
+			} else {
+				addFound(item, dest, false, t)
+			}
 		}
 
 		// Skills and subagents.
@@ -334,6 +409,21 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			}
 			if blocked := d.placer.ForeignParent(t.Dir, filepath.Join(group.dir, "x")); blocked != "" {
 				problem("%s links to %s, so Agent Hangar won't write into it.", d.placer.Show(blocked), place.LinkTarget(blocked))
+				// The tool still reads what is in there.
+				entries, _ := os.ReadDir(group.dir)
+				for _, entry := range entries {
+					name, path := entry.Name(), filepath.Join(group.dir, entry.Name())
+					file := path
+					if group.isFolder {
+						file = filepath.Join(path, "SKILL.md")
+					}
+					switch {
+					case place.Ignored(name) || !group.isFolder && !strings.HasSuffix(name, ".md"):
+					case readsLibrary(t, group.placed, group.root, file):
+					default:
+						own(group.root+"/"+name, t, path)
+					}
+				}
 				continue
 			}
 			wanted := map[string]bool{}
@@ -343,8 +433,13 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 					continue
 				}
 				wanted[name] = true
-				if link(t, filepath.Join(group.dir, name), group.root+"/"+name) {
-					*group.placed = append(*group.placed, limitName)
+				dest := filepath.Join(group.dir, name)
+				if link(t, dest, group.root+"/"+name) {
+					count(t, group.placed, group.root+"/"+name, limitName)
+				} else if group.isFolder {
+					readsLibrary(t, group.placed, group.root, filepath.Join(dest, "SKILL.md"))
+				} else {
+					readsLibrary(t, group.placed, group.root, dest)
 				}
 			}
 			d.placer.Prune(group.dir, wanted)
@@ -354,6 +449,17 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				if wanted[name] || place.Ignored(name) || place.SameAsKept(group.dir, name, wanted) {
 					continue
 				}
+				item := group.root + "/" + name
+				file := path
+				if group.isFolder {
+					file = filepath.Join(path, "SKILL.md")
+				}
+				switch {
+				case !group.isFolder && !strings.HasSuffix(name, ".md"):
+				case readsLibrary(t, group.placed, group.root, file):
+				default:
+					own(item, t, path)
+				}
 				if group.isFolder {
 					if !ownFile(path, filepath.Join(path, "SKILL.md")) {
 						continue
@@ -361,7 +467,6 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				} else if !strings.HasSuffix(name, ".md") || !ownFile(path, path) {
 					continue
 				}
-				item := group.root + "/" + name
 				inLibrary := group.names[name]
 				if inLibrary && place.SameContent(path, d.libraryPath(item)) {
 					continue // a copy of something the library sends elsewhere
@@ -369,6 +474,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				addFound(item, path, inLibrary, t)
 			}
 		}
+		p.Own, p.Kept = ownBy[t.ID], keptBy[t.ID]
 		result.Placements = append(result.Placements, p)
 	}
 	sort.Slice(result.Found, func(a, b int) bool { return result.Found[a].Item < result.Found[b].Item })
@@ -392,6 +498,18 @@ func ownFile(item, file string) bool {
 	}
 	info, err := os.Stat(file)
 	return err == nil && info.Mode().IsRegular()
+}
+
+// readable reports whether path is a regular file, following links, that opens for reading.
+func readable(path string) bool {
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	return file.Close() == nil
 }
 
 func blank(path string) bool {

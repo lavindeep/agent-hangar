@@ -68,6 +68,8 @@ const target = (machine: string, tool: Tool): Target => ({
   instructions: null,
   skills: [],
   agents: [],
+  own: [],
+  kept: [],
 });
 
 function file(path: string, status: DiffFile["status"], patch: string): DiffFile {
@@ -131,7 +133,7 @@ function initialState(now: number) {
       behind: true,
       version: "0.4.0",
       tag: 2,
-      targets: [target(GAMING, "claude"), target(GAMING, "codex")],
+      targets: [{ ...target(GAMING, "claude"), own: ["skills/unity"], kept: ["skills/unity"] }, target(GAMING, "codex")],
       problems: [
         "Codex is running, so its settings file is locked. Close Codex on gaming-pc and it catches up.",
       ],
@@ -298,6 +300,13 @@ function initialState(now: number) {
       version: "3fdba35f04dc",
     },
   ];
+  // Each tool reads its own copy of what it found. old-thinkpad runs an older version, whose report doesn't list them.
+  for (const change of changes.filter((each) => each.origin === "found")) {
+    for (const target of machines.flatMap((machine) => machine.targets)) {
+      if (change.liveOn.includes(target.id)) target.own?.push(change.item);
+    }
+  }
+  for (const target of machines.find((machine) => machine.id === THINKPAD)?.targets ?? []) target.own = null;
 
   const history: HistoryEntry[] = [
     {
@@ -857,14 +866,65 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
       }
       return change;
     });
-  const drop = (change: Change) => {
+  const unkeep = (machine: Machine, items: string[]) => {
+    machine.kept = machine.kept.filter((item) => !items.includes(item));
+    for (const target of machine.targets) target.kept = target.kept.filter((item) => !items.includes(item));
+  };
+
+  // Kept changes, so an offer puts the same files and checks back. Others become a plain skill.
+  const keptChanges = new Map<string, Change>();
+  // A machine runs an offer by putting each kept file back in Changes.
+  const reoffer = (machine: Machine, items: string[]) => {
+    for (const item of items) {
+      const before = keptChanges.get(`${machine.id}:${item}`);
+      if (before) {
+        state.changes.push({ ...before, since: new Date().toISOString(), version: commitId() });
+        continue;
+      }
+      const name = item.split("/").at(-1) ?? item;
+      const id = `${machine.id}:${item}`;
+      changeDiffs[id] = {
+        files: [file("SKILL.md", "added", `@@ -0,0 +1,3 @@\n+---\n+name: ${name}\n+---`)],
+      };
+      state.changes.push({
+        id,
+        machine: machine.id,
+        item,
+        kind: "skill",
+        name,
+        origin: "found",
+        inLibrary: state.library.skills.some((skill) => skill.name === name),
+        files: [{ path: "SKILL.md", status: "added" }],
+        since: new Date().toISOString(),
+        stale: false,
+        held: false,
+        checks: [{ name: "secrets", ok: true, detail: "No keys, tokens or passwords in the file." }],
+        liveOn: machine.targets.filter((target) => target.own?.includes(item)).map((target) => target.id),
+        reaches: state.machines.filter((other) => other.id !== machine.id).map((other) => other.id),
+        request: null,
+        version: commitId(),
+      });
+    }
+    unkeep(machine, items);
+  };
+
+  // A decided change is no longer its tools' own copy, unless it is kept there.
+  const drop = (change: Change, keep = false) => {
     state.changes = state.changes.filter((other) => other !== change);
+    const machine = state.machines.find((each) => each.id === change.machine);
+    for (const target of machine?.targets ?? []) {
+      if (!change.liveOn.includes(target.id)) continue;
+      if (keep) target.kept.push(change.item);
+      else if (target.own) target.own = target.own.filter((item) => item !== change.item);
+    }
+    if (keep) machine?.kept.push(change.item);
+    if (keep) keptChanges.set(`${change.machine}:${change.item}`, change);
   };
 
   // A decision about another machine waits until that machine reports.
   const send = (decided: Decided[], request: NonNullable<Change["request"]>) => {
     for (const change of take(decided)) {
-      if (change.machine === state.self) drop(change);
+      if (change.machine === state.self) drop(change, request === "keep-local");
       else change.request = request;
     }
     return state;
@@ -978,7 +1038,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
       respond(() => {
         const owner = state.machines.find((each) => each.id === machine);
         // Another machine runs the offer at its next sync, as the real engine does.
-        if (owner?.self) owner.kept = owner.kept.filter((kept) => kept !== item);
+        if (owner?.self) reoffer(owner, [item]);
         else if (owner && !owner.offered.includes(item)) owner.offered.push(item);
         return state;
       }),
@@ -1090,33 +1150,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         for (const machine of state.machines) {
           if (machine.id === THINKPAD) continue;
           Object.assign(machine, { seenAt: now, head: state.head, behind: false });
-          // It runs the offers sent to it, so each kept file waits in Changes again. The mock keeps only skills.
-          for (const item of machine.offered) {
-            const name = item.split("/").at(-1) ?? item;
-            const id = `${machine.id}:${item}`;
-            changeDiffs[id] = {
-              files: [file("SKILL.md", "added", `@@ -0,0 +1,3 @@\n+---\n+name: ${name}\n+---`)],
-            };
-            state.changes.push({
-              id,
-              machine: machine.id,
-              item,
-              kind: "skill",
-              name,
-              origin: "found",
-              inLibrary: state.library.skills.some((skill) => skill.name === name),
-              files: [{ path: "SKILL.md", status: "added" }],
-              since: now,
-              stale: false,
-              held: false,
-              checks: [{ name: "secrets", ok: true, detail: "No keys, tokens or passwords in the file." }],
-              liveOn: machine.targets.map((target) => target.id),
-              reaches: state.machines.filter((other) => other.id !== machine.id).map((other) => other.id),
-              request: null,
-              version: commitId(),
-            });
-          }
-          machine.kept = machine.kept.filter((item) => !machine.offered.includes(item));
+          reoffer(machine, machine.offered);
           machine.offered = [];
         }
         return state;

@@ -235,39 +235,39 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	if resolved, err := filepath.EvalSymlinks(library); err == nil {
 		library = resolved
 	}
-	// fromLibrary names the library item of one kind ("instructions", "skills" or "agents")
-	// that file leads to through any links. A file that leads anywhere else, such as a
-	// subagent to a skill, isn't one.
+	// fromLibrary names the accepted library item of one kind ("instructions", "skills" or
+	// "agents") that file leads to through any links. For a skill, file is its SKILL.md.
 	fromLibrary := func(root, file string) (string, bool) {
 		resolved, err := filepath.EvalSymlinks(file)
 		if err != nil || !within(resolved, library) {
 			return "", false
 		}
 		rel, _ := filepath.Rel(library, resolved)
-		name, found := strings.CutPrefix(filepath.ToSlash(rel), root+"/")
-		switch {
-		case !found:
-			return "", false
-		case root == "skills":
-			name, _, _ = strings.Cut(name, "/")
-		case root == "agents" && strings.Contains(name, "/"):
-			return "", false // the library's subagents are only the files right in agents/
+		name, _ := strings.CutPrefix(filepath.ToSlash(rel), root+"/")
+		switch root {
+		case "skills":
+			name = strings.TrimSuffix(name, "/SKILL.md")
+			return name, lib.Skills[name]
+		case "agents":
+			return name, lib.Agents[name]
 		}
-		return name, true
+		return name, lib.Instructions[name]
 	}
-	// readsLibrary counts a library file a tool reaches through another link, once.
-	readsLibrary := func(placed *[]string, root, file string) bool {
-		name, found := fromLibrary(root, file)
-		if !found {
-			return false
-		}
-		if root == "agents" {
-			name = strings.TrimSuffix(name, ".md")
-		}
-		if readable(file) && !slices.Contains(*placed, name) {
+	// Each library item counts once for a target, however many entries lead to it.
+	counted := map[string]bool{}
+	count := func(t target, placed *[]string, item, name string) {
+		if key := t.ID + " " + item; !counted[key] {
+			counted[key] = true
 			*placed = append(*placed, name)
 		}
-		return true
+	}
+	// readsLibrary counts a library file a tool reaches through another link.
+	readsLibrary := func(t target, placed *[]string, root, file string) bool {
+		name, found := fromLibrary(root, file)
+		if found && readable(file) {
+			count(t, placed, root+"/"+name, strings.TrimSuffix(name, ".md"))
+		}
+		return found
 	}
 	own := func(item string, t target, path string) {
 		file := path
@@ -416,7 +416,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 					}
 					switch {
 					case place.Ignored(name) || !group.isFolder && !strings.HasSuffix(name, ".md"):
-					case readsLibrary(group.placed, group.root, file):
+					case readsLibrary(t, group.placed, group.root, file):
 					default:
 						own(group.root+"/"+name, t, path)
 					}
@@ -432,11 +432,11 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				wanted[name] = true
 				dest := filepath.Join(group.dir, name)
 				if link(t, dest, group.root+"/"+name) {
-					*group.placed = append(*group.placed, limitName)
+					count(t, group.placed, group.root+"/"+name, limitName)
 				} else if group.isFolder {
-					readsLibrary(group.placed, group.root, filepath.Join(dest, "SKILL.md"))
+					readsLibrary(t, group.placed, group.root, filepath.Join(dest, "SKILL.md"))
 				} else {
-					readsLibrary(group.placed, group.root, dest)
+					readsLibrary(t, group.placed, group.root, dest)
 				}
 			}
 			d.placer.Prune(group.dir, wanted)
@@ -453,7 +453,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				}
 				switch {
 				case !group.isFolder && !strings.HasSuffix(name, ".md"):
-				case readsLibrary(group.placed, group.root, file):
+				case readsLibrary(t, group.placed, group.root, file):
 				default:
 					own(item, t, path)
 				}

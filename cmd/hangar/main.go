@@ -466,15 +466,30 @@ func initMachine(env hangar.Env, args []string) error {
 	}
 	if address == "" {
 		if _, err := exec.LookPath("gh"); err != nil {
-			return errors.New("give the address of an empty private git repository: hangar init <address>. With the GitHub CLI installed, hangar init creates one for you")
+			return errors.New("give the address of an empty private git repository: hangar init <address>. With the GitHub CLI signed in, hangar init creates one for you. " +
+				"To add this machine to a library you already have, give that library's address. On a machine that has Agent Hangar, hangar status prints it")
 		}
-		out, err := exec.Command("gh", "repo", "create", "agent-hangar-library", "--private", "--description", "My agent setup, kept in step by Agent Hangar").CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("couldn't create a private GitHub repository named agent-hangar-library: %s. Create an empty private repository yourself and run: hangar init <address>", strings.TrimSpace(string(out)))
+		// gh prints the new address on stdout. Notices and errors go to stderr.
+		var said strings.Builder
+		create := exec.Command("gh", "repo", "create", "agent-hangar-library", "--private", "--description", "My agent setup, kept in step by Agent Hangar")
+		create.Stderr = &said
+		out, err := create.Output()
+		switch {
+		case err != nil && strings.Contains(said.String(), "Name already exists on this account"):
+			return errors.New("your GitHub account already has a repository named agent-hangar-library, so you may already have a library. " +
+				"On a machine that has Agent Hangar, hangar status prints its address. If no machine has it yet, gh repo view agent-hangar-library --json url prints it. " +
+				"Then run here: hangar init <address>")
+		case err != nil:
+			return fmt.Errorf("couldn't create a private GitHub repository named agent-hangar-library. The GitHub CLI said: %s\n"+
+				"Create an empty private repository yourself and run: hangar init <address>", strings.TrimSpace(said.String()))
 		}
-		fields := strings.Fields(string(out))
-		address = fields[len(fields)-1]
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		address = strings.TrimSpace(lines[len(lines)-1])
+		if address == "" {
+			return errors.New("the GitHub CLI didn't print the address of agent-hangar-library. Find it with gh repo view agent-hangar-library --json url, then run: hangar init <address>")
+		}
 		fmt.Println("Created the private repository " + address)
+		fmt.Println("On each other machine, run: hangar init " + address)
 	}
 	d, err := hangar.Init(env, address, *name)
 	if err != nil {

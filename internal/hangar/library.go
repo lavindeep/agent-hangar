@@ -263,7 +263,9 @@ func (d *Hangar) advance(to string, l *local) error {
 		return err
 	}
 	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
-	var checkout, remove []string
+	// dropped holds the paths the library deleted. A sync that stopped partway has removed
+	// some of their files already, and their item's folder still goes.
+	var checkout, remove, dropped []string
 	for _, path := range superseded {
 		// The library never took an item added here, so none of its files follow it.
 		if added[itemOf(path)] {
@@ -281,6 +283,9 @@ func (d *Hangar) advance(to string, l *local) error {
 	}
 	for index := 0; index+1 < len(fields); index += 2 {
 		status, path := string(fields[index]), string(fields[index+1])
+		if status == "D" && !added[itemOf(path)] {
+			dropped = append(dropped, path)
+		}
 		switch {
 		case edited[path] || added[itemOf(path)]:
 		case status == "D":
@@ -298,9 +303,12 @@ func (d *Hangar) advance(to string, l *local) error {
 	// A tool that reads an item the library dropped, such as by rolling back its add, loses
 	// it now. Its copy goes to backup.zip first, as a discarded one does.
 	saved := map[string]bool{}
-	for _, path := range remove {
+	for _, path := range append(remove, dropped...) {
 		item := itemOf(path)
-		if saved[item] || d.rev(to+":"+item) != "" {
+		if saved[item] || keptItems[item] || d.rev(to+":"+item) != "" {
+			continue
+		}
+		if _, err := os.Lstat(d.libraryPath(item)); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		saved[item] = true
@@ -317,7 +325,7 @@ func (d *Hangar) advance(to string, l *local) error {
 		// The item's folder goes whole below, with what git leaves, such as a .venv, so the
 		// item can be imported again. A tool's link saved it already, and otherwise it is
 		// saved here.
-		if _, err := os.Lstat(d.libraryPath(item)); err == nil && !linked {
+		if !linked {
 			if err := d.placer.SaveAs(d.libraryPath(item), "removed/"+item); err != nil {
 				return fmt.Errorf("the library no longer has %s, and its folder here couldn't be backed up before it goes: %w", item, err)
 			}

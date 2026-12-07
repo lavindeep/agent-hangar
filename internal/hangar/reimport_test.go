@@ -3,6 +3,7 @@ package hangar
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -67,5 +68,36 @@ func TestARollbackSavesAnUnlinkedFolderFirst(t *testing.T) {
 	}
 	if !b.backedUp()["removed/skills/tool/.venv/pyvenv.cfg"] {
 		t.Errorf("beta's .venv should be in backup.zip first, which holds %v", b.backedUp())
+	}
+}
+
+// A sync that stops after the item's tracked files went still takes the rest of its folder
+// on the next try.
+func TestARollbackThatStoppedFinishesNextSync(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only folder still allows deletes on Windows")
+	}
+	w := newWorld(t)
+	a := w.library()
+	a.must(a.ImportFiles("skill", "tool", map[string][]byte{"tool/SKILL.md": []byte("---\nname: tool\ndescription: A tool.\n---\n")}))
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/tool")}, nil))
+	b := w.machine("beta", map[string]string{})
+	venv := filepath.Join(b.Folder(), "skills", "tool", ".venv")
+	write(t, filepath.Join(venv, "pyvenv.cfg"), "home = /usr/bin\n")
+	a.must(a.Rollback(a.Overview().History[0].Commit))
+	if err := os.Chmod(venv, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(venv, 0o700) })
+	if report := b.sync(); len(report.Problems) == 0 {
+		t.Fatal("the sync should stop while .venv can't be emptied")
+	}
+	if err := os.Chmod(venv, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b.sync()
+	if _, err := os.Stat(filepath.Join(b.Folder(), "skills", "tool")); !os.IsNotExist(err) {
+		t.Errorf("the folder should go on the next sync: %v", err)
 	}
 }

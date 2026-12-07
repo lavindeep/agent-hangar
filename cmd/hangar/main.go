@@ -827,10 +827,22 @@ func interactive() bool {
 	return err != nil || !os.SameFile(info, null)
 }
 
-// ownerOnly refuses a decision that belongs to the owner unless a person is at a terminal.
-// An agent's shell has no terminal on stdin, so this stops an agent that didn't mean harm.
+// agentShell reports whether an agent tool started this command. Claude Code, Codex and
+// Antigravity each set one of these in the shells their agents run commands in, and Codex and
+// Antigravity can give such a shell a terminal.
+func agentShell() bool {
+	for _, name := range []string{"CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_AGENT"} {
+		if _, set := os.LookupEnv(name); set {
+			return true
+		}
+	}
+	return false
+}
+
+// ownerOnly refuses a decision that belongs to the owner unless a person is at a terminal
+// that no agent tool started. This stops an agent that didn't mean harm.
 func ownerOnly(action string) error {
-	if os.Getenv("CLAUDECODE") != "" || !interactive() {
+	if agentShell() || !interactive() {
 		where := "at a terminal"
 		switch action {
 		case "accept", "rollback", "mode": // the dashboard has only these

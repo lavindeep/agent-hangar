@@ -180,7 +180,7 @@ func (p Placer) Prune(dir string, keep map[string]bool) []string {
 	var removed []string
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
-		if keep[entry.Name()] || !p.Owns(path) {
+		if keep[entry.Name()] || SameAsKept(dir, entry.Name(), keep) || !p.Owns(path) {
 			continue
 		}
 		if os.Remove(path) == nil {
@@ -188,6 +188,22 @@ func (p Placer) Prune(dir string, keep map[string]bool) []string {
 		}
 	}
 	return removed
+}
+
+// SameAsKept reports whether name is a kept name in another case on a disk that ignores
+// case. Then it is the same entry, already linked or offered under the library's name.
+func SameAsKept(dir, name string, keep map[string]bool) bool {
+	for other := range keep {
+		if !strings.EqualFold(other, name) {
+			continue
+		}
+		a, errA := os.Lstat(filepath.Join(dir, name))
+		b, errB := os.Lstat(filepath.Join(dir, other))
+		if errA == nil && errB == nil && os.SameFile(a, b) {
+			return true
+		}
+	}
+	return false
 }
 
 // ForeignParent returns the first folder below root on the way to path that is a link to

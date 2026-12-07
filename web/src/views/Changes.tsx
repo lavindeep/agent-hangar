@@ -68,7 +68,7 @@ export function Changes({ selected }: { selected: string | null }) {
   if (changes.length === 0) {
     const behind = machines.filter((machine) => machine.behind).length;
     return (
-      <Direction icon={PartyPopper} title={behind > 0 ? "Nothing waits for you" : "Every machine matches the library"}>
+      <Direction icon={PartyPopper} title="Nothing waits for you">
         {behind > 0 && (
           <p className="text-fg">
             {plural(behind, "machine hasn't", "machines haven't")} caught up with the library yet.{" "}
@@ -177,7 +177,10 @@ function AddAll() {
       {groups.map(([machine, found]) => (
         <p key={machine} className="border-b border-line px-4 py-2.5">
           <Button size="sm" icon={ListPlus} disabled={busy} onClick={() => setAsked([machine, found])} className="w-full">
-            Add all {found.length} from {machines.get(machine)?.name ?? machine}
+            <Squeezed
+              label={`Add all ${found.length} from ${machines.get(machine)?.name ?? machine}`}
+              name={machines.get(machine)?.name ?? machine}
+            />
           </Button>
         </p>
       ))}

@@ -67,7 +67,22 @@ func TestAnImportAfterARollbackNamesTheLeftoverFolder(t *testing.T) {
 	a.must(a.Rollback(a.Overview().History[0].Commit))
 	a.sync()
 	err := a.ImportFiles("skill", "tool", toolSkill)
-	if err == nil || !strings.Contains(err.Error(), "files left from before") || !strings.Contains(err.Error(), filepath.Join(a.Folder(), "skills", "tool")) {
+	if err == nil || !strings.Contains(err.Error(), "still here from before") || !strings.Contains(err.Error(), filepath.Join(a.Folder(), "skills", "tool")) {
 		t.Fatalf("the import should name the leftover folder, got %v", err)
+	}
+}
+
+// A skills folder that links elsewhere never gets the advice to delete what it leads to.
+func TestAnImportThroughALinkedSkillsFolderSaysNothingAboutDeleting(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need Developer Mode on Windows")
+	}
+	a := newWorld(t).machine("alpha", map[string]string{})
+	elsewhere := t.TempDir()
+	write(t, filepath.Join(elsewhere, "tool", "notes.md"), "mine\n")
+	a.must(os.MkdirAll(a.Folder(), 0o755))
+	a.must(os.Symlink(elsewhere, filepath.Join(a.Folder(), "skills")))
+	if err := a.ImportFiles("skill", "tool", toolSkill); err == nil || strings.Contains(err.Error(), "Delete") {
+		t.Fatalf("the import should refuse without advice to delete, got %v", err)
 	}
 }

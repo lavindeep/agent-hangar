@@ -63,8 +63,12 @@ export interface Target {
   instructions: string | null;
   skills: string[];
   agents: string[];
-  /** Library paths of the files kept on this machine that this target reads its own copy of. */
-  kept: string[];
+  /**
+   * Library paths of the items this target reads a copy of its own of: one that waits for a
+   * decision, one kept on this machine, or one that matches the library. Empty in a report from an
+   * older version.
+   */
+  own: string[];
 }
 
 /** A difference between one machine and the library that waits for a decision. */

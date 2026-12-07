@@ -165,8 +165,8 @@ type placement struct {
 	Instructions string
 	Skills       []string
 	Agents       []string
-	// Kept lists the kept items this target reads its own copy of.
-	Kept []string
+	// Own lists the items this target reads a copy of its own of, not the library's.
+	Own []string
 }
 
 // found is a real file or folder in a tool's config folder that did not come from the library.
@@ -226,16 +226,20 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			result.LeftAlone = append(result.LeftAlone, note)
 		}
 	}
-	keptBy := map[string][]string{}
-	keptHere := func(item string, t target) {
-		if !slices.Contains(keptBy[t.ID], item) {
-			keptBy[t.ID] = append(keptBy[t.ID], item)
+	ownBy := map[string][]string{}
+	own := func(item string, t target, path string) {
+		file := path
+		if strings.HasPrefix(item, "skills/") {
+			file = filepath.Join(path, "SKILL.md")
+		}
+		if !d.placer.Owns(path) && ownFile(path, file) && !slices.Contains(ownBy[t.ID], item) {
+			ownBy[t.ID] = append(ownBy[t.ID], item)
 		}
 	}
 	foundAt := map[string]int{}
 	addFound := func(item, source string, inLibrary bool, t target) {
+		own(item, t, source)
 		if kept(item, t, source) {
-			keptHere(item, t)
 			return
 		}
 		if place.IsLink(source) {
@@ -273,7 +277,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		// A kept item stays this machine's own, even once the library's copy matches it.
 		if kept(item, t, dest) {
 			if _, err := os.Lstat(dest); err == nil && !d.placer.Owns(dest) {
-				keptHere(item, t)
+				own(item, t, dest)
 				return false
 			}
 		}
@@ -369,13 +373,14 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				}
 				item := group.root + "/" + name
 				inLibrary := group.names[name]
+				own(item, t, path)
 				if inLibrary && place.SameContent(path, d.libraryPath(item)) {
 					continue // a copy of something the library sends elsewhere
 				}
 				addFound(item, path, inLibrary, t)
 			}
 		}
-		p.Kept = keptBy[t.ID]
+		p.Own = ownBy[t.ID]
 		result.Placements = append(result.Placements, p)
 	}
 	sort.Slice(result.Found, func(a, b int) bool { return result.Found[a].Item < result.Found[b].Item })

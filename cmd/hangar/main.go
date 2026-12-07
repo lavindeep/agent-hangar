@@ -641,32 +641,48 @@ func status(d *hangar.Hangar) error {
 		}
 		fmt.Printf("%-28s %-8s %-18s seen %s\n", name, machine.OS, state, ago(machine.SeenAt))
 		for _, target := range machine.Targets {
-			// A tool also reads the files of its own that wait for a decision or are kept here.
-			var waits []string
-			for _, change := range overview.Changes {
-				if change.Origin == "found" && slices.Contains(change.LiveOn, target.ID) {
-					waits = append(waits, change.Item)
-				}
-			}
-			own := append(slices.Clone(waits), target.Kept...)
-			instructions := "no instructions"
-			if target.Instructions != nil {
-				instructions = *target.Instructions
-			} else if slices.ContainsFunc(own, func(item string) bool { return strings.HasPrefix(item, "instructions/") }) {
-				instructions = "its own instructions"
-			}
-			skills := len(target.Skills)
+			// A tool reads its own copy of some items: one waiting for a decision, one kept here, or one
+			// that matches the library. A report from an older version names only the waiting ones.
+			own := ownItems(overview.Changes, target)
+			var waits, kept, other []string
 			for _, item := range own {
-				if strings.HasPrefix(item, "skills/") {
-					skills++
+				switch {
+				case slices.ContainsFunc(overview.Changes, func(change api.Change) bool {
+					return change.Item == item && slices.Contains(change.LiveOn, target.ID)
+				}):
+					waits = append(waits, item)
+				case slices.Contains(machine.Kept, item):
+					kept = append(kept, item)
+				default:
+					other = append(other, item)
 				}
 			}
-			fmt.Printf("    %-22s %-14s %s, %s\n", target.Name, target.Dir, instructions, plural(skills, "1 skill", "%d skills"))
-			if len(waits) > 0 {
-				fmt.Printf("        Its own, waiting for you: %s\n", strings.Join(waits, ", "))
+			count := func(root string, placed int) int {
+				for _, item := range own {
+					if strings.HasPrefix(item, root+"/") {
+						placed++
+					}
+				}
+				return placed
 			}
-			if len(target.Kept) > 0 {
-				fmt.Printf("        Its own, kept on this machine: %s\n", strings.Join(target.Kept, ", "))
+			reads := "no instructions"
+			if target.Instructions != nil {
+				reads = *target.Instructions
+			} else if count("instructions", 0) > 0 {
+				reads = "its own instructions"
+			}
+			reads += ", " + plural(count("skills", len(target.Skills)), "1 skill", "%d skills")
+			if agents := count("agents", len(target.Agents)); agents > 0 {
+				reads += ", " + plural(agents, "1 subagent", "%d subagents")
+			}
+			fmt.Printf("    %-22s %-14s %s\n", target.Name, target.Dir, reads)
+			for _, group := range []struct {
+				label string
+				items []string
+			}{{"Its own, waiting for you", waits}, {"Its own, kept on this machine", kept}, {"Its own", other}} {
+				if len(group.items) > 0 {
+					fmt.Printf("        %s: %s\n", group.label, strings.Join(group.items, ", "))
+				}
 			}
 		}
 		for _, problem := range machine.Problems {
@@ -678,6 +694,17 @@ func status(d *hangar.Hangar) error {
 	}
 	fmt.Printf("\nThis machine's copy of the library: %s\n", d.Folder())
 	return nil
+}
+
+// ownItems lists the items a target reads its own copy of, with the found changes that name it.
+func ownItems(changes []api.Change, target api.Target) []string {
+	items := slices.Clone(target.Own)
+	for _, change := range changes {
+		if change.Origin == "found" && slices.Contains(change.LiveOn, target.ID) && !slices.Contains(items, change.Item) {
+			items = append(items, change.Item)
+		}
+	}
+	return items
 }
 
 // listedRow is a row that hangar changes printed. A number the owner types names that row.

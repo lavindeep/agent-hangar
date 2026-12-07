@@ -1,6 +1,6 @@
 import { ChevronRight, CircleAlert, Clock, Cpu, HardDrive, Inbox, Link, Monitor, Moon, RotateCcw, Send, Tag as TagIcon } from "lucide-react";
 import { useLayoutEffect } from "react";
-import type { Change, Machine } from "../api/types";
+import type { Machine } from "../api/types";
 import { Tag } from "../components/Tag";
 import { PaneHeader } from "../components/TwoPane";
 import { Ago, Button, Chip, Direction } from "../components/ui";
@@ -214,13 +214,11 @@ function MachineSection({ machine }: { machine: Machine }) {
           </thead>
           <tbody>
             {machine.targets.map((target) => {
-              const own = (kind: Change["kind"]) =>
-                overview.changes.filter(
-                  (change) => change.origin === "found" && change.kind === kind && change.liveOn.includes(target.id),
-                );
-              const [ownInstructions, ownSkills, ownAgents] = [own("instructions"), own("skill"), own("agent")];
-              const kept = (root: string) => target.kept.filter((item) => item.startsWith(`${root}/`));
-              const [keptInstructions, keptSkills, keptAgents] = [kept("instructions"), kept("skills"), kept("agents")];
+              // The items it reads its own copy of. A report from an older version names only the waiting ones.
+              const waiting = overview.changes.filter((change) => change.origin === "found" && change.liveOn.includes(target.id));
+              const items = [...new Set([...target.own, ...waiting.map((change) => change.item)])];
+              const own = (root: string) => items.filter((item) => item.startsWith(`${root}/`));
+              const [ownInstructions, ownSkills, ownAgents] = [own("instructions"), own("skills"), own("agents")];
               return (
                 <tr key={target.id}>
                   <td className="font-medium">
@@ -236,21 +234,17 @@ function MachineSection({ machine }: { machine: Machine }) {
                         {target.instructions}
                       </a>
                     ) : (
-                      ownInstructions.length + keptInstructions.length === 0 && <span className="text-faint">None</span>
+                      ownInstructions.length === 0 && <span className="text-faint">None</span>
                     )}
-                    <Own changes={ownInstructions} kept={keptInstructions} />
+                    <Own items={ownInstructions} machine={machine} target={target.id} />
                   </td>
                   <td data-label="Skills">
-                    {(target.skills.length > 0 || ownSkills.length + keptSkills.length === 0) && (
-                      <Names names={target.skills} one="skill" />
-                    )}
-                    <Own changes={ownSkills} kept={keptSkills} />
+                    {(target.skills.length > 0 || ownSkills.length === 0) && <Names names={target.skills} one="skill" />}
+                    <Own items={ownSkills} machine={machine} target={target.id} />
                   </td>
                   <td data-label="Subagents">
-                    {(target.agents.length > 0 || ownAgents.length + keptAgents.length === 0) && (
-                      <Names names={target.agents} one="subagent" />
-                    )}
-                    <Own changes={ownAgents} kept={keptAgents} />
+                    {(target.agents.length > 0 || ownAgents.length === 0) && <Names names={target.agents} one="subagent" />}
+                    <Own items={ownAgents} machine={machine} target={target.id} />
                   </td>
                 </tr>
               );
@@ -298,25 +292,30 @@ function StepSentence({ machine, away, head }: { machine: Machine; away: boolean
   return <>In step with the library.</>;
 }
 
-/** A tool's own files: ones that wait for a decision, and ones kept on this machine. */
-function Own({ changes, kept }: { changes: Change[]; kept: string[] }) {
-  if (changes.length === 0 && kept.length === 0) return null;
+/** A tool's own copies, each marked as waiting for a decision, kept on this machine, or neither. */
+function Own({ items, machine, target }: { items: string[]; machine: Machine; target: string }) {
+  const { overview } = useHangar();
+  if (items.length === 0) return null;
   return (
     <ul className="text-sm">
-      {changes.map((change) => (
-        <li key={change.id}>
-          <a href={href("changes", change.id)} className="text-accent hover:underline">
-            {change.name}
-          </a>
-          <span className="text-faint">, own version waiting</span>
-        </li>
-      ))}
-      {kept.map((item) => (
-        <li key={item}>
-          {item.replace(/^agents\/(.+)\.md$/, "$1").split("/").at(-1)}
-          <span className="text-faint">, own version kept here</span>
-        </li>
-      ))}
+      {items.map((item) => {
+        const change = overview.changes.find((each) => each.item === item && each.liveOn.includes(target));
+        const name = change?.name ?? item.replace(/^agents\/(.+)\.md$/, "$1").split("/").at(-1);
+        return (
+          <li key={item}>
+            {change ? (
+              <a href={href("changes", change.id)} className="text-accent hover:underline">
+                {name}
+              </a>
+            ) : (
+              name
+            )}
+            <span className="text-faint">
+              , own version{change ? " waiting" : machine.kept.includes(item) ? " kept here" : ""}
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }

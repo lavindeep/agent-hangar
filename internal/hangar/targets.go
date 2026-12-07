@@ -250,13 +250,17 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		return root + "/" + rest
 	}
 	// readsLibrary counts a file a tool reads from the library under the item it resolves to.
+	// A file that leads to another kind of item, such as a subagent to a skill, isn't counted.
 	readsLibrary := func(placed *[]string, root, file string) bool {
-		item := libraryItem(file)
-		if item == "" {
+		name, found := strings.CutPrefix(libraryItem(file), root+"/")
+		if !found {
 			return false
 		}
-		if strings.HasPrefix(item, root+"/") && readable(file) {
-			*placed = append(*placed, strings.TrimSuffix(strings.TrimPrefix(item, root+"/"), ".md"))
+		if readable(file) {
+			if root == "agents" {
+				name = strings.TrimSuffix(name, ".md")
+			}
+			*placed = append(*placed, name)
 		}
 		return true
 	}
@@ -268,7 +272,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		if d.placer.Owns(path) || !readable(file) || slices.Contains(ownBy[t.ID], item) {
 			return
 		}
-		if libraryItem(file) != "" {
+		if root, _, _ := strings.Cut(item, "/"); strings.HasPrefix(libraryItem(file), root+"/") {
 			return
 		}
 		ownBy[t.ID] = append(ownBy[t.ID], item)
@@ -365,6 +369,9 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		} else if d.placer.Owns(dest) {
 			os.Remove(dest)
 		} else if ownFile(dest, dest) && !blank(dest) {
+			if item := libraryItem(dest); strings.HasPrefix(item, "instructions/") {
+				p.Instructions = strings.TrimPrefix(item, "instructions/") // a link of the owner's into the library
+			}
 			// A link is named by the file it points at, so a kept file moved behind one keeps its name.
 			named := dest
 			if resolved, err := filepath.EvalSymlinks(dest); err == nil {

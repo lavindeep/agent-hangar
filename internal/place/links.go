@@ -128,14 +128,14 @@ func (p Placer) Link(dest, source string) error {
 		}
 	case Same:
 		// The comparison skips ignored entries such as .git, and empty folders, so the copy
-		// can hold things the library's doesn't. Installed packages move into the library's
-		// folder, and whatever stays is saved before the copy goes.
-		keepInstalled(dest, source)
+		// can hold things the library's doesn't. Those are saved before the copy goes, and
+		// installed packages then move into the library's folder, where the tool finds them.
 		if holdsUncounted(dest) {
 			if err := p.Save(dest); err != nil {
 				return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
 			}
 		}
+		keepInstalled(dest, source)
 		if err := os.RemoveAll(dest); err != nil {
 			return err
 		}
@@ -158,7 +158,7 @@ func (p Placer) Link(dest, source string) error {
 
 // keepInstalled moves each ignored folder in dest but .git, such as a skill's node_modules,
 // to the same place in source when nothing is there. The tool then still finds it through
-// the link, at the same path. A folder that can't move stays in dest.
+// the link, at the same path. A folder that can't move stays in dest. Link has saved dest first.
 func keepInstalled(dest, source string) {
 	_ = filepath.WalkDir(dest, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || !entry.IsDir() || !Ignored(entry.Name()) {

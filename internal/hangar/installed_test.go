@@ -5,13 +5,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
 // A machine's copy of a library skill that differs only by its installed packages becomes a
-// link, and the packages move into the library's folder so the tool still finds them. A
-// second copy's packages, and .git, go to backup.zip instead. None of it is a change.
+// link, and the packages move into the library's folder so the tool still finds them. Each
+// copy is saved to backup.zip first, so nothing lives only in the clone. None of it is a change.
 func TestJoiningKeepsASkillsInstalledPackages(t *testing.T) {
 	w := newWorld(t)
 	w.library()
@@ -50,19 +49,31 @@ func TestJoiningKeepsASkillsInstalledPackages(t *testing.T) {
 		reader.Close()
 		saved[file.Name] = string(data)
 	}
-	if saved[".claude/skills/review/.git/HEAD"] == "" {
-		t.Fatalf("Claude's .git should be in backup.zip: %v", saved)
-	}
-	other := map[bool]string{true: "codex\n", false: "claude\n"}[reached["claude\n"]]
-	found := false
-	for name, data := range saved {
-		found = found || strings.HasSuffix(name, "node_modules/pkg/index.js") && data == other
-	}
-	if !found {
-		t.Fatalf("the node_modules that couldn't move should be in backup.zip: %v", saved)
+	for name, want := range map[string]string{
+		".claude/skills/review/.git/HEAD":                 "ref: refs/heads/main\n",
+		".claude/skills/review/node_modules/pkg/index.js": "claude\n",
+		".codex/skills/review/node_modules/pkg/index.js":  "codex\n",
+	} {
+		if saved[name] != want {
+			t.Fatalf("backup.zip should hold %s as %q, got %q", name, want, saved[name])
+		}
 	}
 	b.sync()
 	if changes := b.changes(); len(changes) != 0 {
 		t.Fatalf("installed packages in the library's folder shouldn't be a change: %+v", changes)
+	}
+}
+
+// When the backup fails, the copy is left exactly as it was, packages included.
+func TestAFailedBackupLeavesTheInstalledPackagesInPlace(t *testing.T) {
+	w := newWorld(t)
+	w.library()
+	write(t, filepath.Join(w.root, "beta", "hangar", "backup.zip"), "not a zip")
+	b := w.machine("beta", map[string]string{
+		".claude/skills/review/SKILL.md":                  skill,
+		".claude/skills/review/node_modules/pkg/index.js": "claude\n",
+	})
+	if b.isLink(".claude/skills/review") || b.read(".claude/skills/review/node_modules/pkg/index.js") != "claude\n" {
+		t.Fatalf("the skill should stay as it was when backup.zip can't be read")
 	}
 }

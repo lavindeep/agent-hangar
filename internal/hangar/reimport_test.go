@@ -1,6 +1,7 @@
 package hangar
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,5 +48,24 @@ func TestAnUndoneSkillCanBeImportedAgain(t *testing.T) {
 				t.Errorf("the skill imported again should wait, got %+v", a.changes())
 			}
 		})
+	}
+}
+
+// A machine where no tool links the item saves the folder itself before it goes.
+func TestARollbackSavesAnUnlinkedFolderFirst(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	a.must(a.ImportFiles("skill", "tool", map[string][]byte{"tool/SKILL.md": []byte("---\nname: tool\ndescription: A tool.\n---\n")}))
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/tool")}, nil))
+	b := w.machine("beta", map[string]string{})
+	write(t, filepath.Join(b.Folder(), "skills", "tool", ".venv", "pyvenv.cfg"), "home = /usr/bin\n")
+	a.must(a.Rollback(a.Overview().History[0].Commit))
+	b.sync()
+	if _, err := os.Stat(filepath.Join(b.Folder(), "skills", "tool")); !os.IsNotExist(err) {
+		t.Errorf("beta's folder for the rolled back skill should go: %v", err)
+	}
+	if !b.backedUp()["removed/skills/tool/.venv/pyvenv.cfg"] {
+		t.Errorf("beta's .venv should be in backup.zip first, which holds %v", b.backedUp())
 	}
 }

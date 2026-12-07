@@ -4,7 +4,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -30,23 +29,20 @@ import (
 type Server struct {
 	d      *hangar.Hangar
 	assets fs.FS
-	// hosts returns extra names the dashboard may be opened under, such as the machine's
-	// tailnet name when `tailscale serve` forwards to it. It is asked on every request, so
-	// `hangar allow` takes effect without a restart.
-	hosts func() []string
-	token string
+	// pairing reads who may use the dashboard from another device, or nil when it isn't shared,
+	// and change saves a change to that. Both go to config.json on every call, so the owner's
+	// commands take effect without a restart.
+	pairing func() *Pairing
+	change  func(func(*Pairing) error) error
+	token   string
 	// One change or sync at a time. The engine also holds a file lock against other processes.
 	// Other reads take neither, so the dashboard answers while a sync waits on the network.
 	// The engine replaces each file whole, so a read sees it before or after a change.
 	mu sync.Mutex
 }
 
-func New(d *hangar.Hangar, assets fs.FS, hosts func() []string) *Server {
-	raw := make([]byte, 24)
-	if _, err := rand.Read(raw); err != nil {
-		panic(err)
-	}
-	return &Server{d: d, assets: assets, hosts: hosts, token: hex.EncodeToString(raw)}
+func New(d *hangar.Hangar, assets fs.FS, pairing func() *Pairing, change func(func(*Pairing) error) error) *Server {
+	return &Server{d: d, assets: assets, pairing: pairing, change: change, token: hex.EncodeToString(random(24))}
 }
 
 // Loop syncs when something on this machine changes and when the repository does, until
@@ -113,29 +109,6 @@ func hostName(host string) string {
 	return host
 }
 
-// savedAddress is the only shape a saved name may take, apart from a bare IPv6 address: a host
-// name or a bracketed IPv6 address, with an optional scheme, port and trailing slash. Anything
-// else, such as a user, a path or a query, allows nothing, because a browser may read it
-// differently.
-var savedAddress = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:([a-zA-Z0-9._-]+)|\[([^\]]*)\])(?::[0-9]+)?/?$`)
-
-// AllowedName is the machine name in a name given to hangar allow, or "" when it isn't one. An
-// IPv6 address must be one a browser accepts, and is written the way hostName writes it.
-func AllowedName(saved string) string {
-	address := strings.TrimSpace(saved)
-	if match := savedAddress.FindStringSubmatch(address); match != nil {
-		if match[1] != "" {
-			return hostName(match[1])
-		}
-		address = match[2]
-	}
-	ip, err := netip.ParseAddr(address)
-	if err != nil || !ip.Is6() || ip.Zone() != "" {
-		return ""
-	}
-	return ip.String()
-}
-
 // Loopback reports whether name reaches only this machine. The dashboard always answers to it.
 func Loopback(name string) bool {
 	return name == "127.0.0.1" || name == "localhost" || name == "::1"
@@ -149,19 +122,6 @@ var forwardingHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Ho
 func forwarded(r *http.Request) bool {
 	for _, header := range forwardingHeaders {
 		if _, found := r.Header[header]; found {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Server) allowedHost(host string, forwarded bool) bool {
-	name := hostName(host)
-	if Loopback(name) {
-		return !forwarded
-	}
-	for _, allowed := range s.hosts() {
-		if saved := AllowedName(allowed); saved != "" && name == saved {
 			return true
 		}
 	}
@@ -331,24 +291,32 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, http.StatusNotFound, api.Error{Error: "There is nothing at this address."})
 	})
-	mux.HandleFunc("/", s.page)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { s.page(w, r, s.token) })
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A page on another site could frame the dashboard and trick the owner into clicking.
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
-		// A page on another site can make a browser call 127.0.0.1 under its own name.
-		// Refusing every name but this machine's stops that.
-		if !s.allowedHost(r.Host, forwarded(r)) {
-			refusal := fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1.", r.Host)
-			if forwarded(r) {
-				refusal = fmt.Sprintf("Agent Hangar doesn't answer to %q from another device.", r.Host)
+		// A page on another site can make a browser call 127.0.0.1 under its own name, and a
+		// request through Tailscale comes from another device. Neither is this machine, so
+		// each needs the cookie of a paired device.
+		if !local(r) {
+			pairing := s.pairing()
+			switch {
+			case pairing == nil:
+				writeJSON(w, http.StatusForbidden, api.Error{Error: fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1 on the machine. To use it from another device, run this at a terminal on the machine: hangar share", r.Host)})
+				return
+			case paired(r, pairing):
+			case r.Method == http.MethodPost && r.URL.Path == "/pair":
+				s.pair(w, r)
+				return
+			case strings.HasPrefix(r.URL.Path, "/api/"):
+				writeJSON(w, http.StatusUnauthorized, api.Error{Error: "This device isn't paired with Agent Hangar."})
+				return
+			default:
+				// The pairing page is the dashboard's own page without its token.
+				s.page(w, r, "")
+				return
 			}
-			// Suggest only a name that, once saved, is the name this check compares.
-			if name := hostName(r.Host); name != "" && AllowedName(name) == name && !Loopback(name) {
-				refusal += " If that name is yours, run this at a terminal on the machine: hangar allow " + name
-			}
-			writeJSON(w, http.StatusForbidden, api.Error{Error: refusal})
-			return
 		}
 		mux.ServeHTTP(w, r)
 	})
@@ -358,7 +326,7 @@ var tokenMeta = regexp.MustCompile(`<meta name="hangar-token"[^>]*>`)
 
 // page serves the dashboard. index.html gets this run's token, and is never cached, so a
 // restart of the program is picked up by a reload.
-func (s *Server) page(w http.ResponseWriter, r *http.Request) {
+func (s *Server) page(w http.ResponseWriter, r *http.Request, token string) {
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 	if name == "" {
 		name = "index.html"
@@ -384,7 +352,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This build of Agent Hangar has no dashboard in it. Build it with `make`, or use the command line: hangar changes", http.StatusNotFound)
 		return
 	}
-	meta := `<meta name="hangar-token" content="` + s.token + `">`
+	meta := `<meta name="hangar-token" content="` + token + `">`
 	page := string(index)
 	if tokenMeta.MatchString(page) {
 		page = tokenMeta.ReplaceAllLiteralString(page, meta)

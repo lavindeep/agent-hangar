@@ -41,7 +41,7 @@ func TestOpenFindsThisMachinesDashboardAndNothingElse(t *testing.T) {
 	}
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "{}") }))
 	defer other.Close()
-	ours := httptest.NewServer(server.New(d, nil, func() []string { return nil }).Handler())
+	ours := httptest.NewServer(server.New(d, nil, nil, nil).Handler())
 	defer ours.Close()
 	closed, _ := net.Listen("tcp", "127.0.0.1:0")
 	closed.Close()

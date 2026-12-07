@@ -8,6 +8,7 @@ import {
   Eye,
   History as HistoryIcon,
   Inbox,
+  KeyRound,
   Library as LibraryIcon,
   LoaderCircle,
   Menu,
@@ -23,11 +24,11 @@ import {
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { createContext, type CSSProperties, Fragment, type MouseEvent, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type Api, unreachable } from "./api/client";
+import { type Api, unpaired, unreachable } from "./api/client";
 import type { Change, Machine, Mode, Overview } from "./api/types";
 import { copyKey, isSidebarKey, sidebarKey, sidebarShortcut } from "./components/icons";
 import { fin, Tag } from "./components/Tag";
-import { Ago, Button, Confirm, Direction, IconButton, WithTip, cx, useTip } from "./components/ui";
+import { Ago, Button, Confirm, Direction, IconButton, WithTip, cx, fieldLook, useTip } from "./components/ui";
 import {
   HangarContext,
   errorText,
@@ -261,8 +262,8 @@ export function App({ api }: { api: Api }) {
     return () => observer.disconnect();
   }, [error]);
   useEffect(() => {
-    document.title = down ? "Can't reach · Agent Hangar" : `${tabNames[route.tab]} · Agent Hangar`;
-  }, [route.tab, down]);
+    document.title = error === unpaired ? "Pair this device · Agent Hangar" : down ? "Can't reach · Agent Hangar" : `${tabNames[route.tab]} · Agent Hangar`;
+  }, [route.tab, down, error]);
 
   // When the program answers again after an error, say so, and pick up focus the down page dropped.
   // A page that kept its last report dropped nothing, so Tab still starts at the top.
@@ -298,7 +299,8 @@ export function App({ api }: { api: Api }) {
     [api, overview, now, busy, act],
   );
 
-  if (!hangar) {
+  // A device that isn't paired, or was unpaired while this page was open, sees nothing else.
+  if (!hangar || error === unpaired) {
     return (
       <>
         {status}
@@ -307,7 +309,9 @@ export function App({ api }: { api: Api }) {
             <Wordmark />
           </header>
           <main className="grid flex-1 place-items-center pb-14 [@media(height<32rem)]:pb-4">
-            {error ? (
+            {error === unpaired ? (
+              <Pair api={api} />
+            ) : error ? (
               <Down retry={refresh} />
             ) : (
               <Direction level="h1" title="Reading what each machine reported" className="appear-late">
@@ -1569,6 +1573,56 @@ function MobileBar({
         />
       </dialog>
     </header>
+  );
+}
+
+/** The page a device gets from a shared dashboard until the owner pairs it. */
+function Pair({ api }: { api: Api }) {
+  const [code, setCode] = useState("");
+  const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState("");
+  return (
+    <Direction level="h1" icon={KeyRound} title="Pair this device">
+      <p>This dashboard is shared, and this device isn't paired with it yet. For a code, run this at a terminal on the machine that shares it:</p>
+      <Command text="hangar pair" />
+      <form
+        className="mx-auto flex max-w-sm flex-col gap-3 pt-1"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setSending(true);
+          setRefusal("");
+          api.pair(code).then(
+            // The server sends the paired page with its token.
+            () => location.reload(),
+            (cause: unknown) => {
+              setSending(false);
+              setRefusal(cause instanceof Error ? cause.message : "This device couldn't be paired.");
+            },
+          );
+        }}
+      >
+        <label className="flex flex-col gap-1 text-left">
+          <span className="font-medium text-fg">Code</span>
+          <input
+            required
+            autoFocus
+            autoComplete="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+            value={code}
+            onChange={(event) => setCode(event.target.value)}
+            placeholder="ABCD-EFGH"
+            className={cx(fieldLook, "font-mono tracking-widest uppercase placeholder:tracking-widest")}
+          />
+        </label>
+        <Button type="submit" look="primary" icon={KeyRound} disabled={sending || !code.trim()}>
+          Pair this device
+        </Button>
+        <span role="alert" className="min-h-5 text-sm">
+          {refusal}
+        </span>
+      </form>
+    </Direction>
   );
 }
 

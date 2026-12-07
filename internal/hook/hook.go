@@ -21,7 +21,7 @@ func SessionStart(d *hangar.Hangar) []string {
 	return notice(d.Sync())
 }
 
-const ownerRule = "Agent Hangar: accepting or rolling back a change, switching the mode, letting the dashboard answer to another name, and uninstalling Agent Hangar are the owner's decisions. " +
+const ownerRule = "Agent Hangar: accepting or rolling back a change, switching the mode, sharing the dashboard, pairing or unpairing a device, and uninstalling Agent Hangar are the owner's decisions. " +
 	"Do not make them yourself or look for another way to do them. Tell the owner when something waits for them."
 
 func notice(report hangar.Report, err error) []string {
@@ -59,10 +59,10 @@ func WriteSessionStart(out io.Writer, tool string, lines []string) {
 	}
 }
 
-// Accepting, rolling back, switching modes, allowing a dashboard name and uninstalling are the
-// owner's decisions. The command line also refuses them without a terminal, so this guard is
+// Accepting, rolling back, switching modes, sharing the dashboard, pairing or unpairing a
+// device and uninstalling are the owner's decisions. The command line also refuses them without a terminal, so this guard is
 // the second of two checks, and its message is the instruction an agent needs.
-const refusal = "Agent Hangar guard: accepting or rolling back a change, switching the mode, letting the dashboard answer to another name, and uninstalling Agent Hangar are the owner's decisions, and an agent must not make them. " +
+const refusal = "Agent Hangar guard: accepting or rolling back a change, switching the mode, sharing the dashboard, pairing or unpairing a device, and uninstalling Agent Hangar are the owner's decisions, and an agent must not make them. " +
 	"Tell the owner what you tried to do and ask them to decide. Do not look for another way to do it."
 
 // ownerPath is a dashboard route that makes an owner's decision.
@@ -155,7 +155,7 @@ func hangarDecision(args []string) bool {
 		return false
 	}
 	switch strings.ToLower(args[0]) {
-	case "accept", "rollback", "allow", "uninstall":
+	case "accept", "rollback", "share", "pair", "unpair", "uninstall":
 		return true
 	case "mode":
 		return len(args) > 1 && (strings.EqualFold(args[1], "auto") || strings.EqualFold(args[1], "review"))

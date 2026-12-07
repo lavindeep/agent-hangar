@@ -13,7 +13,7 @@ func TestTheServerAnswersMethodsAndFilesPlainly(t *testing.T) {
 		"assets/app-1a2b.js": {Data: []byte("app")},
 		"placeholder.txt":    {Data: []byte("x")},
 	}
-	handler := New(nil, assets, func() []string { return nil }).Handler()
+	handler := New(nil, assets, nil, nil).Handler()
 	request := func(method, path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(method, "http://127.0.0.1:4747"+path, nil))

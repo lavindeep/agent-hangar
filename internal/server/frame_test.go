@@ -8,7 +8,7 @@ import (
 
 func TestNoOtherSiteCanFrameTheDashboard(t *testing.T) {
 	assets := fstest.MapFS{"index.html": {Data: []byte("<html><head></head></html>")}}
-	handler := New(nil, assets, func() []string { return nil }).Handler()
+	handler := New(nil, assets, nil, nil).Handler()
 	for _, path := range []string{"/", "/api/missing"} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:4747"+path, nil))

@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, use, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import type { Api } from "../api/client";
+import { type Api, unpaired } from "../api/client";
 import type { Overview } from "../api/types";
 import type { Index } from "./words";
 
@@ -65,7 +65,9 @@ export function useOverview(api: Api) {
       const overview = await api.overview();
       if (isLatest()) setState({ overview, error: null });
     } catch (cause) {
-      if (isLatest()) setState((last) => ({ ...last, error: errorText(cause) }));
+      const error = errorText(cause);
+      // An unpaired device must not see the last report again if a later poll fails another way.
+      if (isLatest()) setState((last) => ({ overview: error === unpaired ? null : last.overview, error }));
     }
   }, [api]);
 

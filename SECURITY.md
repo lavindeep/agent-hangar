@@ -12,8 +12,8 @@ Only the latest release receives security fixes. Until the first release, fixes 
 
 ## What each protection covers
 
-- **The dashboard.** The dashboard listens on `127.0.0.1` only. It checks the `Host` header against an allow-list, which blocks DNS rebinding, and every request that changes something needs a token that the page gets when it loads. Reading the dashboard changes nothing, and another site can't show it in a frame.
-- **Access from another device.** Reaching the dashboard from another device is off until you run `tailscale serve` and `hangar allow <name>`. Through the forward the guide shows, the dashboard answers a request only when it asks for a name you allowed. A forward that adds no forwarding headers, such as `tailscale serve --tcp` or a proxy that sends 127.0.0.1 as the name, looks like this machine to the dashboard, and `hangar disallow` doesn't close it. Use the guide's forward. Anyone who can open that address can accept changes.
+- **The dashboard.** The dashboard listens on `127.0.0.1` only. A request counts as this machine's only when its `Host` header names this machine and no proxy passed it on. Any other request needs the cookie of a paired device, which blocks DNS rebinding. Every request that changes something also needs a token that the page gets when it loads. Reading the dashboard changes nothing, and another site can't show it in a frame.
+- **Access from another device.** Reaching the dashboard from another device is off until you run `hangar share`, which puts it on your tailnet with Tailscale Serve. A device that opens the address gets only a pairing page until someone types a one-time code from `hangar share` or `hangar pair`. A code works once, for 10 minutes, and five wrong tries use it up. Each paired device keeps its own cookie, and the machine keeps only a hash of it. A paired device can accept changes, so unpair a device you no longer trust with `hangar unpair`. A browser sends the cookie to every port of the machine's tailnet name, so another app that Tailscale serves under that name can read it. A forward that adds no forwarding headers, such as `tailscale serve --tcp` or a proxy that sends 127.0.0.1 as the name, looks like this machine to the dashboard and needs no pairing. The forward `hangar share` sets up adds them. Pairing follows [T3 Code](https://github.com/pingdotgg/t3code).
 - **The secret check.** The secret check looks for well-known key formats in text and holds a match on its machine. It is a safety net, and it can miss a secret in an unusual format. It skips binary files, so a binary file up to 32 MiB is uploaded without a secret scan. It holds any file larger than 32 MiB, and any link added to the library, because a link shows each machine whatever it points to there.
 - **The agent guard.** A hook in each tool checks shell commands, and the command line runs the owner's commands only from an interactive terminal. Together they stop an agent that follows instructions from running those commands. Neither checks who clicks in the dashboard, so they don't stop an agent that drives a browser. An agent runs as you, so the guard is not a security boundary against a hostile process.
 - **Changes that wait.** Each machine pushes its changes that wait to your repository under `refs/hangar/`, outside the `main` branch, so that you can review them from any machine. Keep that repository private.
@@ -28,6 +28,7 @@ Report anything that lets:
 - A held secret be uploaded.
 - Agent Hangar write outside the library and the tool folders it manages.
 - A web page reach the local dashboard.
+- A device that isn't paired read or change anything through a shared dashboard.
 
 ## Out of scope
 

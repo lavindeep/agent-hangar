@@ -67,6 +67,8 @@ A change marked **Newer version in library** was made to an older version of the
 
 A rollback fails when a later change touched the same lines. Roll back the later change first.
 
+If a machine was off while one of its own files was accepted and then rolled back, it keeps its copy when it returns. The file is not offered again until its content changes. To bring it back, roll back the rollback.
+
 Agent Hangar saves discarded content to `backup.zip` on the machine where the content was, before it removes it. Every copy stays. A later copy of the same file gets a number, such as `default (2).md`. The file is in Agent Hangar's folder: `~/.config/agent-hangar` on Linux, `~/Library/Application Support/agent-hangar` on macOS, and `%AppData%\agent-hangar` on Windows.
 
 Agent Hangar does not upload a change that looks like it holds an API key, a token, or a private key. The change stays on its machine and the dashboard names the file and line.
@@ -86,7 +88,7 @@ Switch modes with **Review** and **Auto** at the bottom of the dashboard's sideb
 
 ## Agents cannot accept
 
-`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar allow`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
+`hangar accept`, `hangar rollback`, `hangar mode auto` or `hangar mode review`, `hangar share`, `hangar pair`, `hangar unpair`, and `hangar uninstall` need a person at a terminal. Agent Hangar also tells each agent session at its start that these decisions are yours, and installs a hook in each tool that blocks an agent from running those commands and tells the agent to ask you. The hook and the terminal check stop an agent that follows instructions from running those commands. Neither one sees clicks in the dashboard, so don't let an agent drive a browser on it. An agent runs as you, so a determined agent can get around both.
 
 ## Give one tool or machine something different
 
@@ -143,14 +145,23 @@ Agent Hangar sets keys and never removes one. When you take a key out of the lib
 
 ## Open the dashboard from another device
 
-The dashboard listens on `127.0.0.1:4747` only. You do not need Tailscale to use Agent Hangar. To reach the dashboard from your phone or laptop over Tailscale, run these two commands on a machine that stays on:
+The dashboard listens on `127.0.0.1:4747` only. You do not need Tailscale to use Agent Hangar. To reach the dashboard from your phone or laptop over Tailscale, run this on a machine that stays on, while Agent Hangar runs there:
 
 ```sh
-tailscale serve --bg 4747
-hangar allow <machine>.<tailnet>.ts.net
+hangar share
 ```
 
-Anyone who can open that address can accept changes, so share it only on a tailnet that is yours alone. `hangar allow` needs a person at a terminal, and `hangar disallow <name>` takes a name off the list.
+It asks Tailscale for the machine's tailnet name, has Tailscale Serve forward `https://<machine>.<tailnet>.ts.net` to the dashboard, and prints that address with a code. It needs a person at a terminal.
+
+Open the address on your phone or laptop. It shows a page that asks for the code and nothing else. Type the code, and that device is paired. It keeps a cookie and sees the dashboard from then on. A paired device can do everything the dashboard on the machine can, such as accept changes.
+
+A code works once, for 10 minutes, and five wrong tries use it up. For the next device, run `hangar pair` for a new code. `hangar devices` lists the paired devices, and `hangar unpair <device>` takes one device's access away. Both `hangar pair` and `hangar unpair` need a person at a terminal. A device pairs again after 400 days, because browsers keep a cookie no longer.
+
+The idea comes from [T3 Code](https://github.com/pingdotgg/t3code), which pairs each device with a one-time code instead of trusting the name it was opened under.
+
+When Tailscale already serves something at that address, `hangar share` changes nothing and names a free port. `hangar share --https 8443` then shares the dashboard at `https://<machine>.<tailnet>.ts.net:8443`. It never uses an address that Tailscale Funnel puts on the internet. A browser sends a paired device's cookie to every port of that name, so every other app Tailscale serves there can read it and act as that device. Share the dashboard on another port only when you trust those apps with it.
+
+Tailscale keeps serving the address after a restart. `hangar share --off` unpairs every device and stops Tailscale serving the address. It leaves everything else Tailscale serves as it is. `hangar uninstall` does the same.
 
 ## Stop using Agent Hangar
 

@@ -178,3 +178,45 @@ func TestRollingBackTheOnlySkillSucceeds(t *testing.T) {
 		t.Errorf("the rollback should apply cleanly, got %v", report.Problems)
 	}
 }
+
+// A discard that couldn't remove a .venv leaves the skill waiting, so it can be discarded
+// again, and then imported again.
+func TestADiscardThatStoppedCanBeTriedAgain(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only folder still allows deletes on Windows")
+	}
+	a := newWorld(t).library()
+	skill := map[string][]byte{"tool/SKILL.md": []byte("---\nname: tool\ndescription: A tool.\n---\n")}
+	a.must(a.ImportFiles("skill", "tool", skill))
+	a.sync()
+	venv := filepath.Join(a.Folder(), "skills", "tool", ".venv")
+	write(t, filepath.Join(venv, "pyvenv.cfg"), "home = /usr/bin\n")
+	a.must(os.Chmod(venv, 0o500))
+	t.Cleanup(func() { os.Chmod(venv, 0o700) })
+	id := ChangeID(a.MachineID(), "skills/tool")
+	if err := a.Discard([]string{id}, nil); err == nil {
+		t.Fatal("the discard should stop while .venv can't be emptied")
+	}
+	a.must(os.Chmod(venv, 0o700))
+	a.sync()
+	a.must(a.Discard([]string{id}, nil))
+	a.sync()
+	a.must(a.ImportFiles("skill", "tool", skill))
+}
+
+// A folder in skills/ that never held a SKILL.md isn't a skill, so only its tracked files go.
+func TestADroppedFolderThatWasntASkillKeepsTheRest(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, filepath.Join(a.Folder(), "skills", "notes", "README.md"), "notes\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/notes")}, nil))
+	b := w.machine("beta", map[string]string{})
+	venv := filepath.Join(b.Folder(), "skills", "notes", ".venv", "pyvenv.cfg")
+	write(t, venv, "home = /usr/bin\n")
+	a.must(a.Rollback(a.Overview().History[0].Commit))
+	b.sync()
+	if _, err := os.Stat(venv); err != nil {
+		t.Errorf("beta's .venv in a folder that was never a skill should stay: %v", err)
+	}
+}

@@ -192,27 +192,27 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 			return err
 		}
 	}
-	// git clean leaves the files an ignore rule hides, such as a source record. They go
-	// too, so the item matches the library and an import can be tried again.
-	ignored, err := d.untracked(gitx.Cmd{}, p.Item)
-	if err != nil {
-		return err
-	}
-	for _, file := range ignored {
-		if err := os.Remove(d.libraryPath(file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it before you import the skill again", p.Item, file, err)
-		}
-	}
-	if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
-		return err
-	}
 	// A skill the library doesn't have goes whole, with what git leaves such as a .venv, so
 	// it can be imported again. It is saved above.
 	if strings.HasPrefix(p.Item, "skills/") && d.rev(d.head()+":"+p.Item) == "" {
 		if err := d.removeSkill(p.Item); err != nil {
-			return fmt.Errorf("%s was discarded and saved in the backup, but some of its folder is still there (%w). Delete %s before you import it again", p.Item, err, path)
+			return fmt.Errorf("%s is saved in the backup, but some of its folder is still there (%w). Discard it again, or delete %s, before you import it again", p.Item, err, path)
 		}
 	} else {
+		// git clean leaves the files an ignore rule hides, such as a source record. They go
+		// too, so the item matches the library.
+		ignored, err := d.untracked(gitx.Cmd{}, p.Item)
+		if err != nil {
+			return err
+		}
+		for _, file := range ignored {
+			if err := os.Remove(d.libraryPath(file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it before you import the skill again", p.Item, file, err)
+			}
+		}
+		if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
+			return err
+		}
 		// Git keeps no folders, so the empty ones left in the item go here, deepest first.
 		var folders []string
 		filepath.WalkDir(path, func(full string, file fs.DirEntry, err error) error {

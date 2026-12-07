@@ -305,7 +305,8 @@ func (d *Hangar) advance(to string, l *local) error {
 	})
 	// A tool that reads an item the library dropped, such as by rolling back its add, loses
 	// it now. Its copy goes to backup.zip first, as a discarded one does.
-	saved := map[string]bool{}
+	// whole holds the skills whose folders go whole, with what git leaves.
+	saved, whole := map[string]bool{}, map[string]bool{}
 	for _, path := range append(remove, dropped...) {
 		item := itemOf(path)
 		if saved[item] || keptItems[item] || d.rev(to+":"+item) != "" {
@@ -328,7 +329,8 @@ func (d *Hangar) advance(to string, l *local) error {
 		// A skill's folder goes whole below, with what git leaves, such as a .venv, so the
 		// skill can be imported again. A tool's link saved it already, and otherwise it is
 		// saved here. An agent or instructions file is one file, so it needs neither.
-		if !linked && strings.HasPrefix(item, "skills/") {
+		whole[item] = strings.HasPrefix(item, "skills/") && d.wasSkill(item, from, to)
+		if !linked && whole[item] {
 			if err := d.placer.SaveAs(d.libraryPath(item), "removed/"+item); err != nil {
 				return fmt.Errorf("the library no longer has %s, and its folder here couldn't be backed up before it goes: %w", item, err)
 			}
@@ -373,8 +375,8 @@ func (d *Hangar) advance(to string, l *local) error {
 			}
 		}
 	}
-	for item := range saved {
-		if !strings.HasPrefix(item, "skills/") {
+	for item := range whole {
+		if !whole[item] {
 			continue
 		}
 		if err := d.removeSkill(item); err != nil {
@@ -752,8 +754,18 @@ func (d *Hangar) treeFiles(commit string) []string {
 	return paths
 }
 
+// wasSkill reports whether the library held item as a skill at from or in a commit since.
+func (d *Hangar) wasSkill(item, from, to string) bool {
+	if d.rev(from+":"+item+"/SKILL.md") != "" {
+		return true
+	}
+	out, _ := d.repo.Run("log", "-1", "--format=%H", from+".."+to, "--", ":(literal)"+item+"/SKILL.md")
+	return out != ""
+}
+
 // removeSkill removes a skill's whole folder, which is saved first. It goes only from the
-// clone's own skills folder, not through a link to some other folder.
+// clone's own skills folder, not through a link to some other folder. What review doesn't
+// show, such as a .venv, goes first, so a skill that can't all go still waits.
 func (d *Hangar) removeSkill(item string) error {
 	path := d.libraryPath(item)
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
@@ -761,6 +773,21 @@ func (d *Hangar) removeSkill(item string) error {
 	}
 	if info, err := os.Lstat(filepath.Dir(path)); err != nil || !info.IsDir() {
 		return fmt.Errorf("%s isn't a plain folder, so %s was left alone", filepath.Dir(path), item)
+	}
+	var hidden []string
+	filepath.WalkDir(path, func(full string, entry fs.DirEntry, err error) error {
+		if err == nil && full != path && place.Ignored(entry.Name()) {
+			hidden = append(hidden, full)
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+		}
+		return nil
+	})
+	for _, full := range hidden {
+		if err := os.RemoveAll(full); err != nil {
+			return err
+		}
 	}
 	return os.RemoveAll(path)
 }

@@ -379,113 +379,157 @@ func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bo
 		return err
 	}
 	defer release()
+	var picks []pick
+	from := map[string]string{}
 	for _, id := range ids {
 		machine, item, err := splitChangeID(id)
 		if err != nil {
 			return err
 		}
-		if err := d.accept(machine, item, versions[id], Owner, separate); err != nil {
-			return err
+		if other, twice := from[item]; twice {
+			if other == machine {
+				continue
+			}
+			return fmt.Errorf("%s has more than one change in this selection, so nothing was accepted. Accept one of them, then look at the others again", item)
 		}
+		from[item] = machine
+		picks = append(picks, pick{machine, item, versions[id]})
+	}
+	if err := d.accept(picks, Owner, separate); err != nil {
+		return err
 	}
 	_, err = d.sync()
 	return err
 }
 
-func (d *Hangar) accept(machine, item, version string, by Actor, separate bool) error {
+// pick is one change to accept, with the version the owner saw, or "" for any.
+type pick struct{ machine, item, version string }
+
+// accept commits each pick on top of the one before and pushes them together, so a
+// selection goes in whole or not at all. Each is judged as the owner saw it: against the
+// library from before the selection, and against one survey of this machine.
+func (d *Hangar) accept(picks []pick, by Actor, separate bool) error {
 	l := d.loadLocal()
-	offered, library, _ := strings.Cut(version, ":")
 	err := d.publish(&l, func(base string) (string, error) {
-		var p pendingItem
-		var source, from string
-		var targets []api.Target
-		waiting := false
-		if machine == d.id.ID {
-			s, err := d.survey(&l)
+		var own *survey
+		head := base
+		for _, pk := range picks {
+			commit, err := d.acceptOne(&l, &own, base, head, pk, by, separate)
 			if err != nil {
+				if len(picks) > 1 {
+					err = fmt.Errorf("%w. Nothing in this selection was accepted", err)
+				}
 				return "", err
 			}
-			p, waiting = findPending(s.State.Pending, item)
-			source, from, targets = s.Snapshot, d.id.Name, s.State.Targets
-			// The library took this offer after this machine last moved, maybe to roll it back.
-			if _, took := d.taken(machine, d.head(), base); took[item+"@"+p.Version] {
-				waiting = false
-			}
-		} else {
-			state, _ := d.readState(machine)
-			p, waiting = findPending(state.Pending, item)
-			source, from, targets = d.rev(pendingRef(machine)), state.Name, state.Targets
-			// The library took this offer after the machine last reported.
-			if _, took := d.taken(machine, state.Head, base); took[item+"@"+p.Version] {
-				waiting = false
+			if commit != "" {
+				head = commit
 			}
 		}
-		switch {
-		case !waiting:
-			return "", fmt.Errorf("%s is no longer waiting. It may have been accepted or discarded already", item)
-		case p.Held:
-			return "", fmt.Errorf("%s can't be accepted: %s", item, firstFailure(p))
-		case source == "":
-			return "", fmt.Errorf("%s hasn't been uploaded by %s yet. Try again after its next sync", item, from)
-		case version != "" && offered != p.Version:
-			return "", fmt.Errorf("%s changed on %s after you opened it. Look at it again, then accept", item, from)
-		case version != "" && d.rev(base+":"+item) != library:
-			return "", fmt.Errorf("the library's copy of %s changed after you opened it, so the diff you read is out of date. Look at it again, then accept", item)
+		if head == base {
+			return "", nil
 		}
-		// The report and the upload are two refs. Copy only the content the report describes.
-		if uploaded := d.rev(source + ":" + item); uploaded != p.Version && (uploaded != "" || p.Version != "deleted") {
-			return "", fmt.Errorf("%s's report and its upload of %s are out of step. Try again after its next sync", from, item)
-		}
-		if by == Auto {
-			// The mode can have changed since this machine looked: fetched again, or on a retry.
-			if m, _ := d.readManifest(base); m.Mode != manifest.ModeAuto {
-				return "", fmt.Errorf("%s now needs a person: the mode changed", item)
-			}
-		}
-		// The report can be older than the library, so ask the library itself.
-		p.InLibrary = d.rev(base+":"+item) != ""
-		if separate {
-			return d.acceptSeparate(base, source, machine, from, p, targets)
-		}
-		verb := "Accept"
-		if p.Origin == "found" && !p.InLibrary {
-			verb = "Add"
-		}
-		who := d.owner()
-		if by == Auto {
-			who.Name = "Agent Hangar (auto)"
-		}
-		text := message(fmt.Sprintf("%s %s from %s", verb, item, from), map[string]string{
-			"Kind": "accept", "Machine": machine, "Item": item, "By": string(by), "Took": item + "@" + p.Version,
-		})
-		return d.commitOn(base, text, who, func(ix *index) error {
-			if err := ix.copyItem(source, item); err != nil {
-				return err
-			}
-			kind, name := kindOf(item)
-			if kind != "instructions" || p.Origin != "found" || p.InLibrary {
-				return nil
-			}
-			// A new instructions file is read by nothing until it is assigned. The first
-			// one becomes the default. A later one stays with the targets it was found on.
-			m, err := d.readManifest(base)
-			if err != nil {
-				return err
-			}
-			if m.Instructions.Default == "" {
-				m.Instructions.Default = name
-			} else {
-				for _, id := range p.LiveOn {
-					_ = m.SetInstructions("target", id, name)
-				}
-			}
-			return ix.put(manifest.File, m.Encode(), false)
-		})
+		return head, nil
 	})
 	if err != nil {
 		return err
 	}
 	return d.saveLocal(l)
+}
+
+// acceptOne commits one pick on head. It checks the pick against base, the library the
+// owner saw, and against own, this machine's survey, which it takes on first use.
+func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, by Actor, separate bool) (string, error) {
+	machine, item, version := pk.machine, pk.item, pk.version
+	offered, library, _ := strings.Cut(version, ":")
+	var p pendingItem
+	var source, from string
+	var targets []api.Target
+	waiting := false
+	if machine == d.id.ID {
+		if *own == nil {
+			s, err := d.survey(l)
+			if err != nil {
+				return "", err
+			}
+			*own = &s
+		}
+		p, waiting = findPending((*own).State.Pending, item)
+		source, from, targets = (*own).Snapshot, d.id.Name, (*own).State.Targets
+		// The library took this offer after this machine last moved, maybe to roll it back.
+		if _, took := d.taken(machine, d.head(), base); took[item+"@"+p.Version] {
+			waiting = false
+		}
+	} else {
+		state, _ := d.readState(machine)
+		p, waiting = findPending(state.Pending, item)
+		source, from, targets = d.rev(pendingRef(machine)), state.Name, state.Targets
+		// The library took this offer after the machine last reported.
+		if _, took := d.taken(machine, state.Head, base); took[item+"@"+p.Version] {
+			waiting = false
+		}
+	}
+	switch {
+	case !waiting:
+		return "", fmt.Errorf("%s is no longer waiting. It may have been accepted or discarded already", item)
+	case p.Held:
+		return "", fmt.Errorf("%s can't be accepted: %s", item, firstFailure(p))
+	case source == "":
+		return "", fmt.Errorf("%s hasn't been uploaded by %s yet. Try again after its next sync", item, from)
+	case version != "" && offered != p.Version:
+		return "", fmt.Errorf("%s changed on %s after you opened it. Look at it again, then accept", item, from)
+	case version != "" && d.rev(base+":"+item) != library:
+		return "", fmt.Errorf("the library's copy of %s changed after you opened it, so the diff you read is out of date. Look at it again, then accept", item)
+	}
+	// The report and the upload are two refs. Copy only the content the report describes.
+	if uploaded := d.rev(source + ":" + item); uploaded != p.Version && (uploaded != "" || p.Version != "deleted") {
+		return "", fmt.Errorf("%s's report and its upload of %s are out of step. Try again after its next sync", from, item)
+	}
+	if by == Auto {
+		// The mode can have changed since this machine looked: fetched again, or on a retry.
+		if m, _ := d.readManifest(base); m.Mode != manifest.ModeAuto {
+			return "", fmt.Errorf("%s now needs a person: the mode changed", item)
+		}
+	}
+	// The report can be older than the library, so ask the library itself.
+	p.InLibrary = d.rev(head+":"+item) != ""
+	if separate {
+		return d.acceptSeparate(head, source, machine, from, p, targets)
+	}
+	verb := "Accept"
+	if p.Origin == "found" && !p.InLibrary {
+		verb = "Add"
+	}
+	who := d.owner()
+	if by == Auto {
+		who.Name = "Agent Hangar (auto)"
+	}
+	text := message(fmt.Sprintf("%s %s from %s", verb, item, from), map[string]string{
+		"Kind": "accept", "Machine": machine, "Item": item, "By": string(by), "Took": item + "@" + p.Version,
+	})
+	return d.commitOn(head, text, who, func(ix *index) error {
+		if err := ix.copyItem(source, item); err != nil {
+			return err
+		}
+		kind, name := kindOf(item)
+		if kind != "instructions" || p.Origin != "found" || p.InLibrary {
+			return nil
+		}
+		// A new instructions file is read by nothing until it is assigned. With no default
+		// yet, the file a sync offered as default.md becomes it, in whatever order a
+		// selection takes them. Any other stays with the targets it was found on.
+		m, err := d.readManifest(head)
+		if err != nil {
+			return err
+		}
+		if m.Instructions.Default == "" && name == "default.md" {
+			m.Instructions.Default = name
+		} else {
+			for _, id := range p.LiveOn {
+				_ = m.SetInstructions("target", id, name)
+			}
+		}
+		return ix.put(manifest.File, m.Encode(), false)
+	})
 }
 
 func firstFailure(p pendingItem) string {
@@ -559,7 +603,7 @@ func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time) {
 			continue
 		}
 		// Bound to the accepted version the edit was made on, so a newer one is never replaced.
-		if err := d.accept(d.id.ID, p.Item, offerVersion(p.Version, p.Base), Auto, false); err == nil {
+		if err := d.accept([]pick{{d.id.ID, p.Item, offerVersion(p.Version, p.Base)}}, Auto, false); err == nil {
 			accepted = true
 		}
 	}

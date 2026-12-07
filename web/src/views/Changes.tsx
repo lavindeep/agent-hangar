@@ -23,7 +23,19 @@ import { Tag } from "../components/Tag";
 import { PaneHeader, PaneRow, TwoPane } from "../components/TwoPane";
 import { Ago, Button, Callout, Chip, Confirm, cx, Direction } from "../components/ui";
 import { currentRoute, href, moveOn, useFocusWhenLost, useHangar, useLoaded, useMedia } from "../lib/hangar";
-import { ago, foundBy, isAway, isRemoval, kindNames, machineName, plural, whereSentence, type Index } from "../lib/words";
+import {
+  ago,
+  foundBy,
+  isAway,
+  isRemoval,
+  kindNames,
+  machineName,
+  places,
+  plural,
+  readersOf,
+  whereSentence,
+  type Index,
+} from "../lib/words";
 
 const wideQuery = "(width >= 64rem)";
 
@@ -307,39 +319,41 @@ interface Action {
 }
 
 /** The decisions open for a change, worded for what each one does to it. */
-function actionsFor(change: Change, origin: string): Action[] {
+function actionsFor(change: Change, origin: string, index: Index): Action[] {
   const decided = [change];
   const removal = isRemoval(change);
   const name = <strong>{change.name}</strong>;
   const stillWaiting = (overview: Overview) => overview.changes.some((other) => other.id === change.id);
 
-  const accept = (label: string, done: ReactNode): Action => ({
+  const accept = (label: string, done: ReactNode, confirm?: Action["confirm"]): Action => ({
     label,
     icon: Check,
     solid: true,
     run: (api) => api.accept(decided),
     done: () => done,
-    confirm: change.stale
-      ? removal
-        ? {
-            title: `${label} and delete the newer version?`,
-            body: (
-              <>
-                The library's version of {name} changed after {origin} deleted it. Accepting deletes that newer
-                version too. You can roll it back from History.
-              </>
-            ),
-          }
-        : {
-            title: `${label} and replace the newer version?`,
-            body: (
-              <>
-                The library's version of {name} changed after this edit was made on {origin}. Accepting replaces that
-                newer version with this one. You can roll it back from History.
-              </>
-            ),
-          }
-      : undefined,
+    confirm:
+      confirm ??
+      (change.stale
+        ? removal
+          ? {
+              title: `${label} and delete the newer version?`,
+              body: (
+                <>
+                  The library's version of {name} changed after {origin} deleted it. Accepting deletes that newer
+                  version too. You can roll it back from History.
+                </>
+              ),
+            }
+          : {
+              title: `${label} and replace the newer version?`,
+              body: (
+                <>
+                  The library's version of {name} changed after this edit was made on {origin}. Accepting replaces that
+                  newer version with this one. You can roll it back from History.
+                </>
+              ),
+            }
+        : undefined),
   });
 
   const discard = (label: string, icon: LucideIcon, confirm: Action["confirm"]): Action => ({
@@ -393,8 +407,23 @@ function actionsFor(change: Change, origin: string): Action[] {
     run: (api) => api.acceptSeparate(decided),
     done: () => `Added. The library holds ${origin}'s file under its own name, for that tool alone.`,
   };
+  // An instructions file other tools read would change under them, so the owner hears who first.
+  const readers = change.kind === "instructions" ? readersOf(change, index) : [];
+  const replace =
+    readers.length > 0
+      ? {
+          title: `Replace ${change.name} for every tool that reads it?`,
+          body: (
+            <>
+              These read {name} now: {places(readers, index).join("; ")}. Using {origin}'s version puts the text from{" "}
+              {foundBy(change, index)} in {name}, so they read that instead. To keep it for {foundBy(change, index)} alone,
+              choose Add as a separate file. You can roll it back from History.
+            </>
+          ),
+        }
+      : undefined;
   return [
-    accept(`Use ${origin}'s version`, <>Accepted. The library now has {origin}'s version of {name}.</>),
+    accept(`Use ${origin}'s version`, <>Accepted. The library now has {origin}'s version of {name}.</>, replace),
     discard("Use the library's version", Undo2, undefined),
     ...(change.kind === "instructions" ? [separate] : []),
     keepLocal,
@@ -424,7 +453,7 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
     change.held ? Promise.resolve({ files: [] }) : api.changeDiff(change),
   );
   const [asking, setAsking] = useState<Action | null>(null);
-  const actions = actionsFor(change, origin);
+  const actions = actionsFor(change, origin, hangar);
   const run = (action: Action) =>
     act(action.run, (next) => {
       moveOnFrom([change], next);

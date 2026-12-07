@@ -709,6 +709,9 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 			}
 		}
 		fmt.Printf("%2d  %-34s %s\n", index+1, change.Item, what)
+		if change.Origin == "found" && change.InLibrary && change.Kind == "instructions" {
+			fmt.Printf("      Accepting puts this text in %s for every tool that reads it. To add it as a separate file, use the dashboard.\n", change.Item)
+		}
 		for _, check := range change.Checks {
 			if !check.OK {
 				fmt.Printf("      %s\n", check.Detail)

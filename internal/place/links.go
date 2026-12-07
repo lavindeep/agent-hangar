@@ -11,8 +11,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -125,9 +127,9 @@ func (p Placer) Link(dest, source string) error {
 			return err
 		}
 	case Same:
-		// The comparison skips ignored entries such as .git, so the copy can hold things
-		// the library's doesn't. Those are saved before the copy goes.
-		if holdsIgnored(dest) {
+		// The comparison skips ignored entries such as .git, and empty folders, so the copy
+		// can hold things the library's doesn't. Those are saved before the copy goes.
+		if holdsUncounted(dest) {
 			if err := p.Save(dest); err != nil {
 				return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
 			}
@@ -206,49 +208,96 @@ func (p Placer) ForeignParent(root, path string) string {
 	return ""
 }
 
-// SameContent compares two files, or two folders file by file.
-func SameContent(a, b string) bool {
-	infoA, errA := os.Stat(a)
-	infoB, errB := os.Stat(b)
-	if errA != nil || errB != nil || infoA.IsDir() != infoB.IsDir() {
+// SameContent compares two files, or two folders entry by entry, as git sees them: a file's
+// content, a link's target, and inside a folder, whether a file can run. Empty folders and
+// ignored names don't count, because the library can't hold them. Link saves them before
+// it replaces a copy.
+func SameContent(a, b string) bool { return sameEntry(a, b, false) }
+
+func sameEntry(a, b string, inFolder bool) bool {
+	infoA, errA := os.Lstat(a)
+	infoB, errB := os.Lstat(b)
+	if errA != nil || errB != nil || infoA.Mode().Type() != infoB.Mode().Type() {
 		return false
 	}
-	if !infoA.IsDir() {
+	switch {
+	case isLink(infoA):
+		targetA, errA := os.Readlink(a)
+		targetB, errB := os.Readlink(b)
+		return errA == nil && errB == nil && targetA == targetB
+	case !infoA.IsDir():
+		if inFolder && runtime.GOOS != "windows" && (infoA.Mode()&0o111 == 0) != (infoB.Mode()&0o111 == 0) {
+			return false
+		}
 		dataA, errA := os.ReadFile(a)
 		dataB, errB := os.ReadFile(b)
 		return errA == nil && errB == nil && bytes.Equal(dataA, dataB)
 	}
-	names := func(dir string) ([]string, bool) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return nil, false
-		}
-		var out []string
-		for _, entry := range entries {
-			if !Ignored(entry.Name()) {
-				out = append(out, entry.Name())
-			}
-		}
-		return out, true
-	}
-	namesA, okA := names(a)
-	namesB, okB := names(b)
+	namesA, okA := counted(a)
+	namesB, okB := counted(b)
 	if !okA || !okB || len(namesA) != len(namesB) {
 		return false
 	}
 	for index, name := range namesA {
-		if namesB[index] != name || !SameContent(filepath.Join(a, name), filepath.Join(b, name)) {
+		if namesB[index] != name || !sameEntry(filepath.Join(a, name), filepath.Join(b, name), true) {
 			return false
 		}
 	}
 	return true
 }
 
-func holdsIgnored(root string) bool {
+// freeName returns name, or name with the first number that no saved entry uses.
+func freeName(name string, saved []string) string {
+	ext := path.Ext(name)
+	for number := 1; ; number++ {
+		candidate := name
+		if number > 1 {
+			candidate = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), number, ext)
+		}
+		if !slices.ContainsFunc(saved, func(entry string) bool {
+			return entry == candidate || strings.HasPrefix(entry, candidate+"/")
+		}) {
+			return candidate
+		}
+	}
+}
+
+// counted lists the entries of dir that SameContent compares.
+func counted(dir string) ([]string, bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, false
+	}
+	var out []string
+	for _, entry := range entries {
+		if Ignored(entry.Name()) {
+			continue
+		}
+		if entry.IsDir() {
+			if inside, ok := counted(filepath.Join(dir, entry.Name())); ok && len(inside) == 0 {
+				continue
+			}
+		}
+		out = append(out, entry.Name())
+	}
+	return out, true
+}
+
+// holdsUncounted reports whether root holds an ignored name or an empty folder, which
+// SameContent skips.
+func holdsUncounted(root string) bool {
 	found := false
-	_ = filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
-		if err == nil && Ignored(entry.Name()) {
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if Ignored(entry.Name()) {
 			found = true
+		} else if entry.IsDir() {
+			inside, err := os.ReadDir(path)
+			found = err == nil && len(inside) == 0
+		}
+		if found {
 			return filepath.SkipAll
 		}
 		return nil
@@ -266,11 +315,14 @@ func Ignored(name string) bool {
 	return false
 }
 
-// Save copies a file or folder into the backup archive, replacing the older copy of the
-// same path, so there is one backup of each. Inside a zip, a saved instructions file or
-// skill can't load as instructions. The archive is private to this user.
+// Save copies a file or folder into the backup archive. A path in the home folder is saved
+// by its path from there, and any other path by its whole path under outside-home/. Every
+// copy stays: a later copy of the same path gets a number, such as "CLAUDE (2).md". Inside a
+// zip, a saved instructions file or skill can't load as instructions. The archive is private
+// to this user.
 func (p Placer) Save(path string) error {
-	name := filepath.ToSlash(filepath.Base(path))
+	volume := filepath.VolumeName(path)
+	name := "outside-home/" + strings.TrimLeft(filepath.ToSlash(strings.TrimSuffix(volume, ":")+path[len(volume):]), "/")
 	if rel, err := filepath.Rel(p.Home, path); err == nil && !strings.HasPrefix(rel, "..") {
 		name = filepath.ToSlash(rel)
 	}
@@ -294,11 +346,10 @@ func (p Placer) SaveAs(path, name string) error {
 		out.Close()
 		return err
 	}
+	var saved []string
 	if old, err := zip.OpenReader(p.Backup); err == nil {
 		for _, item := range old.File {
-			if item.Name == name || strings.HasPrefix(item.Name, name+"/") {
-				continue
-			}
+			saved = append(saved, item.Name)
 			if err := writer.Copy(item); err != nil {
 				old.Close()
 				return fail(err)
@@ -308,6 +359,7 @@ func (p Placer) SaveAs(path, name string) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fail(fmt.Errorf("the existing backup at %s can't be read: %w", p.Show(p.Backup), err))
 	}
+	name = freeName(name, saved)
 	add := func(file, inside string, info fs.FileInfo) error {
 		header, err := zip.FileInfoHeader(info)
 		if err != nil {

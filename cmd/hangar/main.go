@@ -289,7 +289,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Copied the skill %s. It is on this machine only until you accept it: hangar changes\n", name)
+		fmt.Printf("Copied the skill %s. It waits for you to accept it, and no tool reads it until then: hangar changes\n", name)
 		return nil
 	case "target":
 		return targetCommand(d, rest)
@@ -506,6 +506,12 @@ func printReport(report hangar.Report) {
 	for _, problem := range report.Problems {
 		fmt.Println("Needs you: " + problem)
 	}
+	for _, link := range report.LeftAlone {
+		fmt.Printf("Left alone: %s, outside Agent Hangar.\n", link)
+	}
+	if len(report.LeftAlone) > 0 {
+		fmt.Println("Agent Hangar leaves these links in place. A real file in a link's place is treated like any other file on this machine.")
+	}
 	switch {
 	case report.Waiting > 0:
 		fmt.Printf("%s on this machine. See them with: hangar changes\n", plural(report.Waiting, "1 change waits", "%d changes wait"))
@@ -565,6 +571,9 @@ func status(d *hangar.Hangar) error {
 		}
 		for _, problem := range machine.Problems {
 			fmt.Printf("    Needs you: %s\n", problem)
+		}
+		for _, link := range machine.LeftAlone {
+			fmt.Printf("    Left alone: %s\n", link)
 		}
 	}
 	fmt.Printf("\nThis machine's copy of the library: %s\n", d.Folder())

@@ -28,6 +28,8 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 
 `hangar init` adds Agent Hangar's two hooks to each tool's settings. It leaves your instructions files, skills, and subagents as they are. Each one appears in the dashboard as a change. For each one, choose **Add to library** or keep it on that machine only. When one machine has two or more files that can be added, **Add all** adds them in one step. The **Machines** page lists the files each machine keeps, and **Offer again** brings the choice back.
 
+An instructions file, skill, or subagent that is a link to another folder, such as one a dotfiles manager made, stays in place and isn't offered as a change. When Agent Hangar lists such a link, `hangar init`, `hangar status` and the **Machines** page show where it points. A real file in a link's place is treated like any other file on this machine.
+
 ## Add another machine
 
 Run the same command with the same repository address:
@@ -65,7 +67,7 @@ A change marked **Newer version in library** was made to an older version of the
 
 A rollback fails when a later change touched the same lines. Roll back the later change first.
 
-Agent Hangar saves discarded content to `backup.zip` on the machine where the content was, before it removes it. The file is in Agent Hangar's folder: `~/.config/agent-hangar` on Linux, `~/Library/Application Support/agent-hangar` on macOS, and `%AppData%\agent-hangar` on Windows.
+Agent Hangar saves discarded content to `backup.zip` on the machine where the content was, before it removes it. Every copy stays. A later copy of the same file gets a number, such as `default (2).md`. The file is in Agent Hangar's folder: `~/.config/agent-hangar` on Linux, `~/Library/Application Support/agent-hangar` on macOS, and `%AppData%\agent-hangar` on Windows.
 
 Agent Hangar does not upload a change that looks like it holds an API key, a token, or a private key. The change stays on its machine and the dashboard names the file and line.
 

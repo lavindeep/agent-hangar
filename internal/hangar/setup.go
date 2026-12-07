@@ -17,29 +17,41 @@ import (
 // own exclude file, so it never shows up as an edit and never enters the library.
 const excludes = ".DS_Store\nThumbs.db\ndesktop.ini\n__pycache__/\nnode_modules/\n*.pyc\n.venv/\n.pytest_cache/\n.ruff_cache/\n.mypy_cache/\n"
 
-// addExcludes adds each rule in excludes that the clone's exclude file lacks, so a clone
-// made by an older version keeps newer clutter out of commits. The owner's rules stay.
-func (d *Hangar) addExcludes() {
+// addExcludes appends each rule in excludes that the clone's exclude file lacks, so a clone
+// made by an older version keeps newer clutter out of every commit. The owner's lines stay.
+func (d *Hangar) addExcludes() error {
 	path := filepath.Join(d.repo.Dir, ".git", "info", "exclude")
 	current, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return
+		return fmt.Errorf("couldn't read %s: %w", path, err)
 	}
-	text := string(current)
-	have := strings.Fields(text)
-	var missing []string
+	var have []string
+	for _, line := range strings.Split(string(current), "\n") {
+		have = append(have, strings.TrimSpace(line))
+	}
+	var missing string
 	for _, rule := range strings.Fields(excludes) {
 		if !slices.Contains(have, rule) {
-			missing = append(missing, rule)
+			missing += rule + "\n"
 		}
 	}
-	if len(missing) == 0 {
-		return
+	if missing == "" {
+		return nil
 	}
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		text += "\n"
+	if len(current) > 0 && !strings.HasSuffix(string(current), "\n") {
+		missing = "\n" + missing
 	}
-	_ = os.WriteFile(path, []byte(text+strings.Join(missing, "\n")+"\n"), 0o644)
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err == nil {
+		_, err = file.WriteString(missing)
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("couldn't add Agent Hangar's clutter rules to %s: %w", path, err)
+	}
+	return nil
 }
 
 // Init sets Agent Hangar up on this machine against a repository. An empty repository becomes a

@@ -68,14 +68,17 @@ type machineState struct {
 
 // survey is one look at this machine: what it links, what it found, what waits.
 type survey struct {
-	State    machineState
-	Library  accepted
-	Snapshot string // commit holding main plus every waiting change that may leave the machine
+	State     machineState
+	Library   accepted
+	Snapshot  string // commit holding main plus every waiting change that may leave the machine
+	OwnerOnly []string
 }
 
 // Report is what one sync did, for the command line.
 type Report struct {
 	Problems []string
+	// OwnerOnly holds the Problems an agent can't fix, so agent sessions leave them out.
+	OwnerOnly []string
 	// LeftAlone names the links to folders outside Agent Hangar that it doesn't touch.
 	LeftAlone []string
 	Waiting   int
@@ -154,7 +157,7 @@ func (d *Hangar) sync() (Report, error) {
 	if err := d.saveLocal(l); err != nil {
 		return Report{}, err
 	}
-	return Report{Problems: s.State.Problems, LeftAlone: s.State.LeftAlone, Waiting: len(s.State.Pending), Online: online, Recheck: recheck}, nil
+	return Report{Problems: s.State.Problems, OwnerOnly: s.OwnerOnly, LeftAlone: s.State.LeftAlone, Waiting: len(s.State.Pending), Online: online, Recheck: recheck}, nil
 }
 
 // notice records when each edited item was first seen and what its accepted version was.
@@ -238,7 +241,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 		}
 		state.Targets = append(state.Targets, t)
 	}
-	return survey{State: state, Library: lib, Snapshot: snapshot}, nil
+	return survey{State: state, Library: lib, Snapshot: snapshot, OwnerOnly: applied.OwnerOnly}, nil
 }
 
 func orEmpty(list []string) []string {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,10 +22,15 @@ import (
 
 // standIn is a tailscale that answers from files in $TAILSCALE_STANDIN and lists each call in
 // its calls file. Like the real one, serve replaces whatever "/" forwarded to before, and a
-// serve that Tailscale declines still exits 0.
+// serve that Tailscale declines still exits 0. With a denied file, it refuses every change to
+// what it serves the way Tailscale 1.104.7 refuses a Linux user who isn't its operator.
 const standIn = `#!/bin/sh
 dir=$TAILSCALE_STANDIN
 echo "$*" >> "$dir/calls"
+if [ -f "$dir/denied" ] && [ "$1" = serve ] && [ "$*" != "serve status --json" ]; then
+	printf "Access denied: serve config denied\n\nUse 'sudo tailscale %s'.\nTo not require root, use 'sudo tailscale set --operator=\$USER' once.\n" "$*" >&2
+	exit 1
+fi
 case "$*" in
 "status --json") cat "$dir/status.json" ;;
 "serve status --json") cat "$dir/serve.json" ;;
@@ -409,5 +415,39 @@ func TestShareUsesTheMacAppWhenPATHHasNoTailscale(t *testing.T) {
 	want := app + " serve --https=443 --set-path=/ off"
 	if err := stopSharing(env, io.Discard); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("share --off should name the app's command to run by hand, %q, got %v", want, err)
+	}
+}
+
+// On Linux after a fresh install, only Tailscale's operator may change what it serves. Its own
+// advice, sudo tailscale serve, would make a forward that hangar share then won't take over.
+func TestShareNamesOnlyTheOperatorStepWhenTailscaleDeniesAChange(t *testing.T) {
+	env, d, tailscaleDir, _ := sharingWorld(t)
+	denied := filepath.Join(tailscaleDir, "denied")
+	write(t, denied, "")
+	before := loadConfig(env)
+	err := share(env, d, []string{"--https", "8443"}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "Run sudo tailscale set --operator=$USER once, then run hangar share --https 8443") || strings.Contains(err.Error(), "sudo tailscale serve") {
+		t.Errorf("share should name only the operator step and the same port, got %v", err)
+	}
+	if !reflect.DeepEqual(loadConfig(env), before) {
+		t.Errorf("a denied share changed the config:\n%s", read(t, configPath(env)))
+	}
+	// What Tailscale serves after a denial says nothing, so share mustn't read it then.
+	calls := strings.Split(strings.TrimSpace(read(t, filepath.Join(tailscaleDir, "calls"))), "\n")
+	if last := calls[len(calls)-1]; !strings.HasPrefix(last, "serve --bg") {
+		t.Errorf("share asked Tailscale %q after the denial", last)
+	}
+
+	if err := os.Remove(denied); err != nil {
+		t.Fatal(err)
+	}
+	if err := share(env, d, nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	write(t, denied, "")
+	err = stopSharing(env, io.Discard)
+	want := "Run sudo tailscale set --operator=$USER once, then stop it with: tailscale serve --https=443 --set-path=/ off"
+	if !errors.As(err, new(stillForwarded)) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "sudo tailscale serve") {
+		t.Errorf("share --off should name the operator step and the command to run by hand, %q, got %v", want, err)
 	}
 }

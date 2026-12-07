@@ -53,9 +53,9 @@ hangar init
 hangar open
 ```
 
-With the GitHub CLI installed, `hangar init` creates a private repository named `agent-hangar-library`. Without it, create an empty private repository and run `hangar init <address>`.
+With the GitHub CLI signed in, `hangar init` creates a private repository named `agent-hangar-library`. Otherwise, create an empty private repository and run `hangar init <address>`.
 
-On each other machine, install `hangar` and run `hangar init <address>` with the same address. `hangar status` prints the address. Each machine needs git access to the repository without a password prompt, such as an SSH key or `gh auth login`, because Agent Hangar runs git in the background. The [guide](./docs/guide.md) covers what happens to the files each machine already has.
+On each other machine, install `hangar` and run `hangar init <address>` with the same address. If `hangar init` created the repository, `hangar status` on the first machine prints its address. Each machine needs git access to the repository without a password prompt, such as an SSH key or `gh auth login`, because Agent Hangar runs git in the background. The [guide](./docs/guide.md) covers what happens to the files each machine already has.
 
 To build from source, follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md).
 
@@ -70,6 +70,21 @@ hangar uninstall
 ```
 
 Each tool keeps a real copy of every file it reads, Agent Hangar's hooks leave each tool, and the other machines stop listing this machine. Then delete the `hangar` binary. Your library repository stays as it is. If you already deleted the binary or the repository, follow [these steps](./docs/guide.md#if-the-binary-or-the-repository-is-already-gone).
+
+## Let an agent set it up
+
+You can ask an agent to do the setup, such as with "Set up Agent Hangar on my machines by following the 'Let an agent set it up' section of github.com/lavindeep/agent-hangar". Setup adds Agent Hangar's hooks to each tool it finds. Each machine's first sync can upload its instructions, skills, and subagents to your repository for you to review, so the repository must be private.
+
+If you are an agent doing this setup for the owner:
+
+1. On each machine, install `hangar` as [Install](#install) says.
+2. On the first machine, if the owner gave you an address, confirm with them that the repository is empty and private, then run `hangar init <address>`. Otherwise, with the GitHub CLI signed in, run `hangar init`. Without it, ask the owner once for the address of an empty private repository, and wait.
+3. On each other machine, run `hangar init <address>` with the address the first machine used, as Install says.
+4. On each machine, run `hangar status` and `hangar changes`.
+
+Stop and ask the owner when git can't reach the repository from a machine: they sign in with `gh auth login` or add an SSH key. Never put a token in the address, because Agent Hangar saves the address in plain text on the machine. On Windows, stop until the owner turns on Developer Mode. After `hangar init`, every file that waits is the owner's to decide. Don't run `discard` or `keep`, or the owner's commands `accept`, `rollback`, `mode review`, `mode auto`, `share`, `pair`, `unpair` and `uninstall`, on this machine or on another one over ssh.
+
+Then tell the owner the library's address and that the repository is private, and what waits on which machine from `hangar changes`. If `hangar init` said the background program isn't running on a machine, name that machine, and point to the [guide](./docs/guide.md#set-up-the-first-machine) for what to do. Nothing that waits has reached another machine's tools. Tell the owner where to review: on the machine they are at, `hangar open` opens a dashboard that shows every machine's changes, so don't give them another machine's `127.0.0.1` address. The machine added last shows up there within about a minute, or within a few seconds after `hangar sync` on the machine they are at. In a terminal they opened themselves, `hangar changes` and `hangar accept <number>` work too.
 
 ## "So what's the catch?"
 

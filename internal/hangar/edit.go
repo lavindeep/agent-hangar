@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -318,6 +319,13 @@ func (d *Hangar) mustBeNew(item string) error {
 		}
 	}
 	if _, err := os.Lstat(d.libraryPath(item)); err == nil {
+		// A rollback leaves what the library never held, such as a .venv, in the folder. The
+		// owner is told to delete it only when it is the clone's own, not through a link.
+		edits, err := d.localEdits()
+		parent, parentErr := os.Lstat(filepath.Dir(d.libraryPath(item)))
+		if err == nil && parentErr == nil && parent.IsDir() && strings.HasPrefix(item, "skills/") && !slices.ContainsFunc(edits, func(e statusEntry) bool { return itemOf(e.Path) == item && !hasIgnoredPart(e.Path) }) {
+			return fmt.Errorf("%s's folder is still here from before, and nothing in it waits for review. It can hold files Agent Hangar leaves out, such as a .venv. Delete %s, then import the skill again", item, d.libraryPath(item))
+		}
 		return fmt.Errorf("%s is already waiting for your review on this machine", item)
 	}
 	// An import writes files. The folder they go in must be the clone's own, not a link

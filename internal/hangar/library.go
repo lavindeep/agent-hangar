@@ -159,6 +159,17 @@ func (d *Hangar) localEdits() ([]statusEntry, error) {
 	return entries, nil
 }
 
+// inRepository says whether a folder above rel, inside the library, is a repository of its
+// own. git lists the files in one below a folder it tracks, but can't add them.
+func (d *Hangar) inRepository(rel string) bool {
+	for dir := pathpkg.Dir(rel); dir != "."; dir = pathpkg.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(d.libraryPath(dir), ".git")); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // untracked lists the files under paths that the index c names doesn't track. No ignore
 // rule hides one: not a .gitignore, info/exclude or a global ignore file. Clutter that
 // place.Ignored names, such as node_modules, is left out, and so is a folder that is a
@@ -171,7 +182,7 @@ func (d *Hangar) untracked(c gitx.Cmd, paths ...string) ([]string, error) {
 	var files []string
 	for _, entry := range strings.Split(string(out), "\x00") {
 		rel := strings.TrimSuffix(entry, "/")
-		if rel == "" || hasIgnoredPart(rel) {
+		if rel == "" || hasIgnoredPart(rel) || d.inRepository(rel) {
 			continue
 		}
 		if rel == entry {

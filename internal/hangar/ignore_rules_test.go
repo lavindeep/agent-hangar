@@ -133,3 +133,26 @@ func TestNoIgnoreRuleHidesAnEditToASkill(t *testing.T) {
 		t.Errorf("a discard removed a file in the repository inside the skill: %v", err)
 	}
 }
+
+func TestARepositoryInsideASkillKeepsItsFiles(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	vendor := filepath.Join(a.Folder(), "skills", "review", "vendor")
+	write(t, filepath.Join(vendor, "README"), "Vendored.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+
+	// The folder becomes a repository of its own, with a file the owner's rule ignores.
+	run(t, vendor, "git", "init", "--quiet")
+	write(t, filepath.Join(a.Folder(), ".gitignore"), "*.bak\n")
+	write(t, filepath.Join(vendor, "draft.bak"), "A draft.\n")
+	write(t, filepath.Join(a.Folder(), "skills", "review", "SKILL.md"), skill+"An edit.\n")
+	a.sync()
+	if slices.Contains(a.filesIn(pendingRef(a.MachineID()), "skills/review"), "skills/review/vendor/draft.bak") {
+		t.Error("a file in the repository inside the skill was uploaded")
+	}
+	a.Discard([]string{ChangeID(a.MachineID(), "skills/review")}, nil)
+	if _, err := os.Stat(filepath.Join(vendor, "draft.bak")); err != nil {
+		t.Errorf("a discard removed a file in the repository inside the skill: %v", err)
+	}
+}

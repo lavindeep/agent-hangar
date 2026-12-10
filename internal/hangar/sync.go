@@ -100,7 +100,6 @@ func (d *Hangar) Sync() (Report, error) {
 
 func (d *Hangar) sync() (Report, error) {
 	l := d.loadLocal()
-	d.recall(&l)
 	var problems []string
 	online := true
 	if err := d.fetch(); err != nil {

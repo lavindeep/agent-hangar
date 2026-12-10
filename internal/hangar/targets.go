@@ -312,7 +312,17 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		foundAt[item] = len(result.Found)
 		result.Found = append(result.Found, found{Item: item, Source: source, InLibrary: inLibrary, Targets: []string{t.ID}})
 	}
-	unread := d.unread(l)
+	waiting := d.unread(l)
+	// On a disk that ignores case, skills/Twin is the folder of a waiting skills/twin.
+	unread := func(item string) bool {
+		other, found := waiting[strings.ToLower(item)]
+		if !found || other == item {
+			return found
+		}
+		a, errA := os.Stat(d.libraryPath(item))
+		b, errB := os.Stat(d.libraryPath(other))
+		return errA == nil && errB == nil && os.SameFile(a, b)
+	}
 	// Two targets can read the same physical folder. Then they can't be given different things.
 	claimed := map[string]string{}
 	link := func(t target, dest, item string) bool {
@@ -339,7 +349,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		// The clone holds this machine's own version, which no tool here read before, so
 		// no tool reads it until a person accepts it. A real file of the owner's is handled
 		// below as before.
-		if unread[strings.ToLower(item)] && state != place.Differs && state != place.Foreign {
+		if unread(item) && state != place.Differs && state != place.Foreign {
 			switch state {
 			case place.Linked, place.Owned:
 				if err := os.Remove(dest); err != nil {
@@ -503,21 +513,21 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 // first seen, before any sync moved main. The library can get an item by that name from
 // elsewhere meanwhile, but the clone still holds this machine's version, which nobody
 // accepted. An import counts by its source record too, in case that first sight is lost.
-// Items are keyed in lower case, because a disk that ignores case reads skills/Twin as twin.
-func (d *Hangar) unread(l local) map[string]bool {
-	out := map[string]bool{}
+// It maps each item in lower case to its own spelling.
+func (d *Hangar) unread(l local) map[string]string {
+	out := map[string]string{}
 	edits, _ := d.localEdits()
 	head := d.head()
 	for _, entry := range edits {
 		item := itemOf(entry.Path)
-		if item == "" || out[strings.ToLower(item)] || hasIgnoredPart(entry.Path) {
+		if _, done := out[strings.ToLower(item)]; item == "" || done || hasIgnoredPart(entry.Path) {
 			continue
 		}
 		record, err := os.ReadFile(filepath.Join(d.libraryPath(item), sourceFile))
 		accepted, _ := d.show(head, item+"/"+sourceFile)
 		imported := strings.HasPrefix(item, "skills/") && err == nil && !bytes.Equal(record, accepted)
 		if seen, known := l.Seen[item]; known && seen.Base == "" || imported {
-			out[strings.ToLower(item)] = true
+			out[strings.ToLower(item)] = item
 		}
 	}
 	return out

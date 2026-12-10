@@ -190,6 +190,7 @@ func (d *Hangar) loadLocal() local {
 	if l.Seen == nil {
 		l.Seen = map[string]noticed{}
 	}
+	d.recall(&l)
 	return l
 }
 

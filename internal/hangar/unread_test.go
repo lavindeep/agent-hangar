@@ -40,13 +40,19 @@ func (m *machine) mustNotRead(what string, paths ...string) {
 var twinPaths = []string{".claude/skills/twin/SKILL.md", ".codex/skills/twin/SKILL.md"}
 
 // forget drops local.json's record of when each change was first seen, as a lost or
-// replaced local.json does.
+// replaced local.json does, then syncs.
 func (m *machine) forget() {
 	m.t.Helper()
-	l := m.loadLocal()
+	m.forgetOnly()
+	m.sync()
+}
+
+func (m *machine) forgetOnly() {
+	m.t.Helper()
+	var l local
+	m.must(readJSON(filepath.Join(m.env.Dir, "local.json"), &l))
 	l.Seen = nil
 	m.must(m.saveLocal(l))
-	m.sync()
 }
 
 // race imports twin from two repositories, on alpha and on beta, then accepts alpha's.
@@ -211,6 +217,36 @@ func TestAnUploadedSubagentOrInstructionsFileStaysUnread(t *testing.T) {
 	b.mustNotRead("from B", ".claude/agents/helper.md", ".claude/CLAUDE.md")
 	b.forget()
 	b.mustNotRead("from B", ".claude/agents/helper.md", ".claude/CLAUDE.md")
+
+	// A decision made before any sync after the loss doesn't read the upload either.
+	write(t, b.path(".claude/skills/mine/SKILL.md"), "---\nname: mine\ndescription: Beta's own.\n---\n")
+	b.sync()
+	b.forgetOnly()
+	b.must(b.KeepLocal([]string{ChangeID(b.MachineID(), "skills/mine")}, nil))
+	b.mustNotRead("from B", ".claude/agents/helper.md", ".claude/CLAUDE.md")
+}
+
+// On a disk that tells names apart by case, a skills/Twin made by hand is another skill, so
+// beta keeps reading the accepted twin.
+func TestAWaitingSkillInAnotherCaseLeavesTheAcceptedOneOnACaseSensitiveDisk(t *testing.T) {
+	probe := t.TempDir()
+	write(t, filepath.Join(probe, "A"), "")
+	if _, err := os.Stat(filepath.Join(probe, "a")); err == nil {
+		t.Skip("this disk ignores case")
+	}
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	write(t, a.path(".claude/skills/twin/SKILL.md"), twinA)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/twin")}, nil))
+	b.sync()
+	write(t, filepath.Join(b.Folder(), "skills", "Twin", "SKILL.md"), twinB)
+	b.sync()
+	b.sync()
+	if got := b.readsIf(".claude/skills/twin/SKILL.md"); got != twinA {
+		t.Errorf("beta should keep reading the accepted twin, got %q", got)
+	}
 }
 
 // Once the library takes beta's import, beta's later edit to it is an ordinary edit.

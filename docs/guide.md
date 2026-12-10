@@ -36,13 +36,13 @@ An instructions file, skill, or subagent that is a link to another folder, such 
 
 Install `hangar`, then run one of these.
 
-If the first machine ran `hangar init` with no address, and this machine has the GitHub CLI signed in to the same account, run it with no address. It finds `agent-hangar-library`:
+If the first machine ran `hangar init` with no address, and this machine has the GitHub CLI signed in to the same account, run `hangar init` with no address. It finds `agent-hangar-library`:
 
 ```sh
 hangar init
 ```
 
-Otherwise, run it with the library's address:
+Otherwise, run `hangar init` with the library's address:
 
 ```sh
 hangar init git@github.com:you/agent-hangar-library.git
@@ -66,6 +66,7 @@ An edit to a linked file is live at once on the machine where it was made, in ev
 | Read a diff | Select the change | `hangar diff 1` |
 | Send a change to every machine | **Accept change** | `hangar accept 1` |
 | Undo an edit | **Discard edit** | `hangar discard 1` |
+| Choose between a machine's own file and the library's version | **Use** *machine*'s **version** or **Use the library's version** | `hangar accept 1` or `hangar discard 1` |
 | Keep a machine's own file on that machine only | **Keep on** *machine* **only** | `hangar keep 1` |
 | Offer a kept file again | **Machines**, then **Offer again** | Dashboard only |
 | Add a machine's own instructions as a separate file | **Add as a separate file** | Dashboard only |

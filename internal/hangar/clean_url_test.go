@@ -9,6 +9,8 @@ func TestCleanURLKeepsAnSSHUserAndDropsTokens(t *testing.T) {
 		"ssh://git:secret@example.org/you/library.git": "ssh://git@example.org/you/library.git",
 		"https://ghp_token@github.com/you/library":     "https://github.com/you/library",
 		"https://you:secret@github.com/you/library":    "https://github.com/you/library",
+		"ftps://token@example.org/you/library.git":     "ftps://example.org/you/library.git",
+		"git+ssh://git:secret@example.org/library.git": "git+ssh://git@example.org/library.git",
 		"git@github.com:you/library.git":               "git@github.com:you/library.git",
 		"https://github.com/you/library":               "https://github.com/you/library",
 	} {

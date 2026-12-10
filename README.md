@@ -83,7 +83,7 @@ You need:
 
    `hangar status` on the first machine prints the address at the end of its first line. The [guide](./docs/guide.md#add-another-machine) covers what the machine receives and what happens to the files it already has.
 
-4. **Review what waits.** In the dashboard, open each change. For a file the machine already had, choose **Add to library** or **Keep on** *machine* **only**. If the library has a different version, pick the version that wins. For an edit, choose **Accept change** or **Discard edit**. At a terminal you opened yourself, `hangar changes` lists what waits and `hangar accept <number>` accepts a change. The [guide](./docs/guide.md#review-changes) lists every decision.
+4. **Review what waits.** In the dashboard, select each change. For a file the machine already had that the library doesn't, choose **Add to library** or **Keep on** *machine* **only**. If the library has its own version, choose **Use** *machine*'s **version** or **Use the library's version**, or keep the machine's file on that machine only. For an edit, choose **Accept change** or **Discard edit**. At a terminal you opened yourself, `hangar changes` lists what waits and `hangar accept <number>` accepts a change. The [guide](./docs/guide.md#review-changes) lists every decision.
 
 ### Without the GitHub CLI
 
@@ -151,7 +151,7 @@ Then tell the owner the library's address and that the repository is private, an
 
 Agent Hangar is at version 0.1 and one person uses it daily, on Linux. The tests pass on Linux, macOS, and Windows, but no one has run the background program on a real Mac or Windows PC yet.
 
-Two limits are by design. The block on agents is a guardrail, and it covers accepting but not keeping or discarding. An agent runs as you, so the block stops an agent that follows instructions, and it does not stop a hostile process. Shared settings set keys and never remove one.
+Two limits are by design. The block on agents is a guardrail. It stops an agent from accepting or rolling back a change, but not from keeping or discarding one. An agent runs as you, so the block stops an agent that follows instructions, and it does not stop a hostile process. Shared settings set keys and never remove one.
 
 ## Documentation
 

@@ -31,10 +31,10 @@ Agents edit those files in place while they work. So an edit is live at once on 
 ## Try it
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh | bash
+curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && bash hangar-demo.sh
 ```
 
-The script creates three pretend machines (`linuxbox`, `macbook`, and `gaming-pc`) in a temporary folder and starts two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. It reads and writes nothing outside that folder. When `hangar` isn't installed, the script downloads it into the same folder. The script runs on Linux and macOS.
+The script creates three pretend machines (`linuxbox`, `macbook`, and `gaming-pc`) in a temporary folder and starts two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. It reads and writes nothing outside that folder. When `hangar` isn't installed, the script downloads it into the same folder. The command keeps the script as `hangar-demo.sh` in the folder you ran it from. Run `bash hangar-demo.sh` again to start over. The script runs on Linux and macOS.
 
 ## Install
 
@@ -57,7 +57,7 @@ With the GitHub CLI signed in, `hangar init` creates a private repository named 
 
 On each other machine, install `hangar` and run `hangar init <address>` with the same address. If `hangar init` created the repository, `hangar status` on the first machine prints its address. Each machine needs git access to the repository without a password prompt, such as an SSH key or `gh auth login`, because Agent Hangar runs git in the background. The [guide](./docs/guide.md) covers what happens to the files each machine already has.
 
-To build from source, follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md).
+To build from source, follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md), then copy the built `hangar` into a folder on your PATH, such as `~/.local/bin`, before you run `hangar init`. The tools' hooks run the copy that `hangar init` ran.
 
 ### Update
 

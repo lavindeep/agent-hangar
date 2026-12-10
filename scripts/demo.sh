@@ -6,7 +6,9 @@
 # Nothing outside the temporary folder is read or written.
 #
 # Usage: scripts/demo.sh [first port, default 4801]
-#    or: curl -fsSL https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh | bash
+#    or: curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && bash hangar-demo.sh
+# The demo uses the first port and the one after it. HANGAR_DEMO_DIR picks the folder.
+# Running again stops the demo in that folder and deletes it.
 # Runs the hangar built in this repository, or else the one on your PATH, or else downloads
 # the latest release into the temporary folder.
 set -euo pipefail
@@ -21,7 +23,8 @@ rm -rf "$WORLD"
 mkdir -p "$WORLD"
 
 BIN=
-if [ -n "${BASH_SOURCE[0]:-}" ] && [ -x "$(dirname "${BASH_SOURCE[0]}")/../hangar" ]; then
+# The hangar built in this repository, only when the script runs from a clone of it.
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "$(dirname "${BASH_SOURCE[0]}")/../go.mod" ] && [ -x "$(dirname "${BASH_SOURCE[0]}")/../hangar" ]; then
 	BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/hangar
 elif command -v hangar > /dev/null; then
 	BIN=$(command -v hangar)
@@ -33,11 +36,13 @@ fi
 git init --quiet --bare "$WORLD/remote.git"
 
 # ./d <machine> <hangar arguments> runs the binary as that pretend machine.
-cat > "$WORLD/d" <<EOF
-#!/usr/bin/env bash
-machine=\$1; shift
-HOME="$WORLD/\$machine/home" HANGAR_DIR="$WORLD/\$machine/hangar" exec "$BIN" "\$@"
-EOF
+# The paths go in quoted for bash, so a quote or a $ in them stays part of the path.
+{
+	echo '#!/usr/bin/env bash'
+	printf 'world=%q\nbin=%q\n' "$WORLD" "$BIN"
+	echo 'machine=$1; shift'
+	echo 'HOME="$world/$machine/home" HANGAR_DIR="$world/$machine/hangar" exec "$bin" "$@"'
+} > "$WORLD/d"
 chmod +x "$WORLD/d"
 
 put() {
@@ -80,7 +85,12 @@ for log in linuxbox macbook; do
 	if ! grep -q "is running" "$WORLD/$log.log"; then
 		echo "The $log dashboard didn't start:" >&2
 		cat "$WORLD/$log.log" >&2
-		echo "Pass a free first port, like: bash -s 4901 or scripts/demo.sh 4901" >&2
+		if [ -n "${BASH_SOURCE[0]:-}" ]; then
+			again="bash $(printf %q "${BASH_SOURCE[0]}") $((PORT + 2))"
+		else
+			again="curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && bash hangar-demo.sh $((PORT + 2))"
+		fi
+		echo "Pass a free first port. The demo also uses the one after it. For example: $again" >&2
 		xargs kill 2>/dev/null < "$WORLD/pids" || true
 		rm -f "$WORLD/pids"
 		exit 1
@@ -88,16 +98,18 @@ for log in linuxbox macbook; do
 done
 "$WORLD/d" gaming-pc sync > /dev/null
 
+# Each path is shown quoted for the shell, so a copied command acts on this folder alone.
+W=$(printf %q "$WORLD")
 cat <<EOF
-Three pretend machines are ready in $WORLD
+Three pretend machines are ready in $W
 
   linuxbox dashboard   http://127.0.0.1:$PORT
   macbook dashboard    http://127.0.0.1:$((PORT + 1))
-  gaming-pc            no dashboard. Sync it by hand: $WORLD/d gaming-pc sync
+  gaming-pc            no dashboard. Sync it by hand: $W/d gaming-pc sync
 
-Run the command line as a machine:   $WORLD/d macbook status
-Edit a file as a machine:            $WORLD/linuxbox/home/.claude/CLAUDE.md
-Stop the dashboards:                 xargs kill < $WORLD/pids
+Run the command line as a machine:   $W/d macbook status
+Edit a file as a machine:            $W/linuxbox/home/.claude/CLAUDE.md
+Stop the dashboards:                 xargs kill < $W/pids
 Start over:                          run this script again
-Clean up:                            xargs kill < $WORLD/pids; rm -rf $WORLD
+Clean up:                            xargs kill < $W/pids; rm -rf $W
 EOF

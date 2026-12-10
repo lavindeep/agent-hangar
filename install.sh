@@ -21,6 +21,10 @@ case $dir in
 	exit 1
 	;;
 esac
+if [ -d "$dir/hangar" ]; then
+	echo "$dir/hangar is a folder, so nothing was installed. Move it, then run this again." >&2
+	exit 1
+fi
 
 case $(uname -s) in
 Linux) os=linux ;;
@@ -103,7 +107,23 @@ fish) add="fish_add_path \"$shown\"" ;;
 *) add= ;;
 esac
 
+# Agent Hangar keeps its folder where the binary's os.UserConfigDir puts it.
+if [ -n "${HANGAR_DIR:-}" ]; then
+	state=$HANGAR_DIR
+elif [ "$os" = macos ]; then
+	state="$HOME/Library/Application Support/agent-hangar"
+else
+	state="${XDG_CONFIG_HOME:-$HOME/.config}/agent-hangar"
+fi
+
 found=$(command -v hangar || true)
+run=hangar
+if [ -z "$found" ] || ! [ "$found" -ef "$dir/hangar" ]; then
+	case ${shown#\$HOME} in
+	*[\'\"\$\`\\]*) run="'$(printf '%s' "$dir/hangar" | sed "s/'/'\\\\''/g")'" ;;
+	*) run="\"$shown/hangar\"" ;;
+	esac
+fi
 if [ -z "$found" ] && [ -n "$add" ]; then
 	echo "$dir isn't on your PATH. Add it for $shell with this command, then open a new terminal:"
 	echo "  $add"
@@ -111,4 +131,13 @@ elif [ -z "$found" ]; then
 	echo "Add $dir to your PATH, then open a new terminal."
 elif ! [ "$found" -ef "$dir/hangar" ]; then
 	echo "Typing hangar runs $found, not this one. Remove that copy, or put $dir first on your PATH."
+fi
+
+# An update leaves a machine that is set up as it is.
+if ! [ -f "$state/machine.json" ]; then
+	if [ "$run" != hangar ]; then
+		echo "Until then, run it by its full path."
+	fi
+	echo "Next, start a library with: $run init"
+	echo "Or add this machine to the library you already have: $run init <address>"
 fi

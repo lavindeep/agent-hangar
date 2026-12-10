@@ -522,14 +522,18 @@ func (d *Hangar) unread(l local) map[string][]string {
 	out := map[string][]string{}
 	edits, _ := d.localEdits()
 	head := d.head()
+	checked := map[string]bool{}
 	for _, entry := range edits {
 		item := itemOf(entry.Path)
-		if item == "" || slices.Contains(out[strings.ToLower(item)], item) || hasIgnoredPart(entry.Path) {
+		if item == "" || checked[item] || hasIgnoredPart(entry.Path) {
 			continue
 		}
-		record, err := os.ReadFile(filepath.Join(d.libraryPath(item), sourceFile))
-		accepted, _ := d.show(head, item+"/"+sourceFile)
-		imported := strings.HasPrefix(item, "skills/") && err == nil && !bytes.Equal(record, accepted)
+		checked[item] = true
+		imported := false
+		if record, err := os.ReadFile(filepath.Join(d.libraryPath(item), sourceFile)); err == nil && strings.HasPrefix(item, "skills/") {
+			accepted, _ := d.show(head, item+"/"+sourceFile)
+			imported = !bytes.Equal(record, accepted)
+		}
 		if seen, known := l.Seen[item]; known && seen.Base == "" || imported {
 			out[strings.ToLower(item)] = append(out[strings.ToLower(item)], item)
 		}

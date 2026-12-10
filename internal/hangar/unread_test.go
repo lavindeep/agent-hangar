@@ -384,3 +384,39 @@ func TestAnOldReportDoesNotHideAnImportTheLibraryTook(t *testing.T) {
 		t.Errorf("beta's edit to the accepted twin should be live on beta, got %q", got)
 	}
 }
+
+// An old report and a take the library has since replaced don't make a new copy count as
+// accepted.
+func TestAnOldReportDoesNotTrustATakeTheLibraryReplaced(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	twin := filepath.Join(b.Folder(), "skills", "twin")
+	write(t, filepath.Join(twin, "SKILL.md"), "---\nname: twin\ndescription: v1\n---\n")
+	b.sync()
+	ref := stateRef(b.MachineID())
+	old := run(t, w.remote, "git", "rev-parse", ref)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/twin")}, nil))
+	b.sync()
+	a.sync()
+	a.must(a.Rollback(run(t, w.remote, "git", "rev-parse", "main")))
+	b.sync()
+	write(t, filepath.Join(twin, "SKILL.md"), twinB)
+	write(t, filepath.Join(twin, "setup.sh"), "#!/bin/sh\necho hi\n")
+	b.sync()
+	write(t, a.path(".claude/skills/twin/SKILL.md"), twinA)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/twin")}, nil))
+	b.sync()
+	b.mustNotRead("from B", twinPaths...)
+
+	run(t, w.remote, "git", "update-ref", ref, old)
+	run(t, b.Folder(), "git", "update-ref", ref, old)
+	b.must(os.Remove(b.statePath()))
+	b.forgetOnly()
+	b.sync()
+	b.sync()
+	b.mustNotRead("from B", twinPaths...)
+	b.mustNotRead("echo hi", ".claude/skills/twin/setup.sh", ".codex/skills/twin/setup.sh")
+}

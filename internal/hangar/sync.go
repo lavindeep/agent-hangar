@@ -187,16 +187,23 @@ func (d *Hangar) recall(l *local) {
 		data, found := d.show(stateRef(d.id.ID), "state.json")
 		known = found && json.Unmarshal(data, &last) == nil
 	}
-	restored := false
+	head := d.head()
 	for _, p := range last.Pending {
-		if _, seen := l.Seen[p.Item]; !seen && known && p.Origin == "edit" {
-			l.Seen[p.Item] = noticed{At: p.Since, Base: p.Base}
-			restored = true
+		if _, seen := l.Seen[p.Item]; seen || !known || p.Origin != "edit" {
+			continue
 		}
-	}
-	// The report can be older than the library taking one of them.
-	if restored {
-		d.tookFrom(l, last.Head, d.head())
+		// The report can be older than the library taking this machine's copy. A take
+		// counts only while the library still holds what it wrote: the newest commit that
+		// touched the item is that take.
+		base := p.Base
+		if base == "" && d.rev(head+":"+p.Item) != "" {
+			out, _ := d.repo.Run("--literal-pathspecs", "log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
+			machine, took, _ := strings.Cut(out, "\x1f")
+			if strings.TrimSpace(machine) == d.id.ID && slices.ContainsFunc(strings.Fields(took), func(offer string) bool { return strings.HasPrefix(offer, p.Item+"@") }) {
+				base = d.rev(head + ":" + p.Item)
+			}
+		}
+		l.Seen[p.Item] = noticed{At: p.Since, Base: base}
 	}
 }
 

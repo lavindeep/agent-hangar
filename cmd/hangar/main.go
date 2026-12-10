@@ -60,7 +60,8 @@ Every day
 
 Other
   hangar sync                 Sync this machine now.
-  hangar serve                Run the background program in this terminal.
+  hangar serve [--port <port>]
+                              Run the background program in this terminal.
   hangar share                Put the dashboard on your tailnet with Tailscale, and print its address
                               and a code that pairs one device. --https <port> uses another port
                               when Tailscale serves something already. --off stops sharing and
@@ -213,15 +214,15 @@ func run(args []string) error {
 		return nil
 	}
 	command, rest := args[0], args[1:]
+	if !listed(command) && command != "join" && command != "hook" && command != "--version" {
+		return fmt.Errorf("%q isn't a hangar command. Run hangar help", command)
+	}
 	// A command's --help shows this help and changes nothing.
 	for _, arg := range rest {
 		if arg == "--help" || arg == "-h" {
 			fmt.Print(usage)
 			return nil
 		}
-	}
-	if !listed(command) && command != "join" && command != "hook" && command != "--version" {
-		return fmt.Errorf("%q isn't a hangar command. Run hangar help", command)
 	}
 	env, err := hangar.DefaultEnv(version)
 	if err != nil {
@@ -362,7 +363,7 @@ func run(args []string) error {
 			fmt.Println(overview.Mode)
 			return nil
 		}
-		if err := ownerOnly("mode"); err != nil {
+		if err := ownerOnly("switching the mode"); err != nil {
 			return err
 		}
 		if rest[0] == "auto" {
@@ -564,7 +565,7 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	if unreachable {
 		fmt.Println("Needs you: " + err.Error())
 		if err := confirm("uninstall", "The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one, and your copy of the library is kept."); err != nil {
-			return fmt.Errorf("%w. Agent Hangar is only partly off this machine. Run hangar uninstall again when the repository can be reached", err)
+			return fmt.Errorf("%w. Agent Hangar is only partly off this machine. To finish on this machine only, run hangar uninstall again and answer yes to both questions. To also stop the other machines listing this one, run it again once the repository can be reached", err)
 		}
 		problems, err = d.Uninstall(true)
 	}
@@ -578,7 +579,7 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 		return errors.New("Agent Hangar is only partly off this machine. Fix what needs you, then run hangar uninstall again")
 	}
 	removeOwnFiles(env)
-	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and your library repository is unchanged.")
+	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and the library is unchanged.")
 	if unreachable {
 		fmt.Println("The other machines still list this one, because the repository couldn't be reached.")
 	}
@@ -586,7 +587,7 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 		fmt.Printf("Your copy of the library, with its history, is in %s. Delete it when you no longer need it.\n", d.KeptFolder())
 	}
 	if _, err := os.Stat(filepath.Join(env.Dir, "backup.zip")); os.Remove(env.Dir) != nil && err == nil {
-		fmt.Printf("Files Agent Hangar replaced are saved in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))
+		fmt.Printf("Copies Agent Hangar saved before it changed, replaced or removed your files are in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))
 	}
 	// HANGAR_DIR points at a pretend machine, like the demo's, which shares the real binary.
 	if os.Getenv("HANGAR_DIR") == "" {
@@ -918,10 +919,10 @@ func agentTool() string {
 // ownerOnly refuses a decision that belongs to the owner unless a person is at a terminal
 // that no agent tool started. This stops an agent that didn't mean harm.
 func ownerOnly(action string) error {
-	const forAgents = "If you are an agent: tell the owner what is waiting, and do not look for another way to do this"
+	const forAgents = "If you are an agent: tell the owner what you tried to do, and do not look for another way to do this"
 	dashboard := ""
 	switch action {
-	case "accept", "rollback", "mode": // the dashboard has only these
+	case "accept", "rollback", "switching the mode": // the dashboard has only these
 		dashboard = " or in the dashboard"
 	}
 	if tool := agentTool(); tool != "" {
@@ -970,7 +971,15 @@ func targetCommand(d *hangar.Hangar, args []string) error {
 		if _, err := d.Sync(); err != nil {
 			return err
 		}
-		fmt.Printf("Added %s. Give it its own instructions or skills in the dashboard.\n", id)
+		for _, machine := range d.Overview().Machines {
+			for _, target := range machine.Targets {
+				if target.ID == id {
+					fmt.Printf("Added %s (%s). Give it its own instructions or skills in the dashboard.\n", target.Name, target.Dir)
+					return nil
+				}
+			}
+		}
+		fmt.Printf("Added %s. Give it its own instructions or skills in the dashboard.\n", args[2])
 		return nil
 	}
 	return errors.New("use: hangar target add <claude|codex|antigravity> <folder> [name]")
@@ -986,9 +995,12 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	if flags.NArg() > 0 {
+		return errors.New("use: hangar serve, or hangar serve --port <port>")
+	}
 	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
 	if err != nil {
-		return fmt.Errorf("couldn't open 127.0.0.1:%d. Is Agent Hangar already running? %w", *port, err)
+		return fmt.Errorf("couldn't open 127.0.0.1:%d: %w. Is Agent Hangar already running? If it is, run hangar open. Otherwise pick another port with --port <port>", *port, err)
 	}
 	s := newServer(env, d, web.Assets())
 	// systemd and launchd stop the program with SIGTERM. Letting the loop finish its sync

@@ -195,14 +195,15 @@ export const filesOnDisk = (change: Change, index: Index) =>
   );
 
 /**
- * The other tools on a found item's own machine that adding or using it also reaches. The
- * engine's reaches leaves out the machine a change came from. A new default.md becomes every
- * tool's when the library has no default yet. A tool with its own copy keeps it and gets a
- * choice instead, and a report too old to say counts as having one.
+ * The other tools on a change's own machine that adding or using it also reaches: a found file,
+ * or an edit the library doesn't have yet, such as an import. The engine's reaches leaves out the
+ * machine a change came from. A new default.md becomes every tool's when the library has no
+ * default yet. A tool with its own copy keeps it and gets a choice instead, and a report too old
+ * to say counts as having one.
  */
 export function alsoOnOrigin(change: Change, index: Index, defaultFile: string): string[] {
   const machine = index.machines.get(change.machine);
-  if (!machine || change.origin !== "found") return [];
+  if (!machine || (change.origin === "edit" && change.inLibrary)) return [];
   const ownCopy = (target: Target) =>
     target.own === null ||
     target.own.some((item) => (change.kind === "instructions" ? item.startsWith("instructions/") : item === change.item));
@@ -270,7 +271,7 @@ export function whereSentence(
   const here = alsoOnOrigin(change, index, defaultFile);
   const spread =
     others.length > 0
-      ? `${verb} sends it to ${otherNames}.${later}`
+      ? `${verb} sends it to ${otherNames}${here.length > 0 ? ` and to ${list(here)} on ${origin}` : ""}.${later}`
       : here.length > 0
         ? `No other machine gets this ${kind}. ${verb} also gives it to ${list(here)} on ${origin}.`
         : `No other machine gets this ${kind}, so ${verb.toLowerCase()} only records it in the library.`;
@@ -301,7 +302,7 @@ export function choiceWords(change: Change, index: Index, defaultFile: string) {
     lead,
     use,
     library: `${origin}'s copy goes to backup.zip first.`,
-    separate: `only ${foundBy(change, index)} on ${origin} reads it.`,
+    separate: `only ${foundBy(change, index)} on ${origin} ${change.liveOn.length > 1 ? "read" : "reads"} it.`,
     keep: "nothing changes anywhere.",
   };
 }

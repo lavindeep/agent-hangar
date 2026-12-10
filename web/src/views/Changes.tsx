@@ -277,7 +277,6 @@ function AddAllConfirm({
   // Names each other machine that has its own copy of something listed here.
   const twins = found.flatMap((change) => twinsOf(change, hangar.overview.changes).map((twin) => [twin, change] as const));
   const byMachine = Map.groupBy(twins, ([twin]) => machineName(twin.machine, hangar));
-  const doubled = new Set(twins.map(([, change]) => change.id)).size;
   return (
     <Confirm
       title={`Add ${plural(found.length, "file")} from ${origin} to the library?`}
@@ -287,12 +286,14 @@ function AddAllConfirm({
     >
       <p>{spreads ? "These go into the library and on to your other machines:" : "These go into the library:"}</p>
       <p className="font-medium text-fg">{found.map((change) => change.name).join(", ")}</p>
-      {doubled > 0 && (
+      {twins.length > 0 && (
         <p>
           {[...byMachine]
             .map(([machine, pairs]) => `${machine} has its own ${list(pairs.map(([, change]) => change.name))}.`)
             .join(" ")}{" "}
-          After this, {doubled === 1 ? "it waits" : "each waits"} as a choice between the two versions.
+          {twins.length === 1
+            ? "After this, it waits as a choice between the two versions."
+            : "After this, each of those waits as a choice between its own version and the library's."}
         </p>
       )}
       <p>Open one first if you want to read it. Each can be rolled back from History.</p>

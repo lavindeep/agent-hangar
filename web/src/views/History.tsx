@@ -8,12 +8,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useState } from "react";
-import type { HistoryEntry } from "../api/types";
+import type { Diff, HistoryEntry } from "../api/types";
 import { DiffView } from "../components/DiffView";
 import { Tag } from "../components/Tag";
 import { PaneHeader, PaneRow, TwoPane } from "../components/TwoPane";
 import { Ago, Button, Callout, Chip, Confirm, Direction, cx } from "../components/ui";
-import { href, useFocusWhenLost, useHangar, useLoaded } from "../lib/hangar";
+import { href, useFocusWhenLost, useHangar, useLoaded, type Loaded } from "../lib/hangar";
 import { list } from "../lib/words";
 
 const kindWords: Record<HistoryEntry["kind"], string> = {
@@ -30,6 +30,35 @@ const kindIcons: Record<HistoryEntry["kind"], LucideIcon> = {
   other: GitCommitHorizontal,
 };
 
+/** The name the rest of the dashboard uses for a library item: skills/x is x, agents/x.md is x. */
+const itemName = (item: string) => item.replace(/^agents\/(.+)\.md$/, "$1").split("/").at(-1) ?? item;
+
+/** The git subject with each item's path swapped for its name, as Changes calls it. */
+const title = (entry: HistoryEntry) =>
+  [...entry.items]
+    .sort((a, b) => b.length - a.length)
+    .reduce((subject, item) => subject.replaceAll(item, () => itemName(item)), entry.subject);
+
+/**
+ * The names a rollback takes off every machine: the items this entry added to the library. A
+ * skill counts as added with its SKILL.md, as the engine counts it. Null for any other entry, for
+ * shared settings, whose keys stay set, and while the diff loads. An instructions file added with
+ * an edit to hangar.toml was also set as what some tools read, and the rollback undoes that too.
+ */
+function addedItems(entry: HistoryEntry, diff: Loaded<Diff>) {
+  if (diff.status !== "ready") return null;
+  const { files } = diff.value;
+  const items = entry.items.filter((item) => item !== "hangar.toml");
+  const added = new Set(files.filter((file) => file.status === "added").map((file) => file.path));
+  const leaves =
+    items.length > 0 &&
+    files.every((file) => file.status === "added" || file.path === "hangar.toml") &&
+    items.every((item) => !item.startsWith("settings/") && added.has(item.startsWith("skills/") ? `${item}/SKILL.md` : item));
+  if (!leaves) return null;
+  const reassigns = files.some((file) => file.path === "hangar.toml") && items.some((item) => item.startsWith("instructions/"));
+  return { names: items.map(itemName), reassigns };
+}
+
 export function History({ selected }: { selected: string | null }) {
   const { overview } = useHangar();
   const picked = overview.history.find((entry) => entry.commit === selected);
@@ -40,7 +69,7 @@ export function History({ selected }: { selected: string | null }) {
       <Direction icon={HistoryIcon} title="Nothing has been accepted yet">
         <p>
           Each change you accept is listed here with its diff, and you can roll any of them back. Accept a change from
-          Changes to start the history. An import waits there too.
+          Changes to start the history.
         </p>
       </Direction>
     );
@@ -102,7 +131,7 @@ function EntryRow({ entry, current }: { entry: HistoryEntry; current: boolean })
       <EntryTile entry={entry} />
       <span className="min-w-0 flex-1">
         <span className={cx("block font-medium", entry.rolledBack && "text-faint line-through decoration-faint/60")}>
-          {entry.subject}
+          {title(entry)}
         </span>
         {/* The subject already starts with what happened, so only a later rollback is added. */}
         <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-faint">
@@ -115,17 +144,20 @@ function EntryRow({ entry, current }: { entry: HistoryEntry; current: boolean })
 }
 
 function EntryDetail({ entry }: { entry: HistoryEntry }) {
-  const { api, act, busy, machines, overview } = useHangar();
+  const { api, act, busy, machines } = useHangar();
   const diff = useLoaded(entry.commit, () => api.historyDiff(entry.commit));
   const [asking, setAsking] = useState(false);
   const machine = entry.machine ? machines.get(entry.machine) : undefined;
-  const isNewest = overview.history[0]?.commit === entry.commit;
   const heading = useFocusWhenLost();
+  const leaving = addedItems(entry, diff);
 
   const rollBack = () =>
     act(
       (client) => client.rollback(entry.commit),
-      () => "Rolled back. Every machine goes back to the earlier version within a minute.",
+      () =>
+        leaving
+          ? `Rolled back. ${list(leaving.names)} ${leaving.names.length === 1 ? "leaves" : "leave"} every machine within a minute.`
+          : "Rolled back. Every machine goes back to the earlier version within a minute.",
     ).then(() => setAsking(false));
 
   return (
@@ -146,7 +178,7 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
               tabIndex={-1}
               className="text-xl font-semibold tracking-[-0.01em] outline-none [overflow-wrap:anywhere]"
             >
-              {entry.subject}
+              {title(entry)}
             </h2>
             <p className="text-muted">
               {kindWords[entry.kind]} <Ago at={entry.at} /> by {entry.by}
@@ -156,13 +188,10 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
         </header>
 
         <div className="mt-6 space-y-4">
-          {entry.items.length > 0 && <p className="max-w-[65ch]">It changed {list(entry.items)}.</p>}
+          {entry.items.length > 1 && <p className="max-w-[65ch]">It changed {list(entry.items.map(itemName))}.</p>}
           {entry.rolledBack && (
             <Callout icon={Undo2}>
-              <p>
-                This was rolled back later, so the library no longer has it. The rollback is its own entry in the
-                list.
-              </p>
+              <p>Rolled back later. The rollback is its own entry.</p>
             </Callout>
           )}
         </div>
@@ -176,11 +205,11 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
           data-action-bar
           className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 border-t border-line bg-panel/85 px-4 py-3 backdrop-blur-md sm:px-8 lg:rounded-b-xl"
         >
-          <span className="mr-auto font-mono text-xs text-faint">
-            {entry.commit}
-            {isNewest && <span className="font-sans">, the newest</span>}
+          <span title={entry.commit} className="mr-auto font-mono text-xs text-faint">
+            {entry.commit.slice(0, 7)}
           </span>
-          <Button icon={Undo2} disabled={busy} onClick={() => setAsking(true)}>
+          {/* As in the terminal, the question waits for the diff, since what it says depends on it. */}
+          <Button icon={Undo2} disabled={busy || diff.status !== "ready"} onClick={() => setAsking(true)}>
             Roll back
           </Button>
         </div>
@@ -188,17 +217,31 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
 
       {asking && (
         <Confirm title="Roll back this entry?" action="Roll back" onCancel={() => setAsking(false)} onConfirm={() => void rollBack()}>
-          <p>
-            Rolling back “<span className="text-fg">{entry.subject}</span>” undoes what it changed in the library, and
-            every machine follows within a minute.
-          </p>
+          {leaving ? (
+            <p>
+              {leaving.names.length === 1 ? `${leaving.names[0]} leaves` : `These leave`} every machine
+              {machine && `, ${machine.name} too`}
+              {leaving.names.length > 1 && `: ${list(leaving.names)}`}.
+              {` Where a tool has ${leaving.names.length === 1 ? "it" : "one"}, the machine saves a copy to backup.zip first.`}
+              {leaving.reassigns && " The tools set to read it go back to what the library gave them before, which may be no instructions file."}
+            </p>
+          ) : (
+            <p>
+              Rolling back “<span className="text-fg">{title(entry)}</span>” undoes what it changed in the library,
+              and every machine follows within a minute.
+            </p>
+          )}
           {entry.items.some((item) => item.startsWith("settings/")) && (
             <p>
               This entry changed shared settings. A key it added stays set in each tool until you remove it on that
               machine, because Agent Hangar sets keys and never removes one.
             </p>
           )}
-          <p>Nothing is erased. The rollback is added to the history, and you can roll it back too.</p>
+          <p>
+            {leaving
+              ? "You can roll back the rollback later."
+              : "Nothing is erased. The rollback is added to the history, and you can roll it back too."}
+          </p>
         </Confirm>
       )}
     </article>

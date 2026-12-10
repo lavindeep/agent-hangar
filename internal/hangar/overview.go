@@ -159,12 +159,23 @@ func reaches(states []machineState, from string, p pendingItem, kind, name strin
 	return out
 }
 
+// cleanURL removes what could be a secret from an address. An ssh address keeps its user name,
+// which it needs to connect, and loses a password. Any other address loses its whole user part,
+// since a token sits in the user name of an https one.
 func cleanURL(raw string) string {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.User == nil {
 		return raw
 	}
-	parsed.User = nil
+	switch parsed.Scheme {
+	case "ssh", "git+ssh", "ssh+git":
+		if _, set := parsed.User.Password(); !set {
+			return raw
+		}
+		parsed.User = url.User(parsed.User.Username())
+	default:
+		parsed.User = nil
+	}
 	return parsed.String()
 }
 

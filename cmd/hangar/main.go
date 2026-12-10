@@ -565,7 +565,7 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	if unreachable {
 		fmt.Println("Needs you: " + err.Error())
 		if err := confirm("uninstall", "The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one, and your copy of the library is kept."); err != nil {
-			return fmt.Errorf("%w. Agent Hangar is only partly off this machine. To finish on this machine only, run hangar uninstall again and type yes. To also stop the other machines listing this one, run it again once the repository can be reached", err)
+			return fmt.Errorf("%w. Agent Hangar is only partly off this machine. To finish on this machine only, run hangar uninstall again and answer yes to both questions. To also stop the other machines listing this one, run it again once the repository can be reached", err)
 		}
 		problems, err = d.Uninstall(true)
 	}
@@ -587,7 +587,7 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 		fmt.Printf("Your copy of the library, with its history, is in %s. Delete it when you no longer need it.\n", d.KeptFolder())
 	}
 	if _, err := os.Stat(filepath.Join(env.Dir, "backup.zip")); os.Remove(env.Dir) != nil && err == nil {
-		fmt.Printf("Copies Agent Hangar saved before it changed or replaced your files are in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))
+		fmt.Printf("Copies Agent Hangar saved before it changed, replaced or removed your files are in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))
 	}
 	// HANGAR_DIR points at a pretend machine, like the demo's, which shares the real binary.
 	if os.Getenv("HANGAR_DIR") == "" {
@@ -973,13 +973,13 @@ func targetCommand(d *hangar.Hangar, args []string) error {
 		}
 		for _, machine := range d.Overview().Machines {
 			for _, target := range machine.Targets {
-				if machine.Self && target.ID == id {
+				if target.ID == id {
 					fmt.Printf("Added %s (%s). Give it its own instructions or skills in the dashboard.\n", target.Name, target.Dir)
 					return nil
 				}
 			}
 		}
-		fmt.Printf("Added %s. Give it its own instructions or skills in the dashboard.\n", id)
+		fmt.Printf("Added %s. Give it its own instructions or skills in the dashboard.\n", args[2])
 		return nil
 	}
 	return errors.New("use: hangar target add <claude|codex|antigravity> <folder> [name]")

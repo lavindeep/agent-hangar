@@ -186,6 +186,7 @@ function initialState(now: number) {
         passes("stale", "The library has no newer version than the one this edit was made to."),
       ],
       liveOn: [`${LINUXBOX}/claude`, `${LINUXBOX}/codex`, `${LINUXBOX}/antigravity`, WORK_TARGET],
+      next: [],
       reaches: everyMachine,
       request: null,
       version: "e3b0c44298fc",
@@ -207,6 +208,7 @@ function initialState(now: number) {
         fails("stale", "The library has a newer version than the one this edit was made to. Accepting replaces it."),
       ],
       liveOn: [`${STUDIO}/claude`, `${STUDIO}/codex`, `${STUDIO}/antigravity`],
+      next: [],
       reaches: [LINUXBOX, STUDIO, THINKPAD],
       request: null,
       version: "9f86d081884c",
@@ -231,6 +233,7 @@ function initialState(now: number) {
         passes("skill-format", "SKILL.md has a name and a description."),
       ],
       liveOn: [`${STUDIO}/claude`],
+      next: [],
       reaches: everyMachine,
       request: null,
       version: "2c26b46b68ff",
@@ -249,9 +252,30 @@ function initialState(now: number) {
       held: false,
       checks: [passes("secrets", "No keys, tokens or passwords in the file.")],
       liveOn: [`${THINKPAD}/claude`, `${THINKPAD}/codex`],
+      next: [],
       reaches: [LINUXBOX, STUDIO, THINKPAD],
       request: null,
       version: "fcde2b2edba5",
+    },
+    {
+      id: `${GAMING}:instructions/default.md`,
+      machine: GAMING,
+      item: "instructions/default.md",
+      kind: "instructions",
+      name: "default.md",
+      origin: "found",
+      inLibrary: true,
+      files: [{ path: "default.md", status: "modified" }],
+      since: at(20 * minute),
+      stale: false,
+      held: false,
+      checks: [passes("secrets", "No keys, tokens or passwords in the file.")],
+      liveOn: [`${GAMING}/claude`],
+      // Codex on gaming-pc has a different version, which comes back here once this one is decided.
+      next: [`${GAMING}/codex`],
+      reaches: [LINUXBOX, STUDIO, THINKPAD],
+      request: null,
+      version: "b5bb9d8014a0",
     },
     {
       id: `${LINUXBOX}:skills/homelab`,
@@ -273,6 +297,7 @@ function initialState(now: number) {
         passes("skill-format", "SKILL.md has a name and a description."),
       ],
       liveOn: [`${LINUXBOX}/claude`],
+      next: [],
       reaches: everyMachine,
       request: null,
       version: "7d865e959b24",
@@ -295,6 +320,7 @@ function initialState(now: number) {
         passes("stale", "The library has no newer version than the one this edit was made to."),
       ],
       liveOn: [`${GAMING}/claude`, `${GAMING}/codex`],
+      next: [],
       reaches: everyMachine,
       request: "discard",
       version: "3fdba35f04dc",
@@ -575,6 +601,9 @@ function initialState(now: number) {
 `,
         ),
       ],
+    },
+    [`${GAMING}:instructions/default.md`]: {
+      files: [file("default.md", "modified", "@@ -1,3 +1,3 @@\n # Instructions for my agents\n\n-I build small tools and like the simplest thing that works.\n+I build games in Unity.\n")],
     },
     [`${THINKPAD}:instructions/default.md`]: {
       files: [
@@ -904,6 +933,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         held: false,
         checks: [{ name: "secrets", ok: true, detail: "No keys, tokens or passwords in the file." }],
         liveOn: machine.targets.filter((target) => target.own?.includes(item)).map((target) => target.id),
+        next: [],
         reaches: state.machines.filter((other) => other.id !== machine.id).map((other) => other.id),
         request: null,
         version: commitId(),
@@ -915,6 +945,12 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   // A decided change is no longer its tools' own copy, unless it is kept there.
   const drop = (change: Change, keep = false) => {
     state.changes = state.changes.filter((other) => other !== change);
+    // A copy that waited behind this one comes back as its own change, as in the engine.
+    const [following, ...rest] = change.next;
+    if (following) {
+      const since = new Date().toISOString();
+      state.changes.push({ ...change, liveOn: [following], next: rest, since, version: commitId() });
+    }
     const machine = state.machines.find((each) => each.id === change.machine);
     for (const target of machine?.targets ?? []) {
       if (!change.liveOn.includes(target.id)) continue;
@@ -968,6 +1004,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
       held: false,
       checks,
       liveOn: [],
+      next: [],
       // A new instructions file reaches nobody until someone assigns it.
       reaches: kind === "instructions" ? [] : state.machines.filter((machine) => machine.id !== state.self).map((machine) => machine.id),
       request: null,

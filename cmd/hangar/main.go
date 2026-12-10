@@ -786,6 +786,22 @@ func machineNames(overview api.Overview) map[string]string {
 	return names
 }
 
+// targetNames joins the names of targets, such as "Codex and Antigravity".
+func targetNames(overview api.Overview, ids []string) string {
+	var names []string
+	for _, machine := range overview.Machines {
+		for _, target := range machine.Targets {
+			if slices.Contains(ids, target.ID) {
+				names = append(names, target.Name)
+			}
+		}
+	}
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}
+
 // printDecided names the machine and item of each decision, so a wrong one is noticed.
 func printDecided(d *hangar.Hangar, ids []string, format string) {
 	names := machineNames(d.Overview())
@@ -927,6 +943,13 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 		fmt.Printf("%2d  %-34s %s\n", index+1, change.Item, what)
 		if change.Origin == "found" && change.InLibrary && change.Kind == "instructions" {
 			fmt.Printf("      Accepting puts this text in %s for every tool that reads it. To add it as a separate file, use the dashboard.\n", change.Item)
+		}
+		if len(change.Next) > 0 {
+			waits := "has a different version. It shows up"
+			if len(change.Next) > 1 {
+				waits = "have different versions. They show up"
+			}
+			fmt.Printf("      This is the copy in %s. %s %s here once you decide on this one.\n", targetNames(overview, change.LiveOn), targetNames(overview, change.Next), waits)
 		}
 		for _, check := range change.Checks {
 			if !check.OK {

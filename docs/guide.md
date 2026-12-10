@@ -50,7 +50,7 @@ hangar init git@github.com:you/agent-hangar-library.git
 
 To find the address, run `hangar status` on the first machine. It prints the address at the end of its first line.
 
-The machine receives everything in the library. When the machine already has its own version of a library file, Agent Hangar does not overwrite it. The dashboard shows the difference and you choose which version wins, or keep the machine's version on that machine only. For an instructions file, you can also add it to the library as a separate file that only that tool reads.
+The machine receives everything in the library. When the machine already has its own version of a library file, Agent Hangar does not overwrite it. The dashboard shows the difference and you choose which version wins, or keep the machine's version on that machine only. When two tools on the machine have different versions, the change is about one of them and names the other, which shows up as its own change once you decide. For an instructions file, you can also add it to the library as a separate file that only that tool reads.
 
 Run `hangar status` to check that each machine lists the tools you expect.
 

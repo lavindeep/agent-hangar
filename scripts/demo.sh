@@ -16,11 +16,9 @@ set -euo pipefail
 PORT=${1:-4801}
 WORLD=${HANGAR_DEMO_DIR:-${TMPDIR:-/tmp}/hangar-demo}
 
-# The command that runs this demo again in the same folder, as it was started.
-rerun=
-if [ -n "${HANGAR_DEMO_DIR:-}" ]; then
-	rerun="HANGAR_DEMO_DIR=$(printf %q "$WORLD") "
-fi
+# The command that runs this demo again in the same folder, as it was started. It names the
+# folder, so it never runs in another one, which would stop and delete the demo there.
+rerun="HANGAR_DEMO_DIR=$(printf %q "$WORLD") "
 if [ -n "${BASH_SOURCE[0]:-}" ]; then
 	rerun="${rerun}bash $(printf %q "${BASH_SOURCE[0]}")"
 else

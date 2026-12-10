@@ -138,6 +138,6 @@ if ! [ -f "$state/machine.json" ]; then
 	if [ "$run" != hangar ]; then
 		echo "Until then, run it by its full path."
 	fi
-	echo "Next, start a library with: $run init"
-	echo "Or add this machine to the library you already have: $run init <address>"
+	printf 'Next, start a library with: %s init\n' "$run"
+	printf 'Or add this machine to the library you already have: %s init <address>\n' "$run"
 fi

@@ -24,9 +24,9 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 	hangar open
 	```
 
-	If `hangar init` said that the background program is not running, run `hangar serve` in a terminal instead, and open the address it prints.
+	If `hangar init` said that the background program is not running, start it with `hangar service install`. Or run `hangar serve` in a terminal instead, and open the address it prints.
 
-`hangar init` adds Agent Hangar's two hooks to each tool's settings. It leaves your instructions files, skills, and subagents as they are. Each one appears in the dashboard as a change. For each one, choose **Add to library** or keep it on that machine only. When one machine has two or more files that can be added, **Add all** adds them in one step. If one of them can't be added, none of them is, and the dashboard says why. The **Machines** page lists the files each machine keeps, and **Offer again** brings the choice back.
+`hangar init` adds Agent Hangar's two hooks to each tool's settings. It leaves your instructions files, skills, and subagents as they are. Each one appears in the dashboard as a change. For each one, choose **Add to library** or keep it on that machine only. When one machine has two or more files that can be added, **Add all** adds them in one step. If one of them can't be added, none of them is, and the dashboard says why. The **Machines** page lists the files each machine keeps, and **Offer again** brings the choice back. When another tool on the machine has a different instructions file, it waits as a separate file, `instructions/<machine>-<tool>.md`. Adding it gives that tool on that machine an exception, so it keeps reading its own file.
 
 A skill never takes these into the library: `.git`, `node_modules`, `.venv`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`, and the `.DS_Store`, `Thumbs.db` and `desktop.ini` files that operating systems leave behind. They stay on the machine that has them. When a machine's skill becomes a link to the library, Agent Hangar moves its `node_modules` and `.venv` into the library's copy on that machine, so the skill can still use them. If it can't move one, your copy stays in `backup.zip`. Everything else in a machine's own skill is part of the skill, even a folder that ignores itself with a `.gitignore` of its own. A Python environment under another name, such as `venv`, goes into the library with the skill. Before you add the skill, create the environment again as `.venv` or outside the skill's folder, then delete the old `venv`. A skill you import, from a link or from your computer, also leaves out `.git` in any letter case, every `.gitignore`, a `.hangar-source.json` at its top, and any file or folder whose name ends in a dot or a space.
 
@@ -178,7 +178,7 @@ To take Agent Hangar off a machine, run `hangar uninstall`:
 - Copies Agent Hangar saved before it changed, replaced or removed your files stay in `backup.zip` in Agent Hangar's folder. The command prints where.
 - Edits nobody accepted in this machine's copy of the library, and files a `.gitignore` hides there, go to `backup.zip` too. If you stashed or staged anything there with git, the whole copy is kept instead, and the command prints where.
 
-To join again later, run `hangar init <address>`.
+To join again later, run the same `hangar init` as on your other machines.
 
 ### If the binary or the repository is already gone
 

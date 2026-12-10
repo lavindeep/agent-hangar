@@ -36,7 +36,7 @@ curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-han
 
 - The script runs on Linux and macOS. It creates three pretend machines, `linuxbox`, `macbook`, and `gaming-pc`, in a temporary folder, and reads and writes nothing outside it. When `hangar` isn't installed, the script downloads it into the same folder.
 - Open the two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. Start on **Changes**, and select a change to see its diff.
-- To stop the demo and delete its folder, run the **Clean up** command the script prints at the end.
+- To stop the demo and delete its folder, run the **Clean up** command the script prints at the end. Then delete `hangar-demo.sh` if you're done.
 - To start over, run `bash hangar-demo.sh` again. The command keeps the script as `hangar-demo.sh` in the folder you ran it from.
 
 ## Install
@@ -54,7 +54,7 @@ You need:
    curl -fsSLo hangar-install.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/install.sh && sh hangar-install.sh && rm hangar-install.sh
    ```
 
-   The script downloads the latest release, checks it against the release's checksums, and puts `hangar` in `~/.local/bin`. When that folder isn't on your PATH, the script says how to add it, with the command to run in zsh, bash and fish.
+   The script downloads the latest release, checks it against the release's checksums, and puts `hangar` in `~/.local/bin`. When that folder isn't on your PATH, the script prints the command that adds it, if your login shell is zsh, bash or fish. With any other shell, it says to add the folder yourself.
 
    **On Windows**, download `hangar-windows-amd64.exe` from the [releases page](https://github.com/lavindeep/agent-hangar/releases), rename it to `hangar.exe`, and put it in a folder on your PATH.
 
@@ -67,13 +67,13 @@ You need:
 
    With the GitHub CLI signed in, `hangar init` uses the private repository `agent-hangar-library` on your GitHub account, and creates it if it isn't there. Otherwise, see [Without the GitHub CLI](#without-the-github-cli). `hangar open` opens the dashboard, where each instructions file, skill, and subagent this machine already has waits as a change.
 
-3. **Add each other machine.** Install `hangar`, then run the same `hangar init` as on the first machine: with the GitHub CLI signed in to the same account, or with the same address. On the first machine, the first line of `hangar status` ends with it. The [guide](./docs/guide.md#add-another-machine) covers what the machine receives and what happens to the files it already has.
+3. **Add each other machine.** Install `hangar`, then run the same `hangar init` as on the first machine: with the GitHub CLI signed in to the same account, or `hangar init <address>` with the library's address. The first line of `hangar status` on any machine that has Agent Hangar ends with it. The [guide](./docs/guide.md#add-another-machine) covers what the machine receives and what happens to the files it already has.
 
-4. **Review what waits.** Accepting, keeping and discarding need you, in the dashboard or at your own terminal with the commands below. The [guide](./docs/guide.md#review-changes) lists every decision.
+4. **Review what waits.** Accepting, keeping and discarding need a person, in the dashboard or at a terminal they opened themselves. The [guide](./docs/guide.md#review-changes) lists every decision.
 
 ### Without the GitHub CLI
 
-Create an empty private repository on any git host, and run `hangar init <address>` with its address, such as `git@github.com:you/agent-hangar-library.git`, on every machine.
+On the first machine, create an empty private repository on any git host, run `hangar init <address>` with its address, such as `git@github.com:you/agent-hangar-library.git`, then run `hangar open`. On each other machine, use that same address, as step 3 says.
 
 ### Let git reach the repository
 

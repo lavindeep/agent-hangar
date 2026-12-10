@@ -14,7 +14,8 @@ import (
 // It prints an update notice on stderr, as gh can. Files in $GH_STANDIN change what it does:
 // signedout, public, protocol (its git_protocol), hidden (view finds nothing, so create meets
 // the existing repository), moved (view answers for a repository that moved to an organisation),
-// offline (nothing reaches GitHub), refused (GitHub refuses the token), viewfails (only view can't reach it), and broken (create fails on gh's own config).
+// offline (nothing reaches GitHub), refused (GitHub refuses the token), viewfails (only view
+// can't reach it), and broken (create fails on gh's own config).
 const ghStandIn = `#!/bin/sh
 dir=$GH_STANDIN
 echo "$*" >> "$dir/calls"
@@ -168,6 +169,8 @@ func TestInitWithoutAnAddressStopsWhereTheGitHubCLICantHelp(t *testing.T) {
 	check("signedout", "Sign in with gh auth login", "")
 	check("refused", "Sign in with gh auth login", "")
 	check("offline", "Run hangar init again once GitHub answers", "gh auth login")
+	// A joining machine is pointed at its library before an empty repository.
+	check("offline", "joining your library, run hangar init <address> with the address hangar status prints", "")
 	check("viewfails", "Run hangar init again", "gh auth login")
 	check("broken", "Create an empty private repository yourself", "")
 	if err := exec.Command("git", "init", "--quiet", "--bare", filepath.Join(gh, "https", "sam", "agent-hangar-library.git")).Run(); err != nil {

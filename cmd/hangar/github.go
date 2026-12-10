@@ -29,7 +29,7 @@ func githubLibrary() (string, error) {
 	// Signed out, gh exits with status 4. When GitHub refuses its token, gh api reports HTTP 401.
 	case errors.As(err, &exit) && exit.ExitCode() == 4, err != nil && strings.Contains(said, "(HTTP 401)"):
 		return "", fmt.Errorf("the GitHub CLI isn't signed in, or GitHub refused its sign-in. The GitHub CLI said: %s\n"+
-			"Sign in with gh auth login, or replace the token in GH_TOKEN if you set one, and run hangar init again. %s", said, addressInstead)
+			"Sign in with gh auth login, or replace the token in GH_TOKEN or GITHUB_TOKEN if you set one, and run hangar init again. %s", said, addressInstead)
 	case err != nil || login == "":
 		return "", fmt.Errorf("couldn't ask GitHub which account the GitHub CLI is signed in to. The GitHub CLI said: %s\n"+
 			"Run hangar init again once GitHub answers. %s", said, addressInstead)

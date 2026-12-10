@@ -221,8 +221,9 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
             <p>
               {leaving.names.length === 1 ? `${leaving.names[0]} leaves` : `These leave`} every machine
               {machine && `, ${machine.name} too`}
-              {leaving.names.length > 1 && `: ${list(leaving.names)}`}. Each machine saves its copy to backup.zip first.
-              {leaving.reassigns && " The tools set to read it switch back to the instructions the library set for them before."}
+              {leaving.names.length > 1 && `: ${list(leaving.names)}`}.
+              {` Where a tool has ${leaving.names.length === 1 ? "it" : "one"}, the machine saves a copy to backup.zip first.`}
+              {leaving.reassigns && " The tools set to read it go back to what the library gave them before, which may be no instructions file."}
             </p>
           ) : (
             <p>
@@ -238,7 +239,7 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
           )}
           <p>
             {leaving
-              ? "You can roll back this rollback."
+              ? "You can roll back the rollback later."
               : "Nothing is erased. The rollback is added to the history, and you can roll it back too."}
           </p>
         </Confirm>

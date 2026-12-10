@@ -245,6 +245,13 @@ func (d *Hangar) advance(to string, l *local) error {
 			taken[offer[:at]] = true
 		}
 	}
+	// What the library took is accepted, so a later edit here is an ordinary edit of it.
+	for item := range taken {
+		if seen, known := l.Seen[item]; known && seen.Base == "" {
+			seen.Base = d.rev(to + ":" + item)
+			l.Seen[item] = seen
+		}
+	}
 	edited, deleted, added := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	// kept holds the edits with content that stay, and the items they belong to.
 	kept, keptItems := map[string]bool{}, map[string]bool{}

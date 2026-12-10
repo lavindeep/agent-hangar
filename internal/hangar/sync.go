@@ -100,6 +100,7 @@ func (d *Hangar) Sync() (Report, error) {
 
 func (d *Hangar) sync() (Report, error) {
 	l := d.loadLocal()
+	d.recall(&l)
 	var problems []string
 	online := true
 	if err := d.fetch(); err != nil {
@@ -177,6 +178,22 @@ func (d *Hangar) notice(l *local) {
 }
 
 func (d *Hangar) statePath() string { return filepath.Join(d.env.Dir, "state.json") }
+
+// recall takes when each waiting edit was first seen, and what the library held then, from
+// this machine's last report when local.json lost it. Seen first from a newer main, an
+// addition the library got by name meanwhile would count as a live edit of the library's.
+func (d *Hangar) recall(l *local) {
+	last, known := d.readState(d.id.ID)
+	if !known {
+		data, found := d.show(stateRef(d.id.ID), "state.json")
+		known = found && json.Unmarshal(data, &last) == nil
+	}
+	for _, p := range last.Pending {
+		if _, seen := l.Seen[p.Item]; !seen && known && p.Origin == "edit" {
+			l.Seen[p.Item] = noticed{At: p.Since, Base: p.Base}
+		}
+	}
+}
 
 // survey applies the accepted library to this machine and lists what waits.
 func (d *Hangar) survey(l *local) (survey, error) {

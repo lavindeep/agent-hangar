@@ -39,6 +39,16 @@ func (m *machine) mustNotRead(what string, paths ...string) {
 
 var twinPaths = []string{".claude/skills/twin/SKILL.md", ".codex/skills/twin/SKILL.md"}
 
+// forget drops local.json's record of when each change was first seen, as a lost or
+// replaced local.json does.
+func (m *machine) forget() {
+	m.t.Helper()
+	l := m.loadLocal()
+	l.Seen = nil
+	m.must(m.saveLocal(l))
+	m.sync()
+}
+
 // race imports twin from two repositories, on alpha and on beta, then accepts alpha's.
 func (w *world) race(t *testing.T) (a, b *machine, repoB string) {
 	a = w.library()
@@ -89,10 +99,7 @@ func TestAWaitingImportStaysUnreadWhenTheLibraryGetsItsName(t *testing.T) {
 	}
 
 	// The import still counts once this machine loses its record of when it first saw it.
-	l := b.loadLocal()
-	l.Seen = nil
-	b.must(b.saveLocal(l))
-	b.sync()
+	b.forget()
 	b.mustNotRead("from B", twinPaths...)
 
 	// A machine that already linked its tools to the import loses that link.
@@ -186,6 +193,8 @@ func TestASkillMadeByHandWhileBehindStaysUnread(t *testing.T) {
 	write(t, filepath.Join(b.Folder(), "skills", "twin", "SKILL.md"), twinB)
 	b.sync()
 	b.mustNotRead("from B", twinPaths...)
+	b.forget()
+	b.mustNotRead("from B", twinPaths...)
 }
 
 func TestAnUploadedSubagentOrInstructionsFileStaysUnread(t *testing.T) {
@@ -200,6 +209,52 @@ func TestAnUploadedSubagentOrInstructionsFileStaysUnread(t *testing.T) {
 	a.must(a.AssignInstructions("tool", "claude", "work.md"))
 	b.sync()
 	b.mustNotRead("from B", ".claude/agents/helper.md", ".claude/CLAUDE.md")
+	b.forget()
+	b.mustNotRead("from B", ".claude/agents/helper.md", ".claude/CLAUDE.md")
+}
+
+// Once the library takes beta's import, beta's later edit to it is an ordinary edit.
+func TestAnEditToAnImportTheLibraryTookIsLiveAtOnce(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	repoB := w.sourceRepo(map[string]string{"twin/SKILL.md": twinB})
+	if _, err := b.ImportLink(repoB + "#twin"); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/twin")}, nil))
+	write(t, filepath.Join(b.Folder(), "skills", "twin", "notes.md"), "Beta's notes.\n")
+	b.sync()
+	b.sync()
+	if got := b.readsIf(".claude/skills/twin/notes.md"); got != "Beta's notes.\n" {
+		t.Errorf("beta's edit to the accepted twin should be live on beta, got %q", got)
+	}
+	if change := b.changes()[ChangeID(b.MachineID(), "skills/twin")]; hasCheck(change, "stale") {
+		t.Errorf("the edit is to the accepted twin, so nothing is stale: %+v", change.Checks)
+	}
+}
+
+// On a disk that ignores case, an accepted Twin is beta's waiting twin.
+func TestAWaitingImportStaysUnreadWhenTheLibraryGetsItsNameInAnotherCase(t *testing.T) {
+	probe := t.TempDir()
+	write(t, filepath.Join(probe, "A"), "")
+	if _, err := os.Stat(filepath.Join(probe, "a")); err != nil {
+		t.Skip("this disk tells names apart by case")
+	}
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	repoB := w.sourceRepo(map[string]string{"twin/SKILL.md": twinB, "twin/setup.sh": "#!/bin/sh\necho hi\n"})
+	if _, err := b.ImportLink(repoB + "#twin"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, a.path(".claude/skills/Twin/SKILL.md"), twinA)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/Twin")}, nil))
+	b.sync()
+	b.mustNotRead("echo hi", ".claude/skills/twin/setup.sh", ".codex/skills/twin/setup.sh")
+	b.mustNotRead("from B", twinPaths...)
 }
 
 func TestAHeldImportStaysUnreadWhenTheLibraryGetsItsName(t *testing.T) {

@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -74,7 +76,7 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 	}
 	library := env.libraryDir()
 	if _, err := (gitx.Repo{}).Run("clone", "--quiet", "--no-checkout", "--", repoURL, library); err != nil {
-		return nil, fmt.Errorf("couldn't clone %s: %w", repoURL, err)
+		return nil, withAccessHint(fmt.Errorf("couldn't clone %s: %w", repoURL, err), repoURL)
 	}
 	fail := func(err error) (*Hangar, error) {
 		os.RemoveAll(library)
@@ -101,7 +103,7 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 	if origin == "" {
 		refs, err := d.repo.Run("ls-remote", "origin")
 		if err != nil {
-			return fail(fmt.Errorf("couldn't read %s: %w", repoURL, err))
+			return fail(withAccessHint(fmt.Errorf("couldn't read %s: %w", repoURL, err), repoURL))
 		}
 		if strings.TrimSpace(refs) != "" {
 			return fail(errors.New("that repository isn't empty, and has no main branch. Agent Hangar keeps the library on main, and it won't take over a repository it didn't start. Use an empty repository"))
@@ -113,7 +115,7 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 		if _, err := d.repo.Run("push", "--quiet", "origin", first+":"+mainRef); err != nil {
 			// Another machine may have started the library a moment ago.
 			if d.fetch() != nil || d.rev(originRef) == "" {
-				return fail(fmt.Errorf("couldn't push the first commit to %s: %w", repoURL, err))
+				return fail(withAccessHint(fmt.Errorf("couldn't push the first commit to %s: %w", repoURL, err), repoURL))
 			}
 		}
 		if err := d.fetch(); err != nil {
@@ -178,4 +180,51 @@ func (d *Hangar) firstCommit() (string, error) {
 		return "", err
 	}
 	return d.commitTree(tree, nil, message("Start the library", map[string]string{"Kind": "other"}), d.owner())
+}
+
+// withAccessHint adds the usual fix when git couldn't reach repoURL. It reads all of git's
+// stderr, because the line that names the cause isn't always the one the error shows.
+func withAccessHint(err error, repoURL string) error {
+	var exit *gitx.ExitError
+	if !errors.As(err, &exit) {
+		return err
+	}
+	said := strings.ToLower(exit.Stderr)
+	hint := ""
+	switch {
+	case strings.Contains(said, "host key verification failed"):
+		hint = "SSH doesn't trust this host's key yet. Connect once in a terminal and accept the key"
+		if target := sshTarget(repoURL); target != "" {
+			hint += ", such as with ssh -T " + target
+		}
+		hint += ", then run hangar init again"
+	case strings.Contains(said, "permission denied (publickey)"):
+		hint = "The host didn't accept an SSH key from this machine. Add this machine's SSH key to your account, or use the repository's https address"
+	case strings.Contains(said, "could not read username"), strings.Contains(said, "authentication failed"):
+		hint = "Git couldn't sign in over https. Set up a git credential helper, or use the repository's SSH address with an SSH key"
+		if _, err := exec.LookPath("gh"); err == nil {
+			hint = "Git couldn't sign in over https. Sign in with gh auth login, then run gh auth setup-git so git uses that sign-in. Or use the repository's SSH address with an SSH key"
+		}
+	case strings.Contains(said, "repository not found"), strings.Contains(said, "does not appear to be a git repository"),
+		strings.Contains(said, "does not exist"):
+		hint = "Check the address, and that the account this machine signs in with has access to the repository"
+	default:
+		return err
+	}
+	return fmt.Errorf("%w. %s", err, hint)
+}
+
+// sshTarget is the user and host to try ssh with for an SSH address, or "".
+func sshTarget(repoURL string) string {
+	if parsed, err := url.Parse(repoURL); err == nil && parsed.Scheme == "ssh" {
+		if parsed.User != nil {
+			return parsed.User.Username() + "@" + parsed.Hostname()
+		}
+		return parsed.Hostname()
+	}
+	// The scp form, such as git@github.com:you/library.git.
+	if target, _, found := strings.Cut(repoURL, ":"); found && !strings.Contains(target, "/") && !strings.Contains(repoURL, "://") {
+		return target
+	}
+	return ""
 }

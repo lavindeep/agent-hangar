@@ -416,7 +416,7 @@ func (p Placer) backupName(path string) string {
 func (p Placer) SaveAs(path, name string) error { return p.saveAs(path, name, false) }
 
 // SaveOwnFiles is SaveAs without the clutter Ignored names below path, such as a skill's
-// node_modules. The caller must leave that clutter where it is.
+// node_modules, apart from .git. The caller must leave that clutter where it is.
 func (p Placer) SaveOwnFiles(path, name string) error { return p.saveAs(path, name, true) }
 
 func (p Placer) saveAs(path, name string, ownFiles bool) error {
@@ -489,7 +489,7 @@ func (p Placer) saveAs(path, name string, ownFiles bool) error {
 		if err != nil {
 			return err
 		}
-		if ownFiles && file != path && Ignored(info.Name()) {
+		if ownFiles && file != path && info.Name() != ".git" && Ignored(info.Name()) {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}

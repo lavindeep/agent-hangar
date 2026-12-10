@@ -36,7 +36,7 @@ func (s *Settings) problem(format string, args ...any) {
 func (s *Settings) write(path string, content []byte, existed bool) bool {
 	if existed {
 		if err := s.Placer.Save(path); err != nil {
-			s.problem("couldn't back up %s, so Agent Hangar left it alone: %v", s.Placer.Show(path), err)
+			s.problem("couldn't back up %s, so Agent Hangar left it alone: %v.", s.Placer.Show(path), err)
 			return false
 		}
 	}
@@ -45,17 +45,17 @@ func (s *Settings) write(path string, content []byte, existed bool) bool {
 		mode = info.Mode().Perm()
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		s.problem("couldn't create %s: %v", s.Placer.Show(filepath.Dir(path)), err)
+		s.problem("couldn't create %s: %v.", s.Placer.Show(filepath.Dir(path)), err)
 		return false
 	}
 	temporary := path + ".hangar-tmp"
 	if err := os.WriteFile(temporary, content, mode); err != nil {
-		s.problem("couldn't write %s: %v", s.Placer.Show(path), err)
+		s.problem("couldn't write %s: %v.", s.Placer.Show(path), err)
 		return false
 	}
 	if err := os.Rename(temporary, path); err != nil {
 		os.Remove(temporary)
-		s.problem("couldn't write %s: %v", s.Placer.Show(path), err)
+		s.problem("couldn't write %s: %v.", s.Placer.Show(path), err)
 		return false
 	}
 	s.Changed = append(s.Changed, s.Placer.Show(path))
@@ -67,7 +67,7 @@ func (s *Settings) write(path string, content []byte, existed bool) bool {
 func (s *Settings) read(path string) (content []byte, existed, ok bool) {
 	content, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.problem("couldn't read %s, so Agent Hangar left it alone: %v", s.Placer.Show(path), err)
+		s.problem("couldn't read %s, so Agent Hangar left it alone: %v.", s.Placer.Show(path), err)
 		return nil, false, false
 	}
 	return content, err == nil, true
@@ -746,7 +746,7 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 	}
 	data, err := os.ReadFile(hooksPath)
 	if err != nil {
-		s.problem("couldn't read %s: %v", s.Placer.Show(hooksPath), err)
+		s.problem("couldn't read %s: %v.", s.Placer.Show(hooksPath), err)
 		return
 	}
 	moved := map[string]string{}

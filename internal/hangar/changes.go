@@ -180,7 +180,7 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 	// leaves its clutter, such as a skill's node_modules, on disk, so the backup skips it.
 	if _, err := os.Lstat(path); err == nil {
 		save := d.placer.SaveAs
-		if inLibrary {
+		if inLibrary && !d.foldersOverFiles(p.Item) {
 			save = d.placer.SaveOwnFiles
 		}
 		if err := save(path, "discarded-edits/"+p.Item); err != nil {
@@ -251,6 +251,21 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 		}
 	}
 	return nil
+}
+
+// foldersOverFiles reports whether a path the library tracks under item is a folder here.
+// Putting the library's file back removes that folder with its clutter.
+func (d *Hangar) foldersOverFiles(item string) bool {
+	out, err := d.repo.Raw(gitx.Cmd{}, "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", item)
+	if err != nil {
+		return true
+	}
+	for _, path := range strings.Split(string(out), "\x00") {
+		if info, err := os.Lstat(d.libraryPath(path)); path != "" && err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // keepHere stops offering a file this machine has of its own. It stays where it is.

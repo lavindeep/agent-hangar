@@ -58,3 +58,35 @@ func TestDiscardingASkillEditLeavesItsPackagesOutOfTheBackup(t *testing.T) {
 		t.Fatalf("a link named like clutter should still be there: %v", err)
 	}
 }
+
+// Where the library has a file and the owner made a folder, putting the file back removes
+// the folder, so its packages are saved with it.
+func TestDiscardingAFolderOverALibraryFileSavesItsPackages(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	skillDir := filepath.Join(a.Folder(), "skills", "review")
+	write(t, filepath.Join(skillDir, "notes.md"), "notes\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+	if err := os.Remove(filepath.Join(skillDir, "notes.md")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(skillDir, "notes.md", "draft.md"), "draft\n")
+	write(t, filepath.Join(skillDir, "notes.md", "node_modules", "pkg", "index.js"), "module.exports = 1\n")
+	a.sync()
+	a.must(a.Discard([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+
+	archive, err := zip.OpenReader(filepath.Join(a.env.Dir, "backup.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	reader, err := archive.Open("discarded-edits/skills/review/notes.md/node_modules/pkg/index.js")
+	if err != nil {
+		t.Fatalf("the packages the discard removed should be in the backup: %v", err)
+	}
+	reader.Close()
+	if got := a.read(".claude/skills/review/notes.md"); got != "notes\n" {
+		t.Fatalf("the library's file should be back, got %q", got)
+	}
+}

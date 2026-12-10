@@ -447,7 +447,7 @@ func initMachine(env hangar.Env, args []string) error {
 			fmt.Print(usage)
 			return nil
 		} else if err != nil {
-			return err
+			return fmt.Errorf("%w. Run hangar help to see what init takes", err)
 		}
 		if flags.NArg() == 0 {
 			break
@@ -1076,7 +1076,7 @@ func open(env hangar.Env, d *hangar.Hangar) error {
 	address := fmt.Sprintf("http://127.0.0.1:%d", port)
 	// xdg-open starts even with no display, then fails after Start returns.
 	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
-		fmt.Printf("The dashboard is at %s, on this machine only. This machine has no display, so forward the port from your computer with ssh -L %d:127.0.0.1:%d, or run hangar share to open it from another device.\n", address, port, port)
+		fmt.Printf("The dashboard is at %s, on this machine only, and this terminal has no display. If your computer runs Agent Hangar, run hangar open there, because every dashboard shows every machine's changes. Otherwise, run ssh -L 14747:127.0.0.1:%d <this machine> on your computer and visit http://127.0.0.1:14747, or run hangar share to open it from another device.\n", address, port)
 		return nil
 	}
 	var command *exec.Cmd

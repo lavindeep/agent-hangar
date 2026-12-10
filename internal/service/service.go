@@ -67,7 +67,7 @@ func Install(home, exe string) (string, error) {
 			return "", err
 		}
 		if err := run("systemctl", "--user", "daemon-reload"); err != nil {
-			return "", fmt.Errorf("couldn't reach this user's systemd from this shell: %w. Run hangar service install from a login session as this user, or start hangar serve from whatever starts your programs. On a server nobody logs in to, also run loginctl enable-linger", err)
+			return "", fmt.Errorf("couldn't reach this user's systemd from this shell: %w. Start hangar serve from whatever starts your programs, or run hangar service install from a login session as this user. On a server nobody logs in to, run loginctl enable-linger before that", err)
 		}
 		if err := run("systemctl", "--user", "enable", "hangar.service"); err != nil {
 			return "", fmt.Errorf("couldn't enable the Agent Hangar service: %w", err)
@@ -94,7 +94,7 @@ func Install(home, exe string) (string, error) {
 		domain := fmt.Sprintf("gui/%d", os.Getuid())
 		_ = run("launchctl", "bootout", domain+"/"+label)
 		if err := run("launchctl", "bootstrap", domain, plistPath(home)); err != nil {
-			return "", fmt.Errorf("couldn't start it now: %w. It starts the next time you log in at this Mac's desktop. To start it now, run hangar service install in a terminal on the desktop", err)
+			return "", fmt.Errorf("couldn't start Agent Hangar now: %w. It starts the next time you log in at this Mac's desktop. To start it now, run hangar service install in a terminal on the desktop", err)
 		}
 		return "Agent Hangar now runs in the background and starts when you log in.", nil
 	case "windows":

@@ -116,7 +116,7 @@ type Hangar struct {
 	placer place.Placer
 }
 
-var ErrNotSetUp = errors.New("Agent Hangar isn't set up on this machine. Run: hangar init <address>, or hangar init alone with the GitHub CLI signed in")
+var ErrNotSetUp = errors.New("Agent Hangar isn't set up on this machine. Run: hangar init <address>, with your library's address. To start a new library, run hangar init alone with the GitHub CLI signed in")
 
 func (e Env) libraryDir() string   { return filepath.Join(e.Dir, "library") }
 func (e Env) identityPath() string { return filepath.Join(e.Dir, "machine.json") }

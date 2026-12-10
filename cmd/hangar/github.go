@@ -75,7 +75,7 @@ func viewGitHubRepo(full string) (repo githubRepo, found bool, err error) {
 		return repo, false, nil
 	case err != nil:
 		return repo, false, fmt.Errorf("couldn't look for %s on GitHub. The GitHub CLI said: %s\n"+
-			"Run hangar init again, or give the library's address: hangar init <address>", full, said)
+			"Run hangar init again, or give the address of your library or of an empty private repository: hangar init <address>", full, said)
 	}
 	if err := json.Unmarshal([]byte(out), &repo); err != nil || repo.URL == "" || repo.SSHURL == "" {
 		return repo, false, fmt.Errorf("couldn't read the GitHub CLI's answer about %s: %s", full, out)

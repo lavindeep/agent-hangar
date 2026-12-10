@@ -92,7 +92,7 @@ export interface Change {
   files: { path: string; status: FileStatus }[];
   /** When the machine first noticed it. */
   since: string;
-  /** The accepted version changed after this edit was made. Accepting replaces it, or deletes it for a deletion. */
+  /** The library has a newer version than the one this edit was made to. Accepting replaces it, or deletes it for a deletion. */
   stale: boolean;
   /** Not uploaded because it looks like it holds a secret. There is no diff to show. */
   held: boolean;

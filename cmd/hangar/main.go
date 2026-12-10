@@ -337,10 +337,18 @@ func run(args []string) error {
 		}
 		if command == "discard" {
 			printDecided(d, ids, "Discarded %s on %s.")
-			if slices.ContainsFunc(ids, func(id string) bool { return !strings.HasPrefix(versions[id], "deleted:") }) {
-				fmt.Println("Each machine saves the copy it discards in its backup.zip first.")
+			saved := func(id string) bool { return !strings.HasPrefix(versions[id], "deleted:") }
+			here := func(id string) bool { return strings.HasPrefix(id, d.MachineID()+":") }
+			if slices.ContainsFunc(ids, func(id string) bool { return here(id) && saved(id) }) {
+				fmt.Printf("This machine saved what it discarded in %s first.\n", filepath.Join(env.Dir, "backup.zip"))
 			}
-			fmt.Println("A change on another machine is undone at that machine's next sync.")
+			if slices.ContainsFunc(ids, func(id string) bool { return !here(id) }) {
+				note := "A change on another machine is undone at that machine's next sync."
+				if slices.ContainsFunc(ids, func(id string) bool { return !here(id) && saved(id) }) {
+					note += " That machine saves what it discards in its own backup.zip first."
+				}
+				fmt.Println(note)
+			}
 		} else {
 			printDecided(d, ids, "Kept %s on %s only.")
 			fmt.Println("To offer it again, use the Machines page of the dashboard.")
@@ -522,7 +530,7 @@ func initMachine(env hangar.Env, args []string) error {
 	fmt.Printf("This machine is %s (%s).\n", d.Name(), d.MachineID())
 	printReport(report)
 	if report.Waiting > 0 {
-		fmt.Println("Files this machine already had that differ from the library were left as they are. They wait for you to add them to the library or keep them here.")
+		fmt.Println("Instructions files, skills and subagents this machine already had stay as they are, except copies the same as the library's, which became links. The ones that stay wait for you to add them to the library or keep them here.")
 	}
 	warnIfNotOnPath(env.Exe)
 	if *noService {
@@ -632,7 +640,11 @@ func printReport(report hangar.Report) {
 	}
 	switch {
 	case report.Waiting > 0:
-		fmt.Printf("%s on this machine. See them with: hangar changes\n", plural(report.Waiting, "1 change waits", "%d changes wait"))
+		them := "them"
+		if report.Waiting == 1 {
+			them = "it"
+		}
+		fmt.Printf("%s on this machine. See %s with: hangar changes\n", plural(report.Waiting, "1 change waits", "%d changes wait"), them)
 	case len(report.Problems) == 0:
 		fmt.Println("This machine matches the library.")
 	}
@@ -663,8 +675,11 @@ func ago(at time.Time) string {
 func status(d *hangar.Hangar) error {
 	overview := d.Overview()
 	waiting := map[string]int{}
+	// A change with a decision on its way no longer waits, as on the dashboard.
 	for _, change := range overview.Changes {
-		waiting[change.Machine]++
+		if change.Request == nil {
+			waiting[change.Machine]++
+		}
 	}
 	fmt.Printf("Library %s, %s mode, %s\n\n", overview.Head, overview.Mode, overview.Repo)
 	for _, machine := range overview.Machines {

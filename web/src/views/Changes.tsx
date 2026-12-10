@@ -46,7 +46,7 @@ import {
   kindNames,
   list,
   machineName,
-  places,
+  placesInWords,
   plural,
   readersOf,
   whereSentence,
@@ -413,7 +413,7 @@ function ChangeRow({ change, current }: { change: Change; current: boolean }) {
                 Holds a secret
               </Chip>
             )}
-            {change.stale && (
+            {change.stale && !change.request && (
               <Chip tone="warn" icon={Clock}>
                 Newer version in library
               </Chip>
@@ -467,8 +467,8 @@ function actionsFor(change: Change, origin: string, hangar: Hangar, defaultFile:
               title: `${label} and delete the newer version?`,
               body: (
                 <>
-                  The library's version of {name} changed after {origin} deleted it. Accepting deletes that newer
-                  version too. You can roll it back from History.
+                  {origin} deleted an older version of {name}. Accepting deletes the newer version in the library too.
+                  You can roll it back from History.
                 </>
               ),
             }
@@ -476,8 +476,8 @@ function actionsFor(change: Change, origin: string, hangar: Hangar, defaultFile:
               title: `${label} and replace the newer version?`,
               body: (
                 <>
-                  The library's version of {name} changed after this edit was made on {origin}. Accepting replaces that
-                  newer version with this one. You can roll it back from History.
+                  This edit was made on {origin} to an older version of {name}. Accepting replaces the newer version in
+                  the library with this one. You can roll it back from History.
                 </>
               ),
             }
@@ -566,7 +566,7 @@ function actionsFor(change: Change, origin: string, hangar: Hangar, defaultFile:
           title: `Replace ${change.name} for every tool that reads it?`,
           body: (
             <>
-              These read {name} now: {places(readers, index).join("; ")}. Using {origin}'s version puts the text from{" "}
+              These read {name} now: {placesInWords(readers, index)}. Using {origin}'s version puts the text from{" "}
               {foundBy(change, index)} on {origin} in {name}, so they read that instead. To keep it for{" "}
               {foundBy(change, index)} on {origin} alone, choose Add as a separate file. You can roll it back from History.
             </>
@@ -630,7 +630,10 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   const heading = useFocusWhenLost(`${change.request} ${picked}`);
   // A note says why a change waits for a person. It isn't a failure to fix.
   const notes = change.checks.filter((check) => !check.ok && noteChecks.has(check.name));
-  const failed = change.checks.filter((check) => !check.ok && !noteChecks.has(check.name));
+  // Once a decision is sent, a failed check no longer asks anything of the owner.
+  const failed = change.request
+    ? []
+    : change.checks.filter((check) => !check.ok && !noteChecks.has(check.name));
   const passed = change.checks.filter((check) => check.ok);
   const sided = change.origin === "found" && change.inLibrary && !change.held;
 

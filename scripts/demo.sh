@@ -74,12 +74,14 @@ put "$H/.claude/skills/release-notes/SKILL.md" $'---\nname: release-notes\ndescr
 put "$H/.claude/agents/researcher.md" $'---\nname: researcher\ndescription: Reads code and reports findings. Never edits.\n---\n\nYou read code and report what you find.\n'
 
 # macbook: its own version of the instructions and of one skill, plus a skill of its own.
+# Claude Code and Antigravity read the same instructions there, so they never disagree.
 H=$WORLD/macbook/home
-put "$H/.claude/CLAUDE.md" $'# How I work\n\n- Keep implementations simple.\n- Ask before adding a dependency.\n- Prefer pnpm on this laptop.\n'
+instructions=$'# How I work\n\n- Keep implementations simple.\n- Ask before adding a dependency.\n- Prefer pnpm on this laptop.\n'
+put "$H/.claude/CLAUDE.md" "$instructions"
 put "$H/.claude/skills/review/SKILL.md" $'---\nname: review\ndescription: Review a diff for bugs before a pull request.\n---\n\n# Review\n\nRead the diff. Report bugs first, then style. Keep it under ten findings.\n'
 put "$H/.claude/skills/review/checklist.md" $'- Does every new branch have a test?\n- Does any error get swallowed?\n'
 put "$H/.claude/skills/ios-build/SKILL.md" $'---\nname: ios-build\ndescription: Build and run the iOS app in the simulator.\n---\n\n# iOS build\n\nUse xcodebuild with the Debug scheme.\n'
-put "$H/.gemini/GEMINI.md" $'# Gemini notes\n\nPrefer short answers.\n'
+put "$H/.gemini/GEMINI.md" "$instructions"
 
 # gaming-pc: nearly empty, and it runs no background program.
 H=$WORLD/gaming-pc/home

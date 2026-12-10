@@ -67,6 +67,8 @@ function MachineSection({ machine }: { machine: Machine }) {
   const own = overview.changes.filter((change) => change.machine === machine.id && !change.request);
   const waiting = own.length;
   const [first] = own;
+  // A machine with a problem isn't also said to be catching up, as in the sidebar.
+  const behind = machine.behind && machine.problems.length === 0;
   return (
     <section
       aria-labelledby={machine.id}
@@ -85,7 +87,7 @@ function MachineSection({ machine }: { machine: Machine }) {
                 {machine.name}
               </h2>
               {machine.self && <Chip tone="accent">This machine</Chip>}
-              <StepChip machine={machine} away={away} />
+              <StepChip machine={machine} away={away} head={overview.head} />
             </div>
             <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
               <span className="flex items-center gap-1.5">
@@ -106,11 +108,13 @@ function MachineSection({ machine }: { machine: Machine }) {
           </div>
         </div>
 
-        {(away || machine.behind || waiting > 0 || machine.problems.length > 0) && (
+        {(behind || waiting > 0 || machine.problems.length > 0) && (
           <div className="mt-4 space-y-2 sm:pl-[3.375rem]">
-            {(away || machine.behind) && (
+            {behind && (
               <p className="max-w-[65ch] text-muted">
-                <StepSentence machine={machine} away={away} head={overview.head} />
+                {away
+                  ? "Off or asleep. It catches up when it is next switched on."
+                  : "It gets the newest library changes within a minute, or at its next agent session if Agent Hangar doesn't run in the background there."}
               </p>
             )}
             {first && (
@@ -119,7 +123,7 @@ function MachineSection({ machine }: { machine: Machine }) {
                 className="inline-flex items-center gap-2 rounded-lg border border-warn/25 bg-warn-wash px-3 py-1.5 font-medium text-warn transition-colors hover:border-warn/50"
               >
                 <Inbox aria-hidden="true" className="size-4" />
-                {plural(waiting, "change from this machine waits", "changes from this machine wait")} for you
+                {waiting} waiting
                 <ChevronRight aria-hidden="true" className="size-4" />
               </a>
             )}
@@ -138,11 +142,10 @@ function MachineSection({ machine }: { machine: Machine }) {
               <HardDrive aria-hidden="true" className="size-4 text-faint" />
               Kept on {machine.name} only
             </h3>
-            <p className="text-sm text-muted">Agent Hangar leaves these files alone and sends them nowhere.</p>
             <ul className="mt-2 space-y-1">
               {machine.kept.map((item) => (
                 <li key={item} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  <span className="font-mono text-[0.8125rem] [overflow-wrap:anywhere]">{item}</span>
+                  <span className="[overflow-wrap:anywhere]">{itemName(item)}</span>
                   {machine.offered.includes(item) ? (
                     <Chip icon={Send}>Offer sent</Chip>
                   ) : (
@@ -157,11 +160,11 @@ function MachineSection({ machine }: { machine: Machine }) {
                           () =>
                             machine.self ? (
                               <>
-                                <strong>{item}</strong> waits in Changes again.
+                                <strong>{itemName(item)}</strong> waits in Changes again.
                               </>
                             ) : (
                               <>
-                                Asked. <strong>{item}</strong> shows up in Changes after {machine.name} next checks in.
+                                Sent. <strong>{itemName(item)}</strong> comes back to Changes when {machine.name} next reports.
                               </>
                             ),
                         )
@@ -207,7 +210,7 @@ function MachineSection({ machine }: { machine: Machine }) {
             <tr>
               <th scope="col" className="w-[22%]">Tool</th>
               <th scope="col" className="w-[20%]">Folder</th>
-              <th scope="col" className="w-[18%]">Reads</th>
+              <th scope="col" className="w-[18%]">Instructions</th>
               <th scope="col" className="w-[20%]">Skills</th>
               <th scope="col" className="w-[20%]">Subagents</th>
             </tr>
@@ -231,7 +234,7 @@ function MachineSection({ machine }: { machine: Machine }) {
                   <td data-label="Folder" className="font-mono text-[0.8125rem] text-muted [overflow-wrap:anywhere]">
                     {target.dir}
                   </td>
-                  <td data-label="Reads">
+                  <td data-label="Instructions">
                     {target.instructions ? (
                       <a href={href("library", `instructions/${target.instructions}`)} className="text-accent hover:underline">
                         {target.instructions}
@@ -260,39 +263,23 @@ function MachineSection({ machine }: { machine: Machine }) {
   );
 }
 
-function StepChip({ machine, away }: { machine: Machine; away: boolean }) {
-  if (away)
+function StepChip({ machine, away, head }: { machine: Machine; away: boolean; head: string }) {
+  if (machine.problems.length > 0)
     return (
-      <Chip icon={Moon}>
-        Away
+      <Chip tone="bad" icon={CircleAlert}>
+        Problem
       </Chip>
     );
+  if (away) return <Chip icon={Moon}>Away</Chip>;
   if (machine.behind)
     return (
-      <Chip tone="warn" icon={RotateCcw}>
-        Catching up
-      </Chip>
+      <span title={`Has ${machine.head}. The library is at ${head}.`} className="inline-flex">
+        <Chip tone="warn" icon={RotateCcw}>
+          Catching up
+        </Chip>
+      </span>
     );
   return <Chip tone="ok">In step</Chip>;
-}
-
-function StepSentence({ machine, away, head }: { machine: Machine; away: boolean; head: string }) {
-  if (away) {
-    return (
-      <>
-        Off or asleep. It catches up with the library when it is next switched on.
-      </>
-    );
-  }
-  if (machine.behind) {
-    return (
-      <>
-        Behind. It has applied {machine.head}, and the library is at {head}. It catches up within a
-        minute, or at the next agent session if the background program isn't running.
-      </>
-    );
-  }
-  return <>In step with the library.</>;
 }
 
 /** A tool's own copies, each marked as waiting for a decision, kept on this machine, or neither. */
@@ -303,9 +290,9 @@ function Own({ items, target }: { items: string[]; target: Target }) {
     <ul className="text-sm">
       {items.map((item) => {
         const change = overview.changes.find(
-          (each) => each.origin === "found" && each.item === item && each.liveOn.includes(target.id),
+          (each) => each.origin === "found" && each.item === item && each.liveOn.includes(target.id) && !each.request,
         );
-        const name = change?.name ?? item.replace(/^agents\/(.+)\.md$/, "$1").split("/").at(-1);
+        const name = change?.name ?? itemName(item);
         return (
           <li key={item}>
             {change ? (
@@ -316,7 +303,7 @@ function Own({ items, target }: { items: string[]; target: Target }) {
               name
             )}
             <span className="text-faint">
-              , own version{change ? " waiting" : target.kept.includes(item) ? " kept here" : ""}
+              , {change ? "waiting" : target.kept.includes(item) ? "kept here" : "own version"}
             </span>
           </li>
         );
@@ -324,6 +311,9 @@ function Own({ items, target }: { items: string[]; target: Target }) {
     </ul>
   );
 }
+
+/** The name the rest of the dashboard uses for a library item: skills/x is x, agents/x.md is x. */
+const itemName = (item: string) => item.replace(/^agents\/(.+)\.md$/, "$1").split("/").at(-1) ?? item;
 
 /** A count that opens to the names behind it. */
 function Names({ names, one }: { names: string[]; one: string }) {

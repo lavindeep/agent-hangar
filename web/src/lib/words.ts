@@ -126,9 +126,12 @@ export function places(
   );
 }
 
-/** places() for a sentence, joined like every other list: "linuxbox and macbook in Claude Code". */
+/**
+ * places() for a sentence, joined like every other list. A machine with only some of its tools
+ * takes them as a possessive, so the scope stays exact: "linuxbox and macbook's Claude Code".
+ */
 export const placesInWords = (ids: string[], index: Index) =>
-  list(places(ids, index, (machine, tools) => `${machine} in ${tools}`));
+  list(places(ids, index, (machine, tools) => `${machine}'s ${tools}`));
 
 type Scope = "tool" | "machine" | "target";
 
@@ -364,7 +367,7 @@ export function choiceWords(change: Change, index: Index, defaultFile: string) {
   const instructions = change.kind === "instructions";
   const lead = `${origin} has its own ${change.name}${instructions ? ` in ${foundBy(change, index)}` : ""}. Red lines are the library's, green lines are ${origin}'s.`;
   const others = change.reaches.filter((id) => id !== change.machine);
-  // "linuxbox reads it too", "linuxbox and macbook read it too".
+  // "linuxbox reads it too", "linuxbox's Codex and Antigravity read it too".
   const readerIds = instructions ? readersOf(change, index) : [];
   const readers = readerIds.length > 0 ? placesInWords(readerIds, index) : "";
   const getters = [

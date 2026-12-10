@@ -1,9 +1,9 @@
 import { FolderOpen, FolderUp, Link2, Plus, Upload as UploadIcon } from "lucide-react";
-import { useState, type DragEvent } from "react";
+import { useState, type DragEvent, type ReactNode } from "react";
 import type { Upload } from "../../api/client";
 import type { Overview } from "../../api/types";
 import { Button, cx, fieldLook } from "../../components/ui";
-import { useHangar } from "../../lib/hangar";
+import { href, useHangar } from "../../lib/hangar";
 import { list, plural } from "../../lib/words";
 import { Section } from "./parts";
 
@@ -14,11 +14,29 @@ interface Staged extends Upload {
   problem: string | null;
 }
 
+/** "Changes", linked to the change an import made, found as the one that wasn't there before. */
+function changesLink(before: Overview, after: Overview): ReactNode {
+  const known = new Set(before.changes.map((change) => change.id));
+  const made = after.changes.find((change) => !known.has(change.id));
+  return (
+    <a href={made ? href("changes", made.id) : href("changes")} className="underline underline-offset-4">
+      Changes
+    </a>
+  );
+}
+
 // An import lands on this machine as a change. It is in the library only once accepted.
-const afterImport = (name: string, { mode }: Overview) =>
-  mode === "auto"
-    ? `${name} is on this machine. Auto mode accepts it within a minute if it passes every check.`
-    : `${name} waits in Changes. Read it there, then accept it.`;
+const afterImport = (name: ReactNode, before: Overview, after: Overview) =>
+  after.mode === "auto" ? (
+    <>
+      Imported. {name} is on this machine. Auto mode accepts it within a minute if it passes every check. It waits in{" "}
+      {changesLink(before, after)} until then.
+    </>
+  ) : (
+    <>
+      Imported. {name} waits in {changesLink(before, after)}.
+    </>
+  );
 
 const kinds: { kind: Upload["kind"]; label: string; nameHint: string }[] = [
   { kind: "skill", label: "A skill", nameHint: "The name of the skill's folder in the library." },
@@ -92,7 +110,7 @@ export function Import() {
       id="import"
       icon={UploadIcon}
       title="Import"
-      intro="Add a skill, an instructions file or a subagent. It waits in Changes like any edit, then reaches every machine within a minute of accepting. A skill from a link waits for you in auto mode too."
+      intro="Add a skill, an instructions file or a subagent. It waits in Changes like any edit. A skill from a link waits for you in auto mode too."
     >
       <div className="grid gap-x-8 gap-y-6 p-4 sm:p-5 lg:grid-cols-2">
         <FromFiles />
@@ -103,7 +121,7 @@ export function Import() {
 }
 
 function FromFiles() {
-  const { act, busy } = useHangar();
+  const { act, busy, overview } = useHangar();
   const [staged, setStaged] = useState<Staged | null>(null);
   const [over, setOver] = useState(false);
 
@@ -120,7 +138,7 @@ function FromFiles() {
   const add = (upload: Staged) =>
     act(
       (api) => api.importFiles({ kind: upload.kind, name: upload.name.trim(), files: upload.files }),
-      (overview) => afterImport(upload.name.trim(), overview),
+      (after) => afterImport(upload.name.trim(), overview, after),
     ).then((added) => added && setStaged(null));
 
   if (staged && !staged.problem) {
@@ -167,7 +185,7 @@ function FromFiles() {
         </label>
         <div className="flex flex-wrap gap-2">
           <Button type="submit" look="primary" icon={Plus} disabled={busy || !staged.name.trim()}>
-            Add to library
+            Import
           </Button>
           <Button onClick={() => setStaged(null)}>Choose something else</Button>
         </div>
@@ -232,7 +250,7 @@ function PickButton({ label, folder = false, onPick }: { label: string; folder?:
 }
 
 function FromLink() {
-  const { act, busy } = useHangar();
+  const { act, busy, overview } = useHangar();
   const [url, setUrl] = useState("");
   return (
     <form
@@ -241,7 +259,11 @@ function FromLink() {
         event.preventDefault();
         void act(
           (api) => api.importLink(url.trim()),
-          () => "Imported and pinned to the commit it is at now. The skill waits in Changes. Read it there, then accept it.",
+          (after) => (
+            <>
+              Imported. The skill waits in {changesLink(overview, after)}.
+            </>
+          ),
         ).then((imported) => imported && setUrl(""));
       }}
     >
@@ -250,7 +272,7 @@ function FromLink() {
           <Link2 aria-hidden="true" className="size-4 text-faint" />
           Or paste a link to a skill in a git repository
         </span>
-        <span className="text-sm text-muted">Agent Hangar copies it once, at its current commit, and never fetches updates from that repository.</span>
+        <span className="text-sm text-muted">Copied once, at its current commit. It never updates on its own.</span>
         <input
           // Not type="url": a browser refuses an address like git@host:owner/repo.git.
           type="text"

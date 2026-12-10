@@ -1,7 +1,7 @@
 import { Globe, Link2, SlidersHorizontal } from "lucide-react";
 import { Fragment, useState } from "react";
 import { tools } from "../../api/client";
-import type { Selector, Skill } from "../../api/types";
+import type { Selector, Skill, Tool } from "../../api/types";
 import { Button, Chip } from "../../components/ui";
 import { href, useHangar } from "../../lib/hangar";
 import { futureInstalls, goesTo, places, toolNames } from "../../lib/words";
@@ -63,7 +63,6 @@ export function Placements({ kind, items, empty }: { kind: Kind; items: Placed[]
                   ) : (
                     <Chip icon={Globe}>Everywhere</Chip>
                   )}
-                  {item.only && <span className="block text-xs text-pretty text-faint">{futureInstalls(item.only, hangar)}</span>}
                 </span>
               </td>
               <td data-label="Has it now">
@@ -114,10 +113,12 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
       return next;
     });
 
+  // Only Claude Code reads subagents.
+  const readers: readonly Tool[] = kind === "agent" ? ["claude"] : tools;
   const groups = [
     {
       legend: "One tool, on every machine",
-      options: tools.map((tool) => ({ selector: `tool:${tool}`, label: toolNames[tool] })),
+      options: readers.map((tool) => ({ selector: `tool:${tool}`, label: toolNames[tool] })),
     },
     {
       legend: "Every tool on one machine",
@@ -125,7 +126,7 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
     },
     {
       legend: "One tool on one machine",
-      options: [...targets.values()].map(({ target, machine }) => ({
+      options: [...targets.values()].filter(({ target }) => readers.includes(target.tool)).map(({ target, machine }) => ({
         selector: `target:${target.id}`,
         label: `${target.name} on ${machine.name}`,
       })),
@@ -139,7 +140,9 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
       () =>
         next
           ? <>Limited. <strong>{item.name}</strong> now goes {goesTo(next, hangar).replace("Only", "only")}.</>
-          : <>Sent everywhere. Every tool on every machine gets <strong>{item.name}</strong>.</>,
+          : kind === "agent"
+            ? <>Sent everywhere. Claude Code on every machine gets <strong>{item.name}</strong>.</>
+            : <>Sent everywhere. Every tool on every machine gets <strong>{item.name}</strong>.</>,
     ).then((saved) => saved && onClose());
 
   return (

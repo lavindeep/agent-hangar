@@ -50,8 +50,11 @@ export function Instructions() {
   );
 }
 
-/** The targets left with no instructions file, because their tool's and machine's exceptions disagree. */
-function leftWithout({ machines, library: { assignment } }: Overview): string[] {
+/**
+ * The targets left with no instructions file, because their tool's and machine's exceptions
+ * disagree, each with whether the rule just changed covers it.
+ */
+function leftWithout({ machines, library: { assignment } }: Overview, rule: InstructionsRule) {
   return machines.flatMap((machine) =>
     machine.targets
       .filter((target) => {
@@ -59,19 +62,32 @@ function leftWithout({ machines, library: { assignment } }: Overview): string[] 
         const byMachine = assignment.machine[machine.id];
         return !assignment.target[target.id] && byTool && byMachine && byTool !== byMachine;
       })
-      .map((target) => `${target.name} on ${machine.name}`),
+      .map((target) => ({
+        label: `${target.name} on ${machine.name}`,
+        covered:
+          (rule.scope === "tool" && rule.key === target.tool) ||
+          (rule.scope === "machine" && rule.key === machine.id) ||
+          (rule.scope === "target" && rule.key === target.id),
+      })),
   );
 }
 
+const noFile = (labels: string[]) =>
+  `${labels.length === 1 ? "gets" : "get"} no instructions file until you add an exception for ${labels.length === 1 ? "it" : "them"}.`;
+
 /**
- * The notice after an exception changes, followed by the targets it leaves with no file. A
- * notice about one of those targets would contradict that, so it is left out.
+ * The notice after an exception changes. A target the rule covers but that gets no file is
+ * named as an exception to the notice, or replaces it when the rule is that target's own.
+ * Other targets left with no file get a sentence of their own.
  */
-function notice(done: string, who: string, next: Overview): string {
-  const left = leftWithout(next);
-  if (left.length === 0) return done;
-  const without = `${list(left)} ${left.length === 1 ? "gets" : "get"} no instructions file until you add an exception for ${left.length === 1 ? "it" : "them"}.`;
-  return left.includes(who) ? without : `${done} ${without}`;
+function notice(done: string, rule: InstructionsRule, next: Overview): string {
+  const left = leftWithout(next, rule);
+  const covered = left.filter((target) => target.covered).map((target) => target.label);
+  const others = left.filter((target) => !target.covered).map((target) => target.label);
+  let first = `${done}.`;
+  if (covered.length > 0 && rule.scope === "target") first = `${list(covered)} ${noFile(covered)}`;
+  else if (covered.length > 0) first = `${done}, except ${list(covered)}, which ${noFile(covered)}`;
+  return others.length > 0 ? `${first} ${list(others)} ${noFile(others)}` : first;
 }
 
 interface Exception extends InstructionsRule {
@@ -104,8 +120,9 @@ function Rules({ files }: { files: string[] }) {
     })),
   ];
 
-  const assign = (rule: InstructionsRule, done: string, who = "") =>
-    act((api) => api.assignInstructions(rule), (next) => notice(done, who, next));
+  // done is the notice without its full stop, which notice supplies.
+  const assign = (rule: InstructionsRule, done: string) =>
+    act((api) => api.assignInstructions(rule), (next) => notice(done, rule, next));
 
   return (
     <div className="border-t border-line">
@@ -138,7 +155,7 @@ function Rules({ files }: { files: string[] }) {
                 label="The default file"
                 files={files}
                 value={assignment.default}
-                onSave={(file) => assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}.`)}
+                onSave={(file) => assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}`)}
               />
             </td>
             <td />
@@ -151,7 +168,7 @@ function Rules({ files }: { files: string[] }) {
                   label={`The file that ${who} reads`}
                   files={files}
                   value={rule.file}
-                  onSave={(file) => assign({ ...rule, file }, `Changed. ${who} now reads ${file}.`, who)}
+                  onSave={(file) => assign({ ...rule, file }, `Changed. ${who} now reads ${file}`)}
                 />
               </td>
               <td className="text-right max-md:absolute max-md:top-3 max-md:right-3">
@@ -160,7 +177,7 @@ function Rules({ files }: { files: string[] }) {
                   label={`Remove the exception for ${who}`}
                   disabled={busy}
                   onClick={() =>
-                    void assign({ ...rule, file: null }, `Removed. ${who} follows the next exception that fits, or the default.`, who)
+                    void assign({ ...rule, file: null }, `Removed. ${who} follows the next exception that fits, or the default`)
                   }
                 />
               </td>
@@ -256,7 +273,7 @@ function AddException({
 }: {
   files: string[];
   taken: string[];
-  onAdd: (rule: InstructionsRule, done: string, who?: string) => Promise<boolean>;
+  onAdd: (rule: InstructionsRule, done: string) => Promise<boolean>;
 }) {
   const hangar = useHangar();
   const [who, setWho] = useState("");
@@ -286,7 +303,7 @@ function AddException({
       onSubmit={(event) => {
         event.preventDefault();
         if (!rule || !chosenFile) return;
-        void onAdd({ ...rule, file: chosenFile }, `Added. ${label} now reads ${chosenFile}.`, label ?? "").then(
+        void onAdd({ ...rule, file: chosenFile }, `Added. ${label} now reads ${chosenFile}`).then(
           (added) => added && setWho(""),
         );
       }}

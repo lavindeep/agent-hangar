@@ -123,7 +123,7 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
     {
       legend: kind === "agent" ? "Claude Code on one machine" : "Every tool on one machine",
       options: overview.machines
-        .filter((machine) => machine.targets.some((target) => readers.includes(target.tool)))
+        .filter((machine) => kind !== "agent" || machine.targets.some((target) => target.tool === "claude"))
         .map(({ id, name }) => ({ selector: `machine:${id}`, label: name })),
     },
     {
@@ -135,9 +135,9 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
     },
   ];
 
-  // A place no tool here can read from, such as Codex for a subagent, is dropped on save.
+  // A subagent's old limit to a place Claude Code isn't, such as Codex, is dropped on save.
   const offered = new Set(groups.flatMap((group) => group.options.map(({ selector }) => selector)));
-  const only = [...picked].filter((selector) => offered.has(selector));
+  const only = [...picked].filter((selector) => kind !== "agent" || offered.has(selector));
   const later = futureInstalls(only, hangar);
   const save = (next: Selector[] | null) =>
     act(
@@ -175,7 +175,7 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
       </div>
       {only.length > 0 && (
         <p className="mt-3 max-w-[70ch] text-sm text-muted">
-          {kind === "agent" ? later.replace("A tool you add to", "Claude Code you add to") : later}
+          {kind === "agent" ? later.replace("A tool you add to", "Another Claude Code install you add to") : later}
         </p>
       )}
       <div className="mt-4 flex flex-wrap gap-2">

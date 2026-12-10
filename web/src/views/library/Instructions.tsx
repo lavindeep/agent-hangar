@@ -77,7 +77,8 @@ const noFile = (labels: string[]) =>
 
 /**
  * The notice after an exception changes. A target the rule covers but that gets no file is
- * named as an exception to the notice, or replaces it when the rule is that target's own.
+ * named as an exception to the notice. Only removing a target's own exception leaves that
+ * target with no file, so then the notice says so instead.
  * Other targets left with no file get a sentence of their own.
  */
 function notice(done: string, rule: InstructionsRule, next: Overview): string {
@@ -85,7 +86,7 @@ function notice(done: string, rule: InstructionsRule, next: Overview): string {
   const covered = left.filter((target) => target.covered).map((target) => target.label);
   const others = left.filter((target) => !target.covered).map((target) => target.label);
   let first = `${done}.`;
-  if (covered.length > 0 && rule.scope === "target") first = `${list(covered)} ${noFile(covered)}`;
+  if (covered.length > 0 && rule.scope === "target") first = `Removed. ${list(covered)} ${noFile(covered)}`;
   else if (covered.length > 0) first = `${done}, except ${list(covered)}, which ${noFile(covered)}`;
   return others.length > 0 ? `${first} ${list(others)} ${noFile(others)}` : first;
 }

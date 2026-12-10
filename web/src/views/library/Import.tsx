@@ -26,7 +26,9 @@ function changesLink(before: Overview, after: Overview, upload?: Pick<Upload, "k
   const made = after.changes.find(
     (change) =>
       change.machine === after.self &&
-      (upload ? change.kind === upload.kind && bare(change.name) === bare(upload.name) : !known.has(change.id)),
+      (upload
+        ? change.kind === upload.kind && bare(change.name) === bare(upload.name)
+        : change.kind === "skill" && !known.has(change.id)),
   );
   return (
     <a href={made ? href("changes", made.id) : href("changes")} className="underline underline-offset-4">

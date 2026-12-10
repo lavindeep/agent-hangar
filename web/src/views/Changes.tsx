@@ -134,7 +134,7 @@ export function Changes({ selected }: { selected: string | null }) {
           <PaneHeader>
             <h1 tabIndex={-1} className="font-semibold outline-none">
               {mode === "auto"
-                ? `Auto mode left ${plural(waiting - open.filter(isReady).length, "change")} for you`
+                ? `Auto mode left ${plural(waiting - open.filter((change) => autoSoon(change, hangar)).length, "change")} for you`
                 : waiting === 0
                   ? "Nothing waits for you"
                   : open.every((change) => change.origin === "found")
@@ -202,6 +202,17 @@ const requestSent = (change: Change, index: Index) => {
 };
 
 const noteChecks = new Set<string>(["settings", "import", "manifest"]);
+
+// Auto mode accepts at the change's own machine's sync, so one from a machine that is off still waits.
+const autoSoon = (change: Change, hangar: Hangar) => {
+  const machine = hangar.machines.get(change.machine);
+  return (
+    hangar.overview.mode === "auto" &&
+    isReady(change) &&
+    machine !== undefined &&
+    !isAway(machine, hangar.now, hangar.overview.checkedAt)
+  );
+};
 
 const isNewFile = (change: Change) =>
   change.origin === "found" && !change.inLibrary && !change.held && !change.request;
@@ -277,7 +288,12 @@ function AddAll() {
               (api) => api.accept(asked[1]),
               (next) => {
                 moveOnFrom(asked[1], next);
-                const others = arrivalWords(asked[1], "them", hangar, hangar.now, overview.checkedAt);
+                // Named machines must get every file, so files going to different places are summed up.
+                const reach = (change: Change) => [...change.reaches].sort().join(" ");
+                const same = asked[1].every((change) => reach(change) === reach(asked[1][0] ?? change));
+                const others = same
+                  ? arrivalWords(asked[1], "them", hangar, hangar.now, overview.checkedAt)
+                  : "Each reaches the machines that read it within a minute.";
                 return `Added ${plural(asked[1].length, "file")} from ${machines.get(asked[0])?.name ?? asked[0]}. ${others || "No other machine gets them."}`;
               },
             ).then(() => setAsked(null))
@@ -595,7 +611,7 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   const [asking, setAsking] = useState<Action | null>(null);
   const defaultFile = hangar.overview.library.assignment.default;
   const actions = actionsFor(change, origin, hangar, defaultFile);
-  const ready = hangar.overview.mode === "auto" && isReady(change);
+  const ready = autoSoon(change, hangar);
   const twins = twinsOf(change, hangar.overview.changes);
   const run = (action: Action) =>
     act(action.run, (next) => {
@@ -694,8 +710,8 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
           {change.held && (
             <Callout tone="warn" icon={ShieldAlert}>
               <p>
-                Not uploaded, because it looks like it holds a secret. Remove it on {origin}, and the change comes back
-                here with its diff.
+                Not uploaded, because it looks like it holds a secret. Remove the secret on {origin}, and the change
+                comes back here with its diff.
               </p>
             </Callout>
           )}

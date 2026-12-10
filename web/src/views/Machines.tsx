@@ -303,7 +303,7 @@ function Own({ items, target }: { items: string[]; target: Target }) {
               name
             )}
             <span className="text-faint">
-              , {change ? "waiting" : target.kept.includes(item) ? "kept here" : "own copy"}
+              , {change ? "waiting" : target.kept.includes(item) ? "kept here" : "own version"}
             </span>
           </li>
         );

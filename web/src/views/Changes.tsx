@@ -4,6 +4,7 @@ import {
   CircleCheck,
   CircleX,
   Clock,
+  Copy,
   FilePlus2,
   HardDrive,
   ListPlus,
@@ -25,10 +26,13 @@ import { Ago, Button, Callout, Chip, Confirm, cx, Direction } from "../component
 import { currentRoute, href, moveOn, useFocusWhenLost, useHangar, useLoaded, useMedia } from "../lib/hangar";
 import {
   ago,
+  choiceWords,
+  filesOnDisk,
   foundBy,
   isAway,
   isRemoval,
   kindNames,
+  list,
   machineName,
   places,
   plural,
@@ -55,7 +59,8 @@ function moveOnFrom(decided: Change[], next: Overview) {
 export function Changes({ selected }: { selected: string | null }) {
   const hangar = useHangar();
   const { changes, mode, machines } = hangar.overview;
-  const waiting = changes.filter((change) => !change.request).length;
+  const open = changes.filter((change) => !change.request);
+  const waiting = open.length;
   const picked = changes.find((change) => change.id === selected);
   // The last copy of the named change seen here, to tell a request its machine carried out.
   const lastSeen = useRef<Change>(undefined);
@@ -116,9 +121,11 @@ export function Changes({ selected }: { selected: string | null }) {
             <h1 tabIndex={-1} className="font-semibold outline-none">
               {mode === "auto"
                 ? `Auto mode left ${plural(waiting, "change")} for you`
-                : waiting > 0
-                  ? plural(waiting, "change waits for you", "changes wait for you")
-                  : "Nothing waits for you"}
+                : waiting === 0
+                  ? "Nothing waits for you"
+                  : open.every((change) => change.origin === "found")
+                    ? plural(waiting, "file from a machine waits for you", "files from your machines wait for you")
+                    : plural(waiting, "change waits for you", "changes wait for you")}
             </h1>
           </PaneHeader>
           {gone && (
@@ -174,6 +181,37 @@ const requestSent = (change: Change, index: Index) => {
 const isNewFile = (change: Change) =>
   change.origin === "found" && !change.inLibrary && !change.held && !change.request;
 
+const isOpenEdit = (change: Change) => change.origin === "edit" && !change.held && !change.request;
+
+/**
+ * The same item waiting the same way from other machines. Deciding one turns the others into a
+ * choice, so the owner hears of it first. One with a sent decision is already settled.
+ */
+function twinsOf(change: Change, changes: Change[]) {
+  const open = change.origin === "edit" ? isOpenEdit : isNewFile;
+  if (!open(change)) return [];
+  return changes.filter((other) => other.item === change.item && other.machine !== change.machine && open(other));
+}
+
+const twinNames = (twins: Change[], index: Index) => list(twins.map((twin) => machineName(twin.machine, index)));
+
+function twinChip(change: Change, twins: Change[], index: Index) {
+  const names = twinNames(twins, index);
+  if (change.origin === "edit") return `Also changed on ${names}`;
+  return twins.length === 1 ? `${names} has its own too` : `${names} have their own too`;
+}
+
+function twinSentence(change: Change, twins: Change[], index: Index) {
+  const names = twinNames(twins, index);
+  const one = twins.length === 1;
+  if (change.origin === "edit") {
+    return `${names} changed ${change.name} too. Accept one, and the ${one ? "other is" : "others are"} marked Newer version in library.`;
+  }
+  return `${names} ${one ? "has its" : "have their"} own ${change.name} too. Add one to the library, and the ${
+    one ? "other then waits as a choice between the two" : "others then each wait as a choice between their own and the library's"
+  }.`;
+}
+
 /** A machine that just joined brings many files of its own. This adds them in one decision. */
 function AddAll() {
   const { overview, machines, act, busy } = useHangar();
@@ -227,6 +265,12 @@ function AddAllConfirm({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const hangar = useHangar();
+  const spreads = found.some((change) => change.reaches.some((id) => id !== change.machine));
+  // Names each other machine that has its own copy of something listed here.
+  const twins = found.flatMap((change) => twinsOf(change, hangar.overview.changes).map((twin) => [twin, change] as const));
+  const byMachine = Map.groupBy(twins, ([twin]) => machineName(twin.machine, hangar));
+  const doubled = new Set(twins.map(([, change]) => change.id)).size;
   return (
     <Confirm
       title={`Add ${plural(found.length, "file")} from ${origin} to the library?`}
@@ -234,18 +278,42 @@ function AddAllConfirm({
       onCancel={onCancel}
       onConfirm={onConfirm}
     >
-      <p>These go into the library and on to your other machines:</p>
+      <p>{spreads ? "These go into the library and on to your other machines:" : "These go into the library:"}</p>
       <p className="font-medium text-fg">{found.map((change) => change.name).join(", ")}</p>
+      {doubled > 0 && (
+        <p>
+          {[...byMachine]
+            .map(([machine, pairs]) => `${machine} has its own ${list(pairs.map(([, change]) => change.name))}.`)
+            .join(" ")}{" "}
+          After this, {doubled === 1 ? "it waits" : "each waits"} as a choice between the two versions.
+        </p>
+      )}
       <p>Open one first if you want to read it. Each can be rolled back from History.</p>
     </Confirm>
   );
 }
 
-const originWords = (change: Change, index: Index) => {
-  const verb = change.origin === "found" ? "found" : isRemoval(change) ? "deleted" : "edited";
-  const where = change.origin === "found" && change.kind === "instructions" ? ` in ${foundBy(change, index)}` : "";
-  return `${kindNames[change.kind]} ${verb}${where} on ${machineName(change.machine, index)}`;
-};
+/** "Skill · new on macbook": what kind of item it is and what happened to it, in a few words. */
+function originWords(change: Change, index: Index) {
+  const origin = machineName(change.machine, index);
+  if (change.origin === "found") {
+    return `${kindNames[change.kind]} · ${change.inLibrary ? `${origin}'s copy differs` : `new on ${origin}`}`;
+  }
+  const verb = isRemoval(change)
+    ? "deleted"
+    : change.checks.some((check) => check.name === "import")
+      ? "imported"
+      : change.files.length > 0 && change.files.every((file) => file.status === "added")
+        ? "added"
+        : "edited";
+  return `${kindNames[change.kind]} · ${verb} on ${origin}`;
+}
+
+/** A found instructions file goes by its library name, so the detail names the files on disk too. */
+const detailWords = (change: Change, index: Index) =>
+  change.origin === "found" && change.kind === "instructions"
+    ? `${filesOnDisk(change, index)} on ${machineName(change.machine, index)}`
+    : originWords(change, index);
 
 /** The kind's icon on a tile, with the machine's avatar tucked into its corner. */
 function KindTile({ change, size = "md" }: { change: Change; size?: "md" | "lg" }) {
@@ -277,6 +345,7 @@ function KindTile({ change, size = "md" }: { change: Change; size?: "md" | "lg" 
 
 function ChangeRow({ change, current }: { change: Change; current: boolean }) {
   const hangar = useHangar();
+  const twins = twinsOf(change, hangar.overview.changes);
   return (
     <PaneRow id={change.id} to={href("changes", change.id)} current={current}>
       <KindTile change={change} />
@@ -286,7 +355,7 @@ function ChangeRow({ change, current }: { change: Change; current: boolean }) {
           <Ago at={change.since} className="shrink-0 text-xs text-faint" />
         </span>
         <span className="block truncate text-sm text-muted">{originWords(change, hangar)}</span>
-        {(change.request || change.held || change.stale) && (
+        {(change.request || change.held || change.stale || twins.length > 0) && (
           <span className="mt-1.5 flex flex-wrap gap-1">
             {/* Sent decisions wait on the machine, not the owner, so they aren't marked amber. */}
             {change.request === "discard" && <Chip icon={Send}>Discard sent</Chip>}
@@ -299,6 +368,11 @@ function ChangeRow({ change, current }: { change: Change; current: boolean }) {
             {change.stale && (
               <Chip tone="warn" icon={Clock}>
                 Newer version in library
+              </Chip>
+            )}
+            {twins.length > 0 && (
+              <Chip tone="warn" icon={Copy}>
+                {twinChip(change, twins, hangar)}
               </Chip>
             )}
           </span>
@@ -316,10 +390,12 @@ interface Action {
   done: (overview: Overview) => ReactNode;
   /** Set when the action should ask first. */
   confirm?: { title: string; body: ReactNode };
+  /** What the button does, listed above the diff when the buttons are a choice between versions. */
+  says?: string;
 }
 
 /** The decisions open for a change, worded for what each one does to it. */
-function actionsFor(change: Change, origin: string, index: Index): Action[] {
+function actionsFor(change: Change, origin: string, index: Index, defaultFile: string): Action[] {
   const decided = [change];
   const removal = isRemoval(change);
   const name = <strong>{change.name}</strong>;
@@ -401,8 +477,10 @@ function actionsFor(change: Change, origin: string, index: Index): Action[] {
   if (!change.inLibrary) {
     return [accept("Add to library", <>Added. {name} is in the library.</>), keepLocal];
   }
+  const says = choiceWords(change, index, defaultFile);
   const separate: Action = {
     label: "Add as a separate file",
+    says: says.separate,
     icon: FilePlus2,
     run: (api) => api.acceptSeparate(decided),
     done: () => `Added. The library holds ${origin}'s file under its own name, for that tool alone.`,
@@ -416,17 +494,17 @@ function actionsFor(change: Change, origin: string, index: Index): Action[] {
           body: (
             <>
               These read {name} now: {places(readers, index).join("; ")}. Using {origin}'s version puts the text from{" "}
-              {foundBy(change, index)} in {name}, so they read that instead. To keep it for {foundBy(change, index)} alone,
-              choose Add as a separate file. You can roll it back from History.
+              {foundBy(change, index)} on {origin} in {name}, so they read that instead. To keep it for{" "}
+              {foundBy(change, index)} on {origin} alone, choose Add as a separate file. You can roll it back from History.
             </>
           ),
         }
       : undefined;
   return [
-    accept(`Use ${origin}'s version`, <>Accepted. The library now has {origin}'s version of {name}.</>, replace),
-    discard("Use the library's version", Undo2, undefined),
+    { ...accept(`Use ${origin}'s version`, <>Accepted. The library now has {origin}'s version of {name}.</>, replace), says: says.use },
+    { ...discard("Use the library's version", Undo2, undefined), says: says.library },
     ...(change.kind === "instructions" ? [separate] : []),
-    keepLocal,
+    { ...keepLocal, says: says.keep },
   ];
 }
 
@@ -434,12 +512,16 @@ function actionsFor(change: Change, origin: string, index: Index): Action[] {
 function Squeezed({ label, name }: { label: string; name: string }) {
   const at = label.indexOf(name);
   if (at < 0) return <span className="truncate">{label}</span>;
+  // Screen readers get the label whole: they put a space between the pieces of a split one.
   return (
-    <span className="flex min-w-0 whitespace-pre">
-      {label.slice(0, at)}
-      <span className="truncate">{name}</span>
-      {label.slice(at + name.length)}
-    </span>
+    <>
+      <span className="sr-only">{label}</span>
+      <span aria-hidden="true" className="flex min-w-0 whitespace-pre">
+        {label.slice(0, at)}
+        <span className="truncate">{name}</span>
+        {label.slice(at + name.length)}
+      </span>
+    </>
   );
 }
 
@@ -453,7 +535,9 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
     change.held ? Promise.resolve({ files: [] }) : api.changeDiff(change),
   );
   const [asking, setAsking] = useState<Action | null>(null);
-  const actions = actionsFor(change, origin, hangar);
+  const defaultFile = hangar.overview.library.assignment.default;
+  const actions = actionsFor(change, origin, hangar, defaultFile);
+  const twins = twinsOf(change, hangar.overview.changes);
   const run = (action: Action) =>
     act(action.run, (next) => {
       moveOnFrom([change], next);
@@ -514,7 +598,7 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
               {change.name}
             </h2>
             <p className="text-muted">
-              {originWords(change, hangar)}
+              {detailWords(change, hangar)}
               <span className="text-faint">
                 {" · "}
                 <Ago at={change.since} />
@@ -548,7 +632,27 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
               </p>
             </Callout>
           )}
-          {!change.request && !change.held && <p className="max-w-[65ch] text-pretty">{whereSentence(change, hangar, now, hangar.overview.checkedAt)}</p>}
+          {!change.request && !change.held && sided && (
+            <div className="max-w-[65ch] text-pretty">
+              <p>{choiceWords(change, hangar, defaultFile).lead}</p>
+              <ul className="mt-2 space-y-1">
+                {actions.map(
+                  (action) =>
+                    action.says && (
+                      <li key={action.label}>
+                        <strong className="font-medium">{action.label}</strong>: {action.says}
+                      </li>
+                    ),
+                )}
+              </ul>
+            </div>
+          )}
+          {!change.request && !change.held && !sided && (
+            <p className="max-w-[65ch] text-pretty">
+              {whereSentence(change, hangar, now, hangar.overview.checkedAt, defaultFile)}
+              {twins.length > 0 && ` ${twinSentence(change, twins, hangar)}`}
+            </p>
+          )}
 
           {/* A failed check is what the owner decides on, so it gets a row. Passed ones fold away. */}
           {(failed.length > 0 || passed.length > 0) && (
@@ -581,18 +685,6 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
 
         {!change.held && (
           <div className="mt-8">
-            {sided && (
-              <p className="mb-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
-                <span className="flex items-center gap-1.5">
-                  <span aria-hidden="true" className="size-2.5 rounded-[3px] bg-del" />
-                  Red lines are the library's version.
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span aria-hidden="true" className="size-2.5 rounded-[3px] bg-add" />
-                  Green lines are {origin}'s.
-                </span>
-              </p>
-            )}
             <DiffView diff={diff} empty="This change has no file differences to show." />
           </div>
         )}

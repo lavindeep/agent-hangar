@@ -200,7 +200,7 @@ func withAccessHint(err error, repoURL string) error {
 		hint += ", then run hangar init again"
 	case strings.Contains(said, "permission denied (publickey)"):
 		hint = "The host didn't accept an SSH key from this machine. Add this machine's SSH key to your account, or use the repository's https address"
-	case strings.Contains(said, "could not read username"), strings.Contains(said, "authentication failed"):
+	case strings.Contains(said, "could not read username"), strings.Contains(said, "could not read password"), strings.Contains(said, "authentication failed"):
 		hint = "Git couldn't sign in over https. Set up a git credential helper, or use the repository's SSH address with an SSH key"
 		if _, err := exec.LookPath("gh"); err == nil && hostOf(repoURL) == "github.com" {
 			hint = "Git couldn't sign in over https. Sign in with gh auth login, then run gh auth setup-git so git uses that sign-in. Or use the repository's SSH address with an SSH key"

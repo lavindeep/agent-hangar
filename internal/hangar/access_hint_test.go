@@ -18,6 +18,7 @@ func TestAGitAccessFailureNamesItsFix(t *testing.T) {
 		{"ssh://git@example.org:2222/team/library.git", "Host key verification failed.\n", "ssh -T git@example.org"},
 		{"git@github.com:sam/library.git", "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n", "Add this machine's SSH key"},
 		{"https://github.com/sam/library", "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n", "couldn't sign in over https"},
+		{"https://sam@github.com/sam/library", "fatal: could not read Password for 'https://sam@github.com': terminal prompts disabled\n", "couldn't sign in over https"},
 		{"https://gitlab.com/sam/library", "fatal: could not read Username for 'https://gitlab.com': terminal prompts disabled\n", "Set up a git credential helper"},
 		{"https://github.com/sam/library", "remote: Repository not found.\nfatal: repository 'https://github.com/sam/library/' not found\n", "Check the address"},
 		{"git@github.com:sam/library.git", "ERROR: Repository not found.\nfatal: Could not read from remote repository.\n", "Check the address"},

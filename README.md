@@ -34,11 +34,10 @@ Agents edit those files in place while they work. So an edit is live at once on 
 curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && bash hangar-demo.sh
 ```
 
-- The script creates three pretend machines, `linuxbox`, `macbook`, and `gaming-pc`, in a temporary folder, and reads and writes nothing outside it. When `hangar` isn't installed, the script downloads it into the same folder.
+- The script runs on Linux and macOS. It creates three pretend machines, `linuxbox`, `macbook`, and `gaming-pc`, in a temporary folder, and reads and writes nothing outside it. When `hangar` isn't installed, the script downloads it into the same folder.
 - Open the two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. Start on **Changes**, and select a change to see its diff.
 - To stop the demo and delete its folder, run the **Clean up** command the script prints at the end.
 - To start over, run `bash hangar-demo.sh` again. The command keeps the script as `hangar-demo.sh` in the folder you ran it from.
-- The script runs on Linux and macOS.
 
 ## Install
 
@@ -68,13 +67,13 @@ You need:
 
    With the GitHub CLI signed in, `hangar init` uses the private repository `agent-hangar-library` on your GitHub account, and creates it if it isn't there. Otherwise, see [Without the GitHub CLI](#without-the-github-cli). `hangar open` opens the dashboard, where each instructions file, skill, and subagent this machine already has waits as a change.
 
-3. **Add each other machine.** Install `hangar`, then run the same `hangar init` as on the first machine: with the GitHub CLI signed in to the same account, or with the same address, which [Without the GitHub CLI](#without-the-github-cli) says how to find. The [guide](./docs/guide.md#add-another-machine) covers what the machine receives and what happens to the files it already has.
+3. **Add each other machine.** Install `hangar`, then run the same `hangar init` as on the first machine: with the GitHub CLI signed in to the same account, or with the same address. On the first machine, the first line of `hangar status` ends with it. The [guide](./docs/guide.md#add-another-machine) covers what the machine receives and what happens to the files it already has.
 
-4. **Decide what waits.** The decisions are yours, in the dashboard or with the commands below. The [guide](./docs/guide.md#review-changes) lists every decision.
+4. **Review what waits.** Accepting, keeping and discarding need you, in the dashboard or at your own terminal with the commands below. The [guide](./docs/guide.md#review-changes) lists every decision.
 
 ### Without the GitHub CLI
 
-Create an empty private repository on any git host, and run `hangar init <address>` with its address, such as `git@github.com:you/agent-hangar-library.git`, on every machine. On any machine that has Agent Hangar, the first line of `hangar status` ends with the library's address.
+Create an empty private repository on any git host, and run `hangar init <address>` with its address, such as `git@github.com:you/agent-hangar-library.git`, on every machine.
 
 ### Let git reach the repository
 
@@ -95,7 +94,7 @@ Follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md), then copy the built `h
 |---|---|
 | `hangar open` | Open the dashboard. |
 | `hangar status` | List every machine, and what waits for you. |
-| `hangar changes` | List the changes that wait. |
+| `hangar changes` | List the changes that wait, each with a number. |
 | `hangar diff <number>` | Show what accepting a change would do. |
 | `hangar accept <number>` | Put a change into the library. Needs a person at a terminal. |
 | `hangar sync` | Sync this machine now. |

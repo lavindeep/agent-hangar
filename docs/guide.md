@@ -24,9 +24,9 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 	hangar open
 	```
 
-	If `hangar init` said that the background program is not running, run `hangar serve` in a terminal instead, and open the address it prints.
+	If `hangar init` said that the background program is not running, start it with `hangar service install`. Or run `hangar serve` in a terminal instead, and open the address it prints.
 
-`hangar init` adds Agent Hangar's two hooks to each tool's settings. It leaves your instructions files, skills, and subagents as they are. Each one appears in the dashboard as a change. For each one, choose **Add to library** or keep it on that machine only. When one machine has two or more files that can be added, **Add all** adds them in one step. If one of them can't be added, none of them is, and the dashboard says why. The **Machines** page lists the files each machine keeps, and **Offer again** brings the choice back.
+`hangar init` adds Agent Hangar's two hooks to each tool's settings. It leaves your instructions files, skills, and subagents as they are. Each one appears in the dashboard as a change. For each one, choose **Add to library** or keep it on that machine only. When one machine has two or more files that can be added, **Add all** adds them in one step. If one of them can't be added, none of them is, and the dashboard says why. The **Machines** page lists the files each machine keeps, and **Offer again** brings the choice back. When another tool on the machine has a different instructions file, it waits as a separate file named after the machine and the tool, such as `instructions/<machine>-<tool>.md`. For an install added with `hangar target add`, the install's name takes the tool's place. Adding the file gives that tool on that machine an [exception](#give-one-tool-or-machine-something-different), so it keeps reading its own file.
 
 A skill never takes these into the library: `.git`, `node_modules`, `.venv`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`, and the `.DS_Store`, `Thumbs.db` and `desktop.ini` files that operating systems leave behind. They stay on the machine that has them. When a machine's skill becomes a link to the library, Agent Hangar moves its `node_modules` and `.venv` into the library's copy on that machine, so the skill can still use them. If it can't move one, your copy stays in `backup.zip`. Everything else in a machine's own skill is part of the skill, even a folder that ignores itself with a `.gitignore` of its own. A Python environment under another name, such as `venv`, goes into the library with the skill. Before you add the skill, create the environment again as `.venv` or outside the skill's folder, then delete the old `venv`. A skill you import, from a link or from your computer, also leaves out `.git` in any letter case, every `.gitignore`, a `.hangar-source.json` at its top, and any file or folder whose name ends in a dot or a space.
 
@@ -34,11 +34,21 @@ An instructions file, skill, or subagent that is a link to another folder, such 
 
 ## Add another machine
 
-Run the same command as on the first machine. If the first machine ran `hangar init` with no address, run it with no address here too, with the GitHub CLI signed in to the same account, and it finds `agent-hangar-library`. Otherwise, run it with the first machine's repository address:
+Install `hangar`, then run one of these.
+
+If the first machine ran `hangar init` with no address, and this machine has the GitHub CLI signed in to the same account, `hangar init` finds `agent-hangar-library`:
+
+```sh
+hangar init
+```
+
+Otherwise, run `hangar init` with the library's address:
 
 ```sh
 hangar init git@github.com:you/agent-hangar-library.git
 ```
+
+To find the address, run `hangar status` on the first machine. It prints the address at the end of its first line.
 
 The machine receives everything in the library. When the machine already has its own version of a library file, Agent Hangar does not overwrite it. The dashboard shows the difference and you choose which version wins, or keep the machine's version on that machine only. For an instructions file, you can also add it to the library as a separate file that only that tool reads.
 
@@ -56,6 +66,7 @@ An edit to a linked file is live at once on the machine where it was made, in ev
 | Read a diff | Select the change | `hangar diff 1` |
 | Send a change to every machine | **Accept change** | `hangar accept 1` |
 | Undo an edit | **Discard edit** | `hangar discard 1` |
+| Choose between a machine's own file and the library's version | **Use** *machine*'s **version** or **Use the library's version** | `hangar accept 1` for the machine's, `hangar discard 1` for the library's |
 | Keep a machine's own file on that machine only | **Keep on** *machine* **only** | `hangar keep 1` |
 | Offer a kept file again | **Machines**, then **Offer again** | Dashboard only |
 | Add a machine's own instructions as a separate file | **Add as a separate file** | Dashboard only |
@@ -178,7 +189,7 @@ To take Agent Hangar off a machine, run `hangar uninstall`:
 - Copies Agent Hangar saved before it changed, replaced or removed your files stay in `backup.zip` in Agent Hangar's folder. The command prints where.
 - Edits nobody accepted in this machine's copy of the library, and files a `.gitignore` hides there, go to `backup.zip` too. If you stashed or staged anything there with git, the whole copy is kept instead, and the command prints where.
 
-To join again later, run `hangar init <address>`.
+To join again later, run the same `hangar init` as on your other machines.
 
 ### If the binary or the repository is already gone
 

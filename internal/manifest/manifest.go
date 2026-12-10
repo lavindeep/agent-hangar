@@ -138,7 +138,7 @@ func (m Manifest) InstructionsFor(t Target) (string, error) {
 	byTool, byMachine := m.Instructions.Tool[string(t.Tool)], m.Instructions.Machine[t.Machine]
 	switch {
 	case byTool != "" && byMachine != "" && byTool != byMachine:
-		return "", fmt.Errorf("its tool is set to %s and its machine is set to %s. Pick one for this target in the dashboard", byTool, byMachine)
+		return "", fmt.Errorf("its tool is set to %s and its machine is set to %s. On the Library page of the dashboard, add an exception for this tool on this machine", byTool, byMachine)
 	case byTool != "":
 		return byTool, nil
 	case byMachine != "":

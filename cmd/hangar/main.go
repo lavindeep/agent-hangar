@@ -27,6 +27,7 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/hangar"
 	"github.com/lavindeep/agent-hangar/internal/hook"
+	"github.com/lavindeep/agent-hangar/internal/manifest"
 	"github.com/lavindeep/agent-hangar/internal/server"
 	"github.com/lavindeep/agent-hangar/internal/service"
 	"github.com/lavindeep/agent-hangar/internal/tools"
@@ -38,43 +39,57 @@ var version = "0.1.0-dev"
 const usage = `Agent Hangar keeps your agent setup the same on every machine you own.
 
 Set up
-  hangar init [address]       Start a library in an empty private repository, or join one.
-                              With no address, uses agent-hangar-library on the account gh
-                              is signed in to, and creates it if it isn't there.
-                              --name <name> names this machine. --no-service skips the
-                              background program.
+  hangar init [address]       Start a library in an empty private repository, or
+                              join one. With no address, uses
+                              agent-hangar-library on the account gh is signed
+                              in to, and creates it if it isn't there.
+                              --name <name> names this machine.
+                              --no-service skips the background program.
   hangar target add <tool> <folder> [name]
-                              Add a second install of claude, codex or antigravity.
-  hangar service install      Run Agent Hangar in the background and at login. init does this.
+                              Add a second install of claude, codex or
+                              antigravity.
+  hangar service install      Run Agent Hangar in the background and at login.
+                              init does this.
 
 Every day
   hangar open                 Open the dashboard.
   hangar status               Every machine, and what waits for you.
   hangar changes              List the changes that wait.
   hangar diff <change>        Show what accepting a change would do.
-  hangar accept <change>...   Put changes into the library. Needs a person at a terminal.
-  hangar discard <change>...  Undo changes. The content is saved to a backup first.
+  hangar accept <change>...   Put changes into the library.
+                              Needs a person at a terminal.
+  hangar discard <change>...  Undo changes.
+                              The content is saved to a backup first.
   hangar keep <change>...     Leave a machine's own file on that machine only.
   hangar history              List accepted changes.
-  hangar rollback <commit>    Undo one accepted change. Needs a person at a terminal.
-  hangar import <link>        Copy a skill from a git repository. It waits for your review.
-  hangar mode [review|auto]   Show or switch the mode. Switching needs a person at a terminal.
+  hangar rollback <commit>    Undo one accepted change.
+                              Needs a person at a terminal.
+  hangar import <link>        Copy a skill from a git repository.
+                              It waits for your review.
+  hangar mode [review|auto]   Show or switch the mode.
+                              Switching needs a person at a terminal.
 
 Other
   hangar sync                 Sync this machine now.
   hangar serve [--port <port>]
                               Run the background program in this terminal.
-  hangar share                Put the dashboard on your tailnet with Tailscale, and print its address
-                              and a code that pairs one device. --https <port> uses another port
-                              when Tailscale serves something already. --off stops sharing and
-                              unpairs every device. Needs a person at a terminal.
-  hangar pair                 Print a code that pairs one more device. Needs a person at a terminal.
-  hangar devices              List the paired devices.
-  hangar unpair <device>      Take a device's access away. Needs a person at a terminal.
-  hangar service uninstall    Stop running in the background until hangar service install.
-  hangar uninstall            Take Agent Hangar off this machine. Each tool keeps its files.
+  hangar share                Put the dashboard on your tailnet with Tailscale,
+                              and print its address and a code that pairs one
+                              device. --https <port> uses another port when
+                              Tailscale serves something already. --off stops
+                              sharing and unpairs every device.
                               Needs a person at a terminal.
-  hangar version
+  hangar pair                 Print a code that pairs one more device.
+                              Needs a person at a terminal.
+  hangar devices              List the paired devices.
+  hangar unpair <device>      Take a device's access away.
+                              Needs a person at a terminal.
+  hangar service uninstall    Stop running in the background until hangar
+                              service install.
+  hangar uninstall            Take Agent Hangar off this machine. Each tool
+                              keeps its files.
+                              Needs a person at a terminal.
+  hangar version              Print the version.
 `
 
 // listed reports whether the help lists command, as in "hangar <command> ...".
@@ -356,6 +371,14 @@ func run(args []string) error {
 			return err
 		}
 		printDiff(os.Stderr, diff)
+		overview := d.Overview()
+		for _, entry := range overview.History {
+			if strings.HasPrefix(entry.Commit, rest[0]) {
+				if note := leavingNote(entry, diff, machineNames(overview)); note != "" {
+					fmt.Fprintln(os.Stderr, note)
+				}
+			}
+		}
 		if err := confirm("rollback", "Roll back this change on every machine?"); err != nil {
 			return err
 		}
@@ -692,7 +715,7 @@ func status(d *hangar.Hangar) error {
 			if agents := count("agents", len(target.Agents)); agents > 0 {
 				reads += ", " + plural(agents, "1 subagent", "%d subagents")
 			}
-			fmt.Printf("    %-22s %-14s %s\n", target.Name, target.Dir, reads)
+			fmt.Printf("    %-14s %-12s %s\n", target.Name, target.Dir, reads)
 			keptOn := "Its own, kept on " + machine.Name
 			if machine.Self {
 				keptOn = "Its own, kept on this machine"
@@ -761,6 +784,56 @@ func printDecided(d *hangar.Hangar, ids []string, format string) {
 func printSides(out io.Writer, d *hangar.Hangar, id string) {
 	machine, _, _ := strings.Cut(id, ":")
 	fmt.Fprintf(out, "  Lines with - are the library's version. Lines with + are %s's.\n", machineNames(d.Overview())[machine])
+}
+
+// leavingNote says what a rollback of entry takes off every machine when the entry only
+// added items, as the dashboard does, or returns "". Shared settings don't count, because
+// their keys stay set.
+func leavingNote(entry api.HistoryEntry, diff api.Diff, names map[string]string) string {
+	added := map[string]bool{}
+	manifestChanged := false
+	for _, file := range diff.Files {
+		switch {
+		case file.Path == manifest.File:
+			manifestChanged = true
+		case file.Status == "added":
+			added[file.Path] = true
+		default:
+			return ""
+		}
+	}
+	var items []string
+	reassigns := false
+	for _, item := range entry.Items {
+		if item == manifest.File {
+			continue
+		}
+		path := item
+		if strings.HasPrefix(item, "skills/") {
+			path = item + "/SKILL.md" // a skill is added with its SKILL.md, as the engine counts it
+		}
+		if strings.HasPrefix(item, "settings/") || !added[path] {
+			return ""
+		}
+		items = append(items, item)
+		reassigns = reassigns || manifestChanged && strings.HasPrefix(item, "instructions/")
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	too := ""
+	if entry.Machine != nil && names[*entry.Machine] != "" {
+		too = ", " + names[*entry.Machine] + " too"
+	}
+	note := items[0] + " leaves every machine" + too + ". Where a tool has it, the machine saves a copy to backup.zip first."
+	if n := len(items); n > 1 {
+		note = "These leave every machine" + too + ": " + strings.Join(items[:n-1], ", ") + " and " + items[n-1] +
+			". Where a tool has one, the machine saves a copy to backup.zip first."
+	}
+	if reassigns {
+		note += " The tools set to read it go back to what the library gave them before, which may be no instructions file."
+	}
+	return note
 }
 
 // nothingWaits says so, and names what still needs the owner, so an empty list never

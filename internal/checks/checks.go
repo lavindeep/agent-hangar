@@ -127,7 +127,7 @@ func SettingsFormat(path string, content []byte) string {
 			return path + " isn't a JSON object, so no machine can apply it"
 		}
 	case strings.HasSuffix(path, ".toml"):
-		if toml.Unmarshal(content, &map[string]any{}) != nil {
+		if toml.Unmarshal(bytes.TrimPrefix(content, []byte("\xef\xbb\xbf")), &map[string]any{}) != nil {
 			return path + " isn't valid TOML, so no machine can apply it"
 		}
 	}

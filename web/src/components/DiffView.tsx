@@ -74,13 +74,15 @@ function FileDiff({ file }: { file: DiffFile }) {
   const chip = statusChips[file.status];
   return (
     <details open className="group overflow-hidden rounded-lg border border-line bg-panel shadow-(--shadow-card)">
-      <summary className="flex min-h-11 items-center gap-2.5 bg-bg/60 px-3 py-2 -outline-offset-2 transition-colors hover:bg-hover group-open:border-b group-open:border-line">
+      <summary className="flex min-h-11 flex-wrap items-center gap-2.5 bg-bg/60 px-3 py-2 -outline-offset-2 transition-colors hover:bg-hover group-open:border-b group-open:border-line">
         <ChevronRight
           aria-hidden="true"
           className="size-4 shrink-0 text-faint transition-transform duration-200 group-open:rotate-90"
         />
         <FileText aria-hidden="true" className="size-4 shrink-0 text-muted" />
-        <span className="min-w-0 font-mono text-[0.8125rem] [overflow-wrap:anywhere]">
+        {/* Capped to the row beside the icons, so chips and counts that don't fit wrap below the path
+            instead of squeezing it. */}
+        <span className="min-w-0 max-w-[calc(100%-3.5rem)] font-mono text-[0.8125rem] [overflow-wrap:anywhere]">
           {slash >= 0 && <span className="text-faint">{file.path.slice(0, slash + 1)}</span>}
           <span className="font-medium">{file.path.slice(slash + 1)}</span>
         </span>

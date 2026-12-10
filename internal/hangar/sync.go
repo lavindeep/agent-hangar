@@ -199,7 +199,7 @@ func (d *Hangar) recall(l *local) {
 		if base == "" && d.rev(head+":"+p.Item) != "" {
 			out, _ := d.repo.Run("--literal-pathspecs", "log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
 			machine, took, _ := strings.Cut(out, "\x1f")
-			if strings.TrimSpace(machine) == d.id.ID && slices.ContainsFunc(strings.Fields(took), func(offer string) bool { return strings.HasPrefix(offer, p.Item+"@") }) {
+			if strings.TrimSpace(machine) == d.id.ID && strings.TrimSpace(took) == p.Item+"@"+p.Version {
 				base = d.rev(head + ":" + p.Item)
 			}
 		}
@@ -248,8 +248,9 @@ func (d *Hangar) survey(l *local) (survey, error) {
 		seen := l.Seen[p.Item]
 		if seen.Version != p.Version {
 			seen.Version, seen.VersionAt = p.Version, d.env.Now()
-			l.Seen[p.Item] = seen
 		}
+		seen.Origin = p.Origin
+		l.Seen[p.Item] = seen
 		p.latest = seen.VersionAt
 	}
 	state := machineState{

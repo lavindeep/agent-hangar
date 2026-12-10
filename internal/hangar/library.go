@@ -230,12 +230,14 @@ func (d *Hangar) tookFrom(l *local, from, to string) map[string]bool {
 	_, offers := d.taken(d.id.ID, from, to)
 	taken := map[string]bool{}
 	for offer := range offers {
-		if at := strings.LastIndex(offer, "@"); at > 0 {
-			taken[offer[:at]] = true
+		at := strings.LastIndex(offer, "@")
+		if at <= 0 {
+			continue
 		}
-	}
-	for item := range taken {
-		if seen, known := l.Seen[item]; known && seen.Base == "" {
+		item := offer[:at]
+		taken[item] = true
+		// Only the copy the clone offered becomes accepted, not a found file of the same name.
+		if seen, known := l.Seen[item]; known && seen.Base == "" && seen.Origin == "edit" && offer == item+"@"+seen.Version {
 			seen.Base = d.rev(to + ":" + item)
 			l.Seen[item] = seen
 		}

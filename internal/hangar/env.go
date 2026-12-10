@@ -84,6 +84,9 @@ type noticed struct {
 	// Auto mode's quiet period runs from then.
 	Version   string    `json:"version,omitempty"`
 	VersionAt time.Time `json:"versionAt"`
+	// Origin is the change's origin at that version. A take of an edit's version is a take
+	// of the clone's copy. A take of a found file is not.
+	Origin string `json:"origin,omitempty"`
 }
 
 // local is local.json: what this machine remembers between runs. None of it is shared.

@@ -420,3 +420,20 @@ func TestAnOldReportDoesNotTrustATakeTheLibraryReplaced(t *testing.T) {
 	b.mustNotRead("from B", twinPaths...)
 	b.mustNotRead("echo hi", ".claude/skills/twin/setup.sh", ".codex/skills/twin/setup.sh")
 }
+
+// The library taking beta's own found skill doesn't make a different upload in beta's
+// clone, made before beta synced, count as accepted.
+func TestATakeOfAFoundSkillDoesNotAcceptAnUploadOfTheSameName(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/skills/twin/SKILL.md": twinA, ".codex/x": ""})
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/twin")}, nil))
+	b.must(b.ImportFiles("skill", "twin", map[string][]byte{
+		"twin/SKILL.md": []byte(twinB),
+		"twin/setup.sh": []byte("#!/bin/sh\necho hi\n"),
+	}))
+	b.sync()
+	b.mustNotRead("from B", twinPaths...)
+	b.mustNotRead("echo hi", ".claude/skills/twin/setup.sh", ".codex/skills/twin/setup.sh")
+}

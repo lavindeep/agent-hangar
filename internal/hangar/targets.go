@@ -312,7 +312,11 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		foundAt[item] = len(result.Found)
 		result.Found = append(result.Found, found{Item: item, Source: source, InLibrary: inLibrary, Targets: []string{t.ID}})
 	}
-	waiting := d.unread(l)
+	waiting, err := d.unread(l)
+	if err != nil {
+		problem("Agent Hangar couldn't list this machine's waiting changes, so it changed nothing on this machine: %v.", err)
+		return result
+	}
 	// On a disk that ignores case, skills/Twin is the folder of a waiting skills/twin.
 	unread := func(item string) bool {
 		for _, other := range waiting[strings.ToLower(item)] {
@@ -518,9 +522,12 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 // elsewhere meanwhile, but the clone still holds this machine's version, which nobody
 // accepted. An import counts by its source record too, in case that first sight is lost.
 // It maps each item in lower case to the spellings that wait.
-func (d *Hangar) unread(l local) map[string][]string {
+func (d *Hangar) unread(l local) (map[string][]string, error) {
 	out := map[string][]string{}
-	edits, _ := d.localEdits()
+	edits, err := d.localEdits()
+	if err != nil {
+		return nil, err
+	}
 	head := d.head()
 	checked := map[string]bool{}
 	for _, entry := range edits {
@@ -538,7 +545,7 @@ func (d *Hangar) unread(l local) map[string][]string {
 			out[strings.ToLower(item)] = append(out[strings.ToLower(item)], item)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func sortedKeys[V any](set map[string]V) []string {

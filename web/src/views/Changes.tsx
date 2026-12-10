@@ -299,13 +299,8 @@ function originWords(change: Change, index: Index) {
   if (change.origin === "found") {
     return `${kindNames[change.kind]} · ${change.inLibrary ? `${origin}'s copy differs` : `new on ${origin}`}`;
   }
-  const verb = isRemoval(change)
-    ? "deleted"
-    : change.checks.some((check) => check.name === "import")
-      ? "imported"
-      : change.files.length > 0 && change.files.every((file) => file.status === "added")
-        ? "added"
-        : "edited";
+  // An import, an upload or a file an agent made is an edit to something the library doesn't have yet.
+  const verb = isRemoval(change) ? "deleted" : change.inLibrary ? "edited" : "new";
   return `${kindNames[change.kind]} · ${verb} on ${origin}`;
 }
 

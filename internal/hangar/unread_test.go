@@ -98,7 +98,7 @@ func TestAWaitingImportStaysUnreadWhenTheLibraryGetsItsName(t *testing.T) {
 	}
 	stale := false
 	for _, check := range change.Checks {
-		stale = stale || check.Name == "stale" && strings.Contains(check.Detail, "No tool there reads this one")
+		stale = stale || check.Name == "stale" && strings.Contains(check.Detail, "No tool on beta reads this one")
 	}
 	if !stale {
 		t.Errorf("the stale note should say beta's tools don't read the import, got %+v", change.Checks)
@@ -334,5 +334,53 @@ func TestAWaitingImportStaysUnreadInAutoMode(t *testing.T) {
 	b.mustNotRead("from B", twinPaths...)
 	if got := run(t, w.remote, "git", "show", "main:skills/twin/SKILL.md"); got != strings.TrimSpace(twinA) {
 		t.Errorf("auto mode accepted beta's import: %q", got)
+	}
+}
+
+// On a disk that tells names apart by case, each waiting spelling stays unread.
+func TestTwoWaitingSpellingsStayUnreadOnACaseSensitiveDisk(t *testing.T) {
+	probe := t.TempDir()
+	write(t, filepath.Join(probe, "A"), "")
+	if _, err := os.Stat(filepath.Join(probe, "a")); err == nil {
+		t.Skip("this disk ignores case")
+	}
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	write(t, a.path(".claude/skills/twin/SKILL.md"), twinA)
+	write(t, a.path(".claude/skills/Twin/SKILL.md"), twinA)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/twin"), ChangeID(a.MachineID(), "skills/Twin")}, nil))
+	write(t, filepath.Join(b.Folder(), "skills", "twin", "SKILL.md"), twinB)
+	write(t, filepath.Join(b.Folder(), "skills", "Twin", "SKILL.md"), twinB)
+	b.sync()
+	b.sync()
+	b.mustNotRead("from B", ".claude/skills/twin/SKILL.md", ".claude/skills/Twin/SKILL.md")
+}
+
+// A report pushed before the library took beta's import doesn't hide the accepted skill
+// once local.json and state.json are both gone.
+func TestAnOldReportDoesNotHideAnImportTheLibraryTook(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	repoB := w.sourceRepo(map[string]string{"twin/SKILL.md": twinB})
+	if _, err := b.ImportLink(repoB + "#twin"); err != nil {
+		t.Fatal(err)
+	}
+	ref := stateRef(b.MachineID())
+	old := run(t, w.remote, "git", "rev-parse", ref)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/twin")}, nil))
+	b.sync()
+	run(t, w.remote, "git", "update-ref", ref, old)
+	run(t, b.Folder(), "git", "update-ref", ref, old)
+	b.must(os.Remove(b.statePath()))
+	b.forgetOnly()
+	write(t, filepath.Join(b.Folder(), "skills", "twin", "notes.md"), "Beta's notes.\n")
+	b.sync()
+	b.sync()
+	if got := b.readsIf(".claude/skills/twin/notes.md"); got != "Beta's notes.\n" {
+		t.Errorf("beta's edit to the accepted twin should be live on beta, got %q", got)
 	}
 }

@@ -187,10 +187,16 @@ func (d *Hangar) recall(l *local) {
 		data, found := d.show(stateRef(d.id.ID), "state.json")
 		known = found && json.Unmarshal(data, &last) == nil
 	}
+	restored := false
 	for _, p := range last.Pending {
 		if _, seen := l.Seen[p.Item]; !seen && known && p.Origin == "edit" {
 			l.Seen[p.Item] = noticed{At: p.Since, Base: p.Base}
+			restored = true
 		}
+	}
+	// The report can be older than the library taking one of them.
+	if restored {
+		d.tookFrom(l, last.Head, d.head())
 	}
 }
 
@@ -776,7 +782,7 @@ func (d *Hangar) Fingerprint() string {
 	for _, root := range contentRoots {
 		walk(d.libraryPath(root))
 	}
-	for _, t := range d.targets(d.loadLocal()) {
+	for _, t := range d.targets(d.readLocal()) {
 		fmt.Fprintf(hash, "target %s\n", t.Dir)
 		walk(t.Layout.InstructionsPath(t.Dir))
 		for _, dir := range []string{t.Layout.SkillsPath(t.Dir), t.Layout.AgentsPath(t.Dir)} {
@@ -800,7 +806,7 @@ func (d *Hangar) Fingerprint() string {
 // RemoteChanged asks the repository whether any ref moved since the last sync, without
 // downloading anything. It also reports true when the 5-minute heartbeat is due.
 func (d *Hangar) RemoteChanged() bool {
-	l := d.loadLocal()
+	l := d.readLocal()
 	if d.env.Now().Sub(l.ReportedAt) >= 5*time.Minute {
 		return true
 	}

@@ -48,7 +48,7 @@ func (d *Hangar) states() []machineState {
 func (d *Hangar) Overview() api.Overview {
 	head := d.head()
 	lib, _ := d.accepted(head) // A malformed manifest leaves the review-mode defaults.
-	l := d.loadLocal()
+	l := d.readLocal()
 	states := d.states()
 	out := api.Overview{
 		Self: d.id.ID, Repo: cleanURL(d.id.Repo), Mode: lib.Manifest.Mode, Head: short(head),

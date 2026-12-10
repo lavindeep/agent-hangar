@@ -224,6 +224,25 @@ func (d *Hangar) untracked(c gitx.Cmd, paths ...string) ([]string, error) {
 // advance moves the clone to a newer accepted commit. A path this machine has edited keeps
 // its edit; every other path takes the new content. Edits are noticed against the old
 // commit first, so an edit made before the move is known to be stale.
+// tookFrom lists the items the library took from this machine between from and to. What it
+// took is accepted, so a later edit here is an ordinary edit of it, which is live.
+func (d *Hangar) tookFrom(l *local, from, to string) map[string]bool {
+	_, offers := d.taken(d.id.ID, from, to)
+	taken := map[string]bool{}
+	for offer := range offers {
+		if at := strings.LastIndex(offer, "@"); at > 0 {
+			taken[offer[:at]] = true
+		}
+	}
+	for item := range taken {
+		if seen, known := l.Seen[item]; known && seen.Base == "" {
+			seen.Base = d.rev(to + ":" + item)
+			l.Seen[item] = seen
+		}
+	}
+	return taken
+}
+
 func (d *Hangar) advance(to string, l *local) error {
 	from := d.head()
 	if from == to {
@@ -238,20 +257,7 @@ func (d *Hangar) advance(to string, l *local) error {
 	// An item this machine added keeps its own files whole when the library gains one by
 	// the same name from elsewhere, until the library takes this machine's. Accepting it
 	// then replaces that one instead of mixing the two.
-	_, offers := d.taken(d.id.ID, from, to)
-	taken := map[string]bool{}
-	for offer := range offers {
-		if at := strings.LastIndex(offer, "@"); at > 0 {
-			taken[offer[:at]] = true
-		}
-	}
-	// What the library took is accepted, so a later edit here is an ordinary edit of it.
-	for item := range taken {
-		if seen, known := l.Seen[item]; known && seen.Base == "" {
-			seen.Base = d.rev(to + ":" + item)
-			l.Seen[item] = seen
-		}
-	}
+	taken := d.tookFrom(l, from, to)
 	edited, deleted, added := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	// kept holds the edits with content that stay, and the items they belong to.
 	kept, keptItems := map[string]bool{}, map[string]bool{}

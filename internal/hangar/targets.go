@@ -315,13 +315,17 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	waiting := d.unread(l)
 	// On a disk that ignores case, skills/Twin is the folder of a waiting skills/twin.
 	unread := func(item string) bool {
-		other, found := waiting[strings.ToLower(item)]
-		if !found || other == item {
-			return found
+		for _, other := range waiting[strings.ToLower(item)] {
+			if other == item {
+				return true
+			}
+			a, errA := os.Stat(d.libraryPath(item))
+			b, errB := os.Stat(d.libraryPath(other))
+			if errA == nil && errB == nil && os.SameFile(a, b) {
+				return true
+			}
 		}
-		a, errA := os.Stat(d.libraryPath(item))
-		b, errB := os.Stat(d.libraryPath(other))
-		return errA == nil && errB == nil && os.SameFile(a, b)
+		return false
 	}
 	// Two targets can read the same physical folder. Then they can't be given different things.
 	claimed := map[string]string{}
@@ -513,21 +517,21 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 // first seen, before any sync moved main. The library can get an item by that name from
 // elsewhere meanwhile, but the clone still holds this machine's version, which nobody
 // accepted. An import counts by its source record too, in case that first sight is lost.
-// It maps each item in lower case to its own spelling.
-func (d *Hangar) unread(l local) map[string]string {
-	out := map[string]string{}
+// It maps each item in lower case to the spellings that wait.
+func (d *Hangar) unread(l local) map[string][]string {
+	out := map[string][]string{}
 	edits, _ := d.localEdits()
 	head := d.head()
 	for _, entry := range edits {
 		item := itemOf(entry.Path)
-		if _, done := out[strings.ToLower(item)]; item == "" || done || hasIgnoredPart(entry.Path) {
+		if item == "" || slices.Contains(out[strings.ToLower(item)], item) || hasIgnoredPart(entry.Path) {
 			continue
 		}
 		record, err := os.ReadFile(filepath.Join(d.libraryPath(item), sourceFile))
 		accepted, _ := d.show(head, item+"/"+sourceFile)
 		imported := strings.HasPrefix(item, "skills/") && err == nil && !bytes.Equal(record, accepted)
 		if seen, known := l.Seen[item]; known && seen.Base == "" || imported {
-			out[strings.ToLower(item)] = item
+			out[strings.ToLower(item)] = append(out[strings.ToLower(item)], item)
 		}
 	}
 	return out

@@ -184,13 +184,19 @@ func writeJSON(path string, value any) error {
 	}
 }
 
+// loadLocal reads local.json for a sync or a decision. readLocal is for reading it only.
 func (d *Hangar) loadLocal() local {
+	l := d.readLocal()
+	d.recall(&l)
+	return l
+}
+
+func (d *Hangar) readLocal() local {
 	var l local
 	_ = readJSON(filepath.Join(d.env.Dir, "local.json"), &l)
 	if l.Seen == nil {
 		l.Seen = map[string]noticed{}
 	}
-	d.recall(&l)
 	return l
 }
 

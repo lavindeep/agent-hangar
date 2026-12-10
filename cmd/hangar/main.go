@@ -438,13 +438,17 @@ func run(args []string) error {
 
 func initMachine(env hangar.Env, args []string) error {
 	flags := flag.NewFlagSet("init", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
 	noService := flags.Bool("no-service", false, "don't start the background program")
 	name := flags.String("name", "", "what to call this machine, instead of its hostname")
 	// Flags are accepted before or after the address.
 	var positional []string
 	for len(args) > 0 {
-		if err := flags.Parse(args); err != nil {
-			return err
+		if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+			fmt.Print(usage)
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("%w. Run hangar help to see what init takes", err)
 		}
 		if flags.NArg() == 0 {
 			break
@@ -503,10 +507,11 @@ func initMachine(env hangar.Env, args []string) error {
 	fmt.Printf("This machine is %s (%s).\n", d.Name(), d.MachineID())
 	printReport(report)
 	if report.Waiting > 0 {
-		fmt.Println("Files this machine already had were left exactly as they are. They wait for you to add them to the library or keep them here.")
+		fmt.Println("Files this machine already had that differ from the library were left as they are. They wait for you to add them to the library or keep them here.")
 	}
 	warnIfNotOnPath(env.Exe)
 	if *noService {
+		fmt.Println("Agent Hangar isn't running in the background. Start it with hangar serve in a terminal, or in the background with hangar service install.")
 		return nil
 	}
 	message, err := service.Install(env.Home, env.Exe)
@@ -522,12 +527,16 @@ func initMachine(env hangar.Env, args []string) error {
 // warnIfNotOnPath warns when the tools' hooks run a copy of hangar that typing hangar doesn't
 // reach, such as the one in a build folder.
 func warnIfNotOnPath(exe string) {
-	if found, err := exec.LookPath("hangar"); err == nil {
-		onPath, errPath := os.Stat(found)
-		running, errRunning := os.Stat(exe)
-		if errPath == nil && errRunning == nil && os.SameFile(onPath, running) {
-			return
-		}
+	found, err := exec.LookPath("hangar")
+	if err != nil {
+		fmt.Printf("Typing hangar doesn't reach %s, because its folder isn't on your PATH. "+
+			"Add the folder to your PATH, and keep the file where it is: the tools' hooks run it from there.\n", exe)
+		return
+	}
+	onPath, errPath := os.Stat(found)
+	running, errRunning := os.Stat(exe)
+	if errPath == nil && errRunning == nil && os.SameFile(onPath, running) {
+		return
 	}
 	fmt.Printf("The tools' hooks run %s, which isn't the hangar on your PATH. "+
 		"Keep it where it is. To switch to another copy later, run that copy's hangar sync, and its hangar service install if Agent Hangar runs in the background.\n", exe)
@@ -1068,7 +1077,7 @@ func dashboardPort(env hangar.Env, d *hangar.Hangar) (int, error) {
 			return port, nil
 		}
 	}
-	return 0, fmt.Errorf("Agent Hangar isn't running on this machine at 127.0.0.1:%d. Start it in the background with: hangar service install", ports[len(ports)-1])
+	return 0, fmt.Errorf("Agent Hangar isn't running on this machine at 127.0.0.1:%d. Start it with hangar serve in a terminal, or in the background with hangar service install", ports[len(ports)-1])
 }
 
 func open(env hangar.Env, d *hangar.Hangar) error {
@@ -1077,6 +1086,11 @@ func open(env hangar.Env, d *hangar.Hangar) error {
 		return err
 	}
 	address := fmt.Sprintf("http://127.0.0.1:%d", port)
+	// xdg-open starts even with no display, then fails after Start returns.
+	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+		fmt.Printf("The dashboard is at %s, on this machine only, and this terminal has no display. If your computer runs Agent Hangar, run hangar open there, because every dashboard shows every machine's changes. Otherwise, run ssh -L 14747:127.0.0.1:%d <this machine> on your computer and visit http://127.0.0.1:14747, or run hangar share to open it from another device.\n", address, port)
+		return nil
+	}
 	var command *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
@@ -1090,7 +1104,7 @@ func open(env hangar.Env, d *hangar.Hangar) error {
 		fmt.Println("Open this address in a browser: " + address)
 		return nil
 	}
-	fmt.Println("Opened " + address)
+	fmt.Println("Opened " + address + ". If no browser opened, visit that address on this machine.")
 	return nil
 }
 

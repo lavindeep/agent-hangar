@@ -34,18 +34,18 @@ Agents edit those files in place while they work. So an edit is live at once on 
 curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && bash hangar-demo.sh
 ```
 
-- The script creates three pretend machines, `linuxbox`, `macbook`, and `gaming-pc`, in a temporary folder. It reads and writes nothing outside that folder. When `hangar` isn't installed, the script downloads it into the same folder.
+- On Linux or macOS, the script creates three pretend machines, `linuxbox`, `macbook`, and `gaming-pc`, in a temporary folder, and reads and writes nothing outside it. When `hangar` isn't installed, the script downloads it into the same folder.
 - Open the two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. Start on **Changes**, and select a change to see its diff.
 - To stop the demo and delete its folder, run the **Clean up** command the script prints at the end.
 - To start over, run `bash hangar-demo.sh` again. The command keeps the script as `hangar-demo.sh` in the folder you ran it from.
-- The script runs on Linux and macOS.
 
 ## Install
 
 You need:
 
 - git 2.40 or newer.
-- A private git repository for the library. With the [GitHub CLI](https://cli.github.com) signed in, `hangar init` finds or creates one for you. Otherwise, see [Without the GitHub CLI](#without-the-github-cli).
+- A private git repository for the library. With the [GitHub CLI](https://cli.github.com) signed in, `hangar init` finds or creates one for you.
+- Git access to that repository from each machine, with no password prompt. See [Let git reach the repository](#let-git-reach-the-repository).
 - On Windows, Developer Mode, which lets Agent Hangar create links.
 
 1. **Install `hangar`.** On Linux or macOS, run:
@@ -65,19 +65,19 @@ You need:
    hangar open
    ```
 
-   `hangar init` uses the private repository `agent-hangar-library` on your GitHub account, and creates it if it isn't there. `hangar open` opens the dashboard. The instructions files, skills, and subagents this machine already has stay as they are, and each one waits there as a change. No other machine gets one until you accept it.
+   With the GitHub CLI signed in, `hangar init` uses the private repository `agent-hangar-library` on your GitHub account, and creates it if it isn't there. Otherwise, see [Without the GitHub CLI](#without-the-github-cli). `hangar open` opens the dashboard, where each instructions file, skill, and subagent this machine already has waits as a change.
 
-3. **Add each other machine.** Install `hangar`, then run `hangar init` with the GitHub CLI signed in to the same account. The machine receives everything you have accepted into the library. The [guide](./docs/guide.md#add-another-machine) covers what happens to the files it already has.
+3. **Add each other machine.** Install `hangar`, then run the same `hangar init` as on the first machine: with the GitHub CLI signed in to the same account, or with the same address. The [guide](./docs/guide.md#add-another-machine) covers what the machine receives and what happens to the files it already has.
 
-4. **Review what waits.** In the dashboard, open **Changes**, select a change to read its diff, and choose what happens to it. In a terminal, use the commands below.
+4. **Review what waits yourself**, in the dashboard or with the commands below. The [guide](./docs/guide.md#review-changes) lists every decision.
 
 ### Without the GitHub CLI
 
-Create an empty private repository on any git host, and run `hangar init <address>` with its address on every machine. On any machine that has Agent Hangar, the first line of `hangar status` ends with the library's address.
+Create an empty private repository on any git host, and run `hangar init <address>` with its address, such as `git@github.com:you/agent-hangar-library.git`, on every machine. On any machine that has Agent Hangar, the first line of `hangar status` ends with the library's address.
 
-### If git asks for a password
+### Let git reach the repository
 
-Agent Hangar runs git in the background, where nobody can type a password. Each machine needs git access to the repository without a password prompt:
+Agent Hangar runs git in the background, where nobody can type a password. To give a machine access:
 
 - Over https, sign in with `gh auth login` and let it set up git, or use a credential helper.
 - Over ssh, add the machine's SSH key to your account.

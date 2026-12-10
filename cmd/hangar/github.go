@@ -13,9 +13,10 @@ import (
 const libraryName = "agent-hangar-library"
 
 type githubRepo struct {
-	IsPrivate bool   `json:"isPrivate"`
-	URL       string `json:"url"`
-	SSHURL    string `json:"sshUrl"`
+	IsPrivate     bool   `json:"isPrivate"`
+	NameWithOwner string `json:"nameWithOwner"`
+	URL           string `json:"url"`
+	SSHURL        string `json:"sshUrl"`
 }
 
 // githubLibrary finds agent-hangar-library on the account the GitHub CLI is signed in to, and
@@ -68,7 +69,7 @@ func githubLibrary() (string, error) {
 
 // viewGitHubRepo reads a repository by its full name. found is false when it doesn't exist.
 func viewGitHubRepo(full string) (repo githubRepo, found bool, err error) {
-	out, said, err := gh("repo", "view", full, "--json", "isPrivate,url,sshUrl")
+	out, said, err := gh("repo", "view", full, "--json", "isPrivate,nameWithOwner,url,sshUrl")
 	switch {
 	case err != nil && strings.Contains(said, "Could not resolve to a Repository"):
 		return repo, false, nil
@@ -77,6 +78,10 @@ func viewGitHubRepo(full string) (repo githubRepo, found bool, err error) {
 	}
 	if err := json.Unmarshal([]byte(out), &repo); err != nil || repo.URL == "" || repo.SSHURL == "" {
 		return repo, false, fmt.Errorf("couldn't read the GitHub CLI's answer about %s: %s", full, out)
+	}
+	// GitHub answers for a renamed or moved repository under its new name, which may be an organisation's.
+	if !strings.EqualFold(repo.NameWithOwner, full) {
+		return repo, false, fmt.Errorf("%s was renamed or moved to %s. To use it, give its address: hangar init <address>", full, repo.NameWithOwner)
 	}
 	return repo, true, nil
 }

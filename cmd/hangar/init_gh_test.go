@@ -13,7 +13,8 @@ import (
 // are local bare ones: url is the https one, and sshUrl reaches the same folder by another name.
 // It prints an update notice on stderr, as gh can. Files in $GH_STANDIN change what it does:
 // signedout, public, protocol (its git_protocol), hidden (view finds nothing, so create meets
-// the existing repository), and broken (create fails on gh's own config).
+// the existing repository), moved (view answers for a repository that moved to an organisation),
+// and broken (create fails on gh's own config).
 const ghStandIn = `#!/bin/sh
 dir=$GH_STANDIN
 echo "$*" >> "$dir/calls"
@@ -24,14 +25,16 @@ case "$*" in
 	if [ -f "$dir/signedout" ]; then echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; fi
 	echo sam ;;
 "config get git_protocol -h github.com") cat "$dir/protocol" 2>/dev/null || echo https ;;
-"repo view sam/agent-hangar-library --json isPrivate,url,sshUrl")
+"repo view sam/agent-hangar-library --json isPrivate,nameWithOwner,url,sshUrl")
 	if [ ! -d "$repo" ] || [ -f "$dir/hidden" ]; then
 		echo "GraphQL: Could not resolve to a Repository with the name 'sam/agent-hangar-library'. (repository)" >&2
 		exit 1
 	fi
 	private=true
 	if [ -f "$dir/public" ]; then private=false; fi
-	printf '{"isPrivate":%s,"sshUrl":"%s","url":"%s"}\n' "$private" "$dir/ssh/sam/agent-hangar-library.git" "$repo" ;;
+	name=sam/agent-hangar-library
+	if [ -f "$dir/moved" ]; then name=acme/agent-hangar-library; fi
+	printf '{"isPrivate":%s,"nameWithOwner":"%s","sshUrl":"%s","url":"%s"}\n' "$private" "$name" "$dir/ssh/sam/agent-hangar-library.git" "$repo" ;;
 "repo create agent-hangar-library --private --description "*)
 	if [ -f "$dir/broken" ]; then echo "failed to read configuration: open $dir/config already exists" >&2; exit 1; fi
 	if [ -d "$repo" ]; then echo "GraphQL: Name already exists on this account (createRepository)" >&2; exit 1; fi
@@ -165,6 +168,7 @@ func TestInitWithoutAnAddressStopsWhereTheGitHubCLICantHelp(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("public", "Make it private", "")
+	check("moved", "moved to acme/agent-hangar-library", "")
 	// The repository appears between the look and the create, as when two machines race.
 	check("hidden", "gh repo view agent-hangar-library --json url", "Create an empty private repository")
 	if _, err := os.Stat(filepath.Join(os.Getenv("HANGAR_DIR"), "library")); err == nil {
@@ -195,7 +199,7 @@ func TestInitWithoutAnAddressOrGhNamesBothWays(t *testing.T) {
 		t.Fatal("gh is still on PATH")
 	}
 	err = run([]string{"init", "--no-service"})
-	if err == nil || !strings.Contains(err.Error(), "empty private git repository") || !strings.Contains(err.Error(), "hangar status") {
+	if err == nil || !strings.Contains(err.Error(), "empty private git repository") || !strings.Contains(err.Error(), "hangar status") || !strings.Contains(err.Error(), "agent-hangar-library") {
 		t.Errorf("init without gh should name a new repository and a library that exists, got: %v", err)
 	}
 }

@@ -9,7 +9,8 @@
 #    or: curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && bash hangar-demo.sh
 # The demo uses the first port and the one after it. HANGAR_DEMO_DIR picks the folder, which
 # is hangar-demo in $TMPDIR, or in /tmp, unless you set it.
-# Running again stops the demo in that folder and deletes it.
+# Running again stops the demo in that folder and deletes it. The script stops, and deletes
+# nothing, when the folder holds files that aren't from this demo.
 # Runs the hangar built in this repository, or else the one on your PATH, or else downloads
 # the latest release into the temporary folder.
 set -euo pipefail
@@ -30,6 +31,11 @@ else
 	rerun="curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && ${rerun}bash hangar-demo.sh"
 fi
 
+# Delete only an empty folder or a demo this script made, which has its d wrapper.
+if [ -e "$WORLD" ] && [ ! -f "$WORLD/d" ] && [ -n "$(ls -A "$WORLD")" ]; then
+	echo "$WORLD has files that aren't from this demo, so pick another folder with HANGAR_DEMO_DIR or empty this one." >&2
+	exit 1
+fi
 if [ -f "$WORLD/pids" ]; then
 	xargs kill 2>/dev/null < "$WORLD/pids" || true
 fi

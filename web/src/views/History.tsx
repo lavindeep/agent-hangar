@@ -37,14 +37,15 @@ const itemName = (item: string) => item.replace(/^agents\/(.+)\.md$/, "$1").spli
 const title = (entry: HistoryEntry) =>
   [...entry.items]
     .sort((a, b) => b.length - a.length)
-    .reduce((subject, item) => subject.replaceAll(item, itemName(item)), entry.subject);
+    .reduce((subject, item) => subject.replaceAll(item, () => itemName(item)), entry.subject);
 
 /**
  * The names a rollback takes off every machine: the items this entry added to the library. A
  * skill counts as added with its SKILL.md, as the engine counts it. Null for any other entry, for
- * shared settings, whose keys stay set, and while the diff loads.
+ * shared settings, whose keys stay set, and while the diff loads. An instructions file added with
+ * an edit to hangar.toml was also set as what some tools read, and the rollback undoes that too.
  */
-function addedItems(entry: HistoryEntry, diff: Loaded<Diff>): string[] | null {
+function addedItems(entry: HistoryEntry, diff: Loaded<Diff>) {
   if (diff.status !== "ready") return null;
   const { files } = diff.value;
   const items = entry.items.filter((item) => item !== "hangar.toml");
@@ -53,7 +54,9 @@ function addedItems(entry: HistoryEntry, diff: Loaded<Diff>): string[] | null {
     items.length > 0 &&
     files.every((file) => file.status === "added" || file.path === "hangar.toml") &&
     items.every((item) => !item.startsWith("settings/") && added.has(item.startsWith("skills/") ? `${item}/SKILL.md` : item));
-  return leaves ? items.map(itemName) : null;
+  if (!leaves) return null;
+  const reassigns = files.some((file) => file.path === "hangar.toml") && items.some((item) => item.startsWith("instructions/"));
+  return { names: items.map(itemName), reassigns };
 }
 
 export function History({ selected }: { selected: string | null }) {
@@ -153,7 +156,7 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
       (client) => client.rollback(entry.commit),
       () =>
         leaving
-          ? `Rolled back. ${list(leaving)} ${leaving.length === 1 ? "leaves" : "leave"} every machine within a minute.`
+          ? `Rolled back. ${list(leaving.names)} ${leaving.names.length === 1 ? "leaves" : "leave"} every machine within a minute.`
           : "Rolled back. Every machine goes back to the earlier version within a minute.",
     ).then(() => setAsking(false));
 
@@ -205,7 +208,8 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
           <span title={entry.commit} className="mr-auto font-mono text-xs text-faint">
             {entry.commit.slice(0, 7)}
           </span>
-          <Button icon={Undo2} disabled={busy} onClick={() => setAsking(true)}>
+          {/* As in the terminal, the question waits for the diff, since what it says depends on it. */}
+          <Button icon={Undo2} disabled={busy || diff.status !== "ready"} onClick={() => setAsking(true)}>
             Roll back
           </Button>
         </div>
@@ -215,9 +219,10 @@ function EntryDetail({ entry }: { entry: HistoryEntry }) {
         <Confirm title="Roll back this entry?" action="Roll back" onCancel={() => setAsking(false)} onConfirm={() => void rollBack()}>
           {leaving ? (
             <p>
-              {leaving.length === 1 ? `${leaving[0]} leaves` : `These leave`} every machine
+              {leaving.names.length === 1 ? `${leaving.names[0]} leaves` : `These leave`} every machine
               {machine && `, ${machine.name} too`}
-              {leaving.length > 1 && `: ${list(leaving)}`}. Each machine saves its copy to backup.zip first.
+              {leaving.names.length > 1 && `: ${list(leaving.names)}`}. Each machine saves its copy to backup.zip first.
+              {leaving.reassigns && " The tools set to read it switch back to the instructions the library set for them before."}
             </p>
           ) : (
             <p>

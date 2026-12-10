@@ -24,7 +24,7 @@ case "$*" in
 "api user --jq .login")
 	if [ -f "$dir/offline" ]; then printf 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n' >&2; exit 1; fi
 	if [ -f "$dir/refused" ]; then echo '{"message":"Bad credentials","status":"401"}'; echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
-	if [ -f "$dir/signedout" ]; then echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; fi
+	if [ -f "$dir/signedout" ]; then echo "gh: To use GitHub CLI in automation, set the GH_TOKEN environment variable." >&2; exit 4; fi
 	echo sam ;;
 "config get git_protocol -h github.com") cat "$dir/protocol" 2>/dev/null || echo https ;;
 "repo view sam/agent-hangar-library --json isPrivate,nameWithOwner,url,sshUrl")
@@ -165,8 +165,8 @@ func TestInitWithoutAnAddressStopsWhereTheGitHubCLICantHelp(t *testing.T) {
 			t.Errorf("with %s, init should say %q, got: %v", file, want, err)
 		}
 	}
-	check("signedout", "gh auth login", "")
-	check("refused", "gh auth login", "")
+	check("signedout", "Sign in with gh auth login", "")
+	check("refused", "Sign in with gh auth login", "")
 	check("offline", "Run hangar init again once GitHub answers", "gh auth login")
 	check("viewfails", "Run hangar init again", "gh auth login")
 	check("broken", "Create an empty private repository yourself", "")

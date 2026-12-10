@@ -115,3 +115,30 @@ func TestASecondInstructionsFileMovesBehindTheDefault(t *testing.T) {
 		t.Fatal("the file now waits behind the default, so its own row should go")
 	}
 }
+
+// Issue #177 pins what happens today: once another machine accepts the first copy and rolls it
+// back, the copy queued behind it is never offered. The tool still lists it as its own.
+func TestAQueuedCopyAfterARollbackStaysListedAsTheToolsOwn(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{
+		".claude/skills/extra/SKILL.md": "---\nname: extra\ndescription: One.\n---\n",
+		".codex/skills/extra/SKILL.md":  "---\nname: extra\ndescription: Two.\n---\n",
+	})
+	codex := b.targetOf("codex")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/extra")}, nil))
+	a.must(a.Rollback(a.Overview().History[0].Commit))
+	report := b.sync()
+	if len(report.Problems) != 0 || report.Waiting != 0 {
+		t.Fatalf("nothing waits and nothing is a problem, got %v and %d waiting", report.Problems, report.Waiting)
+	}
+	for _, machine := range b.Overview().Machines {
+		for _, target := range machine.Targets {
+			if target.ID == codex && slices.Contains(target.Own, "skills/extra") {
+				return
+			}
+		}
+	}
+	t.Fatal("Codex should still list skills/extra as its own")
+}

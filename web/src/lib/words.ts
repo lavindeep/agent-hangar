@@ -101,13 +101,10 @@ export function machineState(machine: Machine, changes: Change[], now: number, c
 /**
  * Target ids in the fewest words that are still exact, one entry per line of a table cell:
  * "Every tool on every machine", "Claude Code on every machine", or machine by machine,
- * where a bare machine name means all of its tools.
+ * where a bare machine name means all of its tools. In a sentence, each entry ends at its
+ * machine instead, so a list keeps its scope: "Codex on linuxbox and every tool on macbook".
  */
-export function places(
-  ids: string[],
-  index: Index,
-  some = (machine: string, tools: string) => `${machine}: ${tools}`,
-): string[] {
+export function places(ids: string[], index: Index, inSentence = false): string[] {
   if (ids.length === 0) return ["Nothing yet"];
   if (ids.length === index.targets.size) return ["Every tool on every machine"];
 
@@ -118,20 +115,19 @@ export function places(
     return [`${list([...toolsHere].map((tool) => toolNames[tool]))} on every machine`];
   }
 
-  const byMachine = Map.groupBy(refs, (ref) => ref.machine);
-  return [...byMachine].map(([machine, group]) =>
-    group.length === machine.targets.length
-      ? machine.name
-      : some(machine.name, list(group.map((ref) => ref.target.name))),
+  const byMachine = [...Map.groupBy(refs, (ref) => ref.machine)].map(([machine, group]) => ({
+    machine: machine.name,
+    tools: group.length === machine.targets.length ? null : list(group.map((ref) => ref.target.name)),
+  }));
+  if (!inSentence) return byMachine.map(({ machine, tools }) => (tools ? `${machine}: ${tools}` : machine));
+  const mixed = byMachine.some(({ tools }) => tools) && byMachine.some(({ tools }) => !tools);
+  return byMachine.map(({ machine, tools }) =>
+    tools ? `${tools} on ${machine}` : mixed ? `every tool on ${machine}` : machine,
   );
 }
 
-/**
- * places() for a sentence, joined like every other list. A machine with only some of its tools
- * takes them as a possessive, so the scope stays exact: "linuxbox and macbook's Claude Code".
- */
-export const placesInWords = (ids: string[], index: Index) =>
-  list(places(ids, index, (machine, tools) => `${machine}'s ${tools}`));
+/** places() for a sentence, joined like every other list. */
+export const placesInWords = (ids: string[], index: Index) => list(places(ids, index, true));
 
 type Scope = "tool" | "machine" | "target";
 
@@ -367,7 +363,7 @@ export function choiceWords(change: Change, index: Index, defaultFile: string) {
   const instructions = change.kind === "instructions";
   const lead = `${origin} has its own ${change.name}${instructions ? ` in ${foundBy(change, index)}` : ""}. Red lines are the library's, green lines are ${origin}'s.`;
   const others = change.reaches.filter((id) => id !== change.machine);
-  // "linuxbox reads it too", "linuxbox's Codex and Antigravity read it too".
+  // "linuxbox reads it too", "Codex and Antigravity on linuxbox read it too".
   const readerIds = instructions ? readersOf(change, index) : [];
   const readers = readerIds.length > 0 ? placesInWords(readerIds, index) : "";
   const getters = [

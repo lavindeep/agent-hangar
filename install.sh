@@ -90,7 +90,7 @@ esac
 shell=${SHELL:-}
 shell=${shell##*/}
 case ${shown#\$HOME} in
-*[\'\"\$\`\\]*) shell= ;;
+*[\'\"\$\`\\!]*) shell= ;;
 esac
 # A new terminal on macOS starts a login shell, and bash reads only the first of these it finds.
 rc='~/.bashrc'
@@ -120,7 +120,7 @@ found=$(command -v hangar || true)
 run=hangar
 if [ -z "$found" ] || ! [ "$found" -ef "$dir/hangar" ]; then
 	case ${shown#\$HOME} in
-	*[\'\"\$\`\\]*) run="'$(printf '%s' "$dir/hangar" | sed "s/'/'\\\\''/g")'" ;;
+	*[\'\"\$\`\\!]*) run="'$(printf '%s' "$dir/hangar" | sed "s/'/'\\\\''/g")'" ;;
 	*) run="\"$shown/hangar\"" ;;
 	esac
 fi
@@ -133,7 +133,7 @@ elif ! [ "$found" -ef "$dir/hangar" ]; then
 	echo "Typing hangar runs $found, not this one. Remove that copy, or put $dir first on your PATH."
 fi
 
-# An update leaves a machine that is set up as it is.
+# A machine that is already set up needs no init step.
 if ! [ -f "$state/machine.json" ]; then
 	if [ "$run" != hangar ]; then
 		echo "Until then, run it by its full path."

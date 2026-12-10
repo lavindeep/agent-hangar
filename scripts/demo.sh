@@ -85,10 +85,14 @@ for log in linuxbox macbook; do
 	if ! grep -q "is running" "$WORLD/$log.log"; then
 		echo "The $log dashboard didn't start:" >&2
 		cat "$WORLD/$log.log" >&2
+		again=
+		if [ -n "${HANGAR_DEMO_DIR:-}" ]; then
+			again="HANGAR_DEMO_DIR=$(printf %q "$WORLD") "
+		fi
 		if [ -n "${BASH_SOURCE[0]:-}" ]; then
-			again="bash $(printf %q "${BASH_SOURCE[0]}") $((PORT + 2))"
+			again="${again}bash $(printf %q "${BASH_SOURCE[0]}") $((PORT + 2))"
 		else
-			again="curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && bash hangar-demo.sh $((PORT + 2))"
+			again="curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && ${again}bash hangar-demo.sh $((PORT + 2))"
 		fi
 		echo "Pass a free first port. The demo also uses the one after it. For example: $again" >&2
 		xargs kill 2>/dev/null < "$WORLD/pids" || true

@@ -57,7 +57,7 @@ With the GitHub CLI signed in, `hangar init` creates a private repository named 
 
 On each other machine, install `hangar` and run `hangar init <address>` with the same address. If `hangar init` created the repository, `hangar status` on the first machine prints its address. Each machine needs git access to the repository without a password prompt, such as an SSH key or `gh auth login`, because Agent Hangar runs git in the background. The [guide](./docs/guide.md) covers what happens to the files each machine already has.
 
-To build from source, follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md), then copy the built `hangar` into a folder on your PATH, such as `~/.local/bin`, before you run `hangar init`. The tools' hooks run the copy that `hangar init` ran.
+To build from source, follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md), then copy the built `hangar` into a folder on your PATH, such as `~/.local/bin`, before you run `hangar init`. The tools' hooks run the copy that last synced, starting with the one `hangar init` ran.
 
 ### Update
 

@@ -611,7 +611,7 @@ function Sidebar({
 
       {/* As tall as the open change's action bar, so the two top rules form one line. A phone
           can't hover for the tip, so the drawer says what the mode does under the switch. */}
-      <div className="mt-auto shrink-0 border-t border-line pt-3.5 max-lg:pt-2 lg:h-[62px]">
+      <div className="mt-auto shrink-0 border-t border-line pt-3.5 max-lg:py-2 lg:h-[62px]">
         <ModeControl />
         <p className="mt-1.5 px-1 text-sm text-muted lg:hidden">{modeSentences[overview.mode]}</p>
       </div>
@@ -1183,8 +1183,8 @@ function ModeControl() {
       {ready.length === 0 && stillWait && <p>{stillWait}</p>}
       <p>
         Each machine accepts its own edits once they pass every check and sit unchanged for 30 seconds. These
-        always wait for you: files a machine already had, skills imported from a link, shared settings, library
-        setup, and edits made to an older version. You can roll back any accepted edit in History.
+        always wait for you: files found on a machine, skills imported from a link, shared settings, library setup,
+        and edits made to an older version. You can roll back any accepted edit in History.
       </p>
     </Confirm>
   );

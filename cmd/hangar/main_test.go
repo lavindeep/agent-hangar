@@ -20,7 +20,9 @@ func TestHelpChangesNothingAndAnUnknownCommandSaysSo(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, "hangar")); err == nil {
 		t.Error("asking for help wrote to Agent Hangar's folder")
 	}
-	if err := run([]string{"bogus"}); err == nil || !strings.Contains(err.Error(), `"bogus" isn't a hangar command`) {
-		t.Errorf("hangar bogus: %v", err)
+	for _, args := range [][]string{{"bogus"}, {"bogus", "--help"}} {
+		if err := run(args); err == nil || !strings.Contains(err.Error(), `"bogus" isn't a hangar command`) {
+			t.Errorf("hangar %s: %v", strings.Join(args, " "), err)
+		}
 	}
 }

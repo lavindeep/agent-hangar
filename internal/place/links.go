@@ -413,7 +413,13 @@ func (p Placer) backupName(path string) string {
 }
 
 // SaveAs is Save with the name the copy gets inside the archive.
-func (p Placer) SaveAs(path, name string) error {
+func (p Placer) SaveAs(path, name string) error { return p.saveAs(path, name, false) }
+
+// SaveOwnFiles is SaveAs without the clutter Ignored names below path, such as a skill's
+// node_modules. The caller must leave that clutter where it is.
+func (p Placer) SaveOwnFiles(path, name string) error { return p.saveAs(path, name, true) }
+
+func (p Placer) saveAs(path, name string, ownFiles bool) error {
 	old, err := zip.OpenReader(p.Backup)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("the existing backup at %s can't be read: %w", p.Show(p.Backup), err)
@@ -482,6 +488,12 @@ func (p Placer) SaveAs(path, name string) error {
 	err = filepath.Walk(path, func(file string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return err
+		}
+		if ownFiles && file != path && Ignored(info.Name()) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		inside := name
 		if rel, _ := filepath.Rel(path, file); rel != "." {

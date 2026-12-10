@@ -490,7 +490,7 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) bool {
 				strings.Join(unwritable, ", "), edit.Name, edit.Name, s.Placer.Show(path))
 		}
 		if len(failed) > 0 {
-			s.problem("couldn't change %s in %s without breaking it, so Agent Hangar applied none of %s. Check how those keys are written there, then try again.",
+			s.problem("couldn't change %s in %s without breaking it, so Agent Hangar applied none of %s. Check how those keys are written there, then run hangar sync.",
 				strings.Join(failed, ", "), s.Placer.Show(path), edit.Name)
 		}
 		if len(unwritable) > 0 || len(failed) > 0 {
@@ -902,7 +902,7 @@ func (s *Settings) Codex(hooksPath, configPath string, shared []byte, hooks []Ho
 	settings := TOMLEdit{Name: "settings/codex.toml"}
 	if shared != nil {
 		wanted := map[string]any{}
-		if err := toml.Unmarshal(shared, &wanted); err != nil {
+		if err := toml.Unmarshal(bytes.TrimPrefix(shared, []byte("\xef\xbb\xbf")), &wanted); err != nil {
 			s.problem("settings/codex.toml in the library isn't valid TOML, so Agent Hangar didn't apply it.")
 		} else {
 			settings.Set = FlattenTOML(wanted)

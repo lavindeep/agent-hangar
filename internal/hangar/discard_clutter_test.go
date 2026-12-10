@@ -1,0 +1,52 @@
+package hangar
+
+import (
+	"archive/zip"
+	"io"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Discarding an edit to a library skill leaves its installed packages where they are, so
+// the backup holds only the skill's own files. An owner's ignore rule that exposes the
+// packages to git clean doesn't remove them either.
+func TestDiscardingASkillEditLeavesItsPackagesOutOfTheBackup(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	skillDir := filepath.Join(a.Folder(), "skills", "review")
+	write(t, filepath.Join(skillDir, "node_modules", "pkg", "index.js"), "module.exports = 1\n")
+	write(t, filepath.Join(skillDir, ".venv", "pyvenv.cfg"), "home = /usr/bin\n")
+	write(t, filepath.Join(skillDir, "SKILL.md"), skill+"\nRead the tests too.\n")
+	write(t, filepath.Join(a.Folder(), ".gitignore"), "!node_modules/\n!.venv/\n")
+	a.sync()
+	a.must(a.Discard([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+
+	archive, err := zip.OpenReader(filepath.Join(a.env.Dir, "backup.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	saved := map[string]string{}
+	for _, file := range archive.File {
+		reader, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(reader)
+		reader.Close()
+		saved[file.Name] = string(data)
+		if strings.Contains(file.Name, "node_modules") || strings.Contains(file.Name, ".venv") {
+			t.Fatalf("the backup holds the skill's packages: %s", file.Name)
+		}
+	}
+	if saved["discarded-edits/skills/review/SKILL.md"] != skill+"\nRead the tests too.\n" {
+		t.Fatalf("the backup should hold the discarded edit, got %v", saved)
+	}
+	if got := a.read(".claude/skills/review/node_modules/pkg/index.js"); got != "module.exports = 1\n" {
+		t.Fatalf("the skill's packages should still be there, got %q", got)
+	}
+	if got := a.read(".claude/skills/review/.venv/pyvenv.cfg"); got != "home = /usr/bin\n" {
+		t.Fatalf("the skill's Python environment should still be there, got %q", got)
+	}
+}

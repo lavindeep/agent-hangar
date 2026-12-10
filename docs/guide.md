@@ -34,7 +34,7 @@ An instructions file, skill, or subagent that is a link to another folder, such 
 
 ## Add another machine
 
-With the GitHub CLI signed in to the same account, run `hangar init` with no address, and it finds the library. Otherwise, run it with the first machine's repository address:
+Run the same command as on the first machine. If the first machine ran `hangar init` with no address, run it with no address here too, with the GitHub CLI signed in to the same account, and it finds `agent-hangar-library`. Otherwise, run it with the first machine's repository address:
 
 ```sh
 hangar init git@github.com:you/agent-hangar-library.git

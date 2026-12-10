@@ -469,7 +469,7 @@ func initMachine(env hangar.Env, args []string) error {
 		if _, err := exec.LookPath("gh"); err != nil {
 			return errors.New("give the address of an empty private git repository: hangar init <address>. " +
 				"To add this machine to a library you already have, give that library's address. On a machine that has Agent Hangar, hangar status prints it. " +
-				"With the GitHub CLI signed in, hangar init finds your library or creates one")
+				"With the GitHub CLI signed in, hangar init uses the repository agent-hangar-library on your account, and creates it if it isn't there")
 		}
 		found, err := githubLibrary()
 		if err != nil {

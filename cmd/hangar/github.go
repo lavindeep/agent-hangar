@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -53,7 +54,12 @@ func githubLibrary() (string, error) {
 		return "", fmt.Errorf("%s is public, and Agent Hangar would upload your files to it. Make it private, or give the address of another private repository: hangar init <address>", full)
 	}
 	address := repo.URL
-	if protocol, _, _ := gh("config", "get", "git_protocol", "-h", "github.com"); protocol == "ssh" {
+	// The GitHub CLI talks to GH_HOST when it is set, and to github.com otherwise.
+	host := os.Getenv("GH_HOST")
+	if host == "" {
+		host = "github.com"
+	}
+	if protocol, _, _ := gh("config", "get", "git_protocol", "-h", host); protocol == "ssh" {
 		address = repo.SSHURL
 	}
 	fmt.Printf("Using %s for the library, on the GitHub account %s.\n", address, login)

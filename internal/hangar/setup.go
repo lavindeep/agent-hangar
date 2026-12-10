@@ -202,7 +202,7 @@ func withAccessHint(err error, repoURL string) error {
 		hint = "The host didn't accept an SSH key from this machine. Add this machine's SSH key to your account, or use the repository's https address"
 	case strings.Contains(said, "could not read username"), strings.Contains(said, "authentication failed"):
 		hint = "Git couldn't sign in over https. Set up a git credential helper, or use the repository's SSH address with an SSH key"
-		if _, err := exec.LookPath("gh"); err == nil {
+		if _, err := exec.LookPath("gh"); err == nil && hostOf(repoURL) == "github.com" {
 			hint = "Git couldn't sign in over https. Sign in with gh auth login, then run gh auth setup-git so git uses that sign-in. Or use the repository's SSH address with an SSH key"
 		}
 	case strings.Contains(said, "repository not found"), strings.Contains(said, "does not appear to be a git repository"),
@@ -211,7 +211,24 @@ func withAccessHint(err error, repoURL string) error {
 	default:
 		return err
 	}
-	return fmt.Errorf("%w. %s", err, hint)
+	return hinted{err, hint}
+}
+
+// hinted is an error followed by the sentence that names its fix.
+type hinted struct {
+	err  error
+	hint string
+}
+
+// git's own line often ends with a full stop already.
+func (h hinted) Error() string { return strings.TrimSuffix(h.err.Error(), ".") + ". " + h.hint }
+func (h hinted) Unwrap() error { return h.err }
+
+func hostOf(repoURL string) string {
+	if parsed, err := url.Parse(repoURL); err == nil {
+		return parsed.Hostname()
+	}
+	return ""
 }
 
 // sshTarget is the user and host to try ssh with for an SSH address, or "".

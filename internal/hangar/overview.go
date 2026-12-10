@@ -131,12 +131,15 @@ func reaches(states []machineState, from string, p pendingItem, kind, name strin
 		for _, t := range state.Targets {
 			ref := manifest.Target{ID: t.ID, Machine: state.ID, Tool: tools.Tool(t.Tool)}
 			switch {
-			case kind == "manifest" || kind == "settings":
+			case kind == "manifest":
 				gets = true
+			case kind == "settings":
+				// applySettings reads only these two names, each in its own tool.
+				gets = gets || (name == "claude.json" && t.Tool == string(tools.Claude)) || (name == "codex.toml" && t.Tool == string(tools.Codex))
 			case !p.InLibrary && kind == "instructions":
-				// With no default yet, default.md becomes everyone's. Any other stays with
-				// the targets it was found on until the owner assigns it.
-				gets = gets || (m.Instructions.Default == "" && name == "default.md")
+				// With no default yet, a found default.md becomes everyone's. Any other stays
+				// with the targets it was found on until the owner assigns it.
+				gets = gets || (p.Origin == "found" && m.Instructions.Default == "" && name == "default.md")
 			case !p.InLibrary:
 				// New to the library, so it goes wherever its kind can go.
 				gets = gets || kind != "agent" || t.Tool == string(tools.Claude)

@@ -29,6 +29,7 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/hook"
 	"github.com/lavindeep/agent-hangar/internal/server"
 	"github.com/lavindeep/agent-hangar/internal/service"
+	"github.com/lavindeep/agent-hangar/internal/tools"
 	"github.com/lavindeep/agent-hangar/internal/web"
 )
 
@@ -248,7 +249,7 @@ func run(args []string) error {
 		}
 		printReport(report)
 		if !report.Online {
-			return errors.New("couldn't reach the library repository. Check the connection and your access to it, then run hangar sync again")
+			return errors.New("check the connection and your access to the repository, then run hangar sync again")
 		}
 		return nil
 	case "status":
@@ -270,6 +271,7 @@ func run(args []string) error {
 		if err := sameAsListed(rest[0], listedVersions[ids[0]], version); err != nil {
 			return err
 		}
+		printSides(os.Stdout, d, ids[0])
 		printDiff(os.Stdout, diff)
 		return nil
 	case "accept":
@@ -292,6 +294,7 @@ func run(args []string) error {
 			}
 			versions[id] = version
 			fmt.Fprintf(os.Stderr, "\n%s\n", id)
+			printSides(os.Stderr, d, id)
 			printDiff(os.Stderr, diff)
 		}
 		if err := confirm("accept", fmt.Sprintf("Accept %s into the library and send to every machine?", plural(len(ids), "this change", "these %d changes"))); err != nil {
@@ -317,6 +320,9 @@ func run(args []string) error {
 		}
 		if command == "discard" {
 			printDecided(d, ids, "Discarded %s on %s.")
+			if slices.ContainsFunc(ids, func(id string) bool { return !strings.HasPrefix(versions[id], "deleted:") }) {
+				fmt.Println("Each machine saves the copy it discards in its backup.zip first.")
+			}
 			fmt.Println("A change on another machine is undone at that machine's next sync.")
 		} else {
 			printDecided(d, ids, "Kept %s on %s only.")
@@ -326,11 +332,11 @@ func run(args []string) error {
 	case "history":
 		overview := d.Overview()
 		for _, entry := range overview.History {
-			mark := " "
+			subject := entry.Subject
 			if entry.RolledBack {
-				mark = "x"
+				subject += " (rolled back)"
 			}
-			fmt.Printf("%s %s  %s  %s\n", mark, entry.Commit[:7], entry.At.Local().Format("2006-01-02 15:04"), entry.Subject)
+			fmt.Printf("%s  %s  %s\n", entry.Commit[:7], entry.At.Local().Format("2006-01-02 15:04"), subject)
 		}
 		return nil
 	case "rollback":
@@ -647,6 +653,8 @@ func status(d *hangar.Hangar) error {
 		switch {
 		case waiting[machine.ID] > 0:
 			state = plural(waiting[machine.ID], "1 change waits", "%d changes wait")
+		case len(machine.Problems) > 0:
+			state = plural(len(machine.Problems), "1 problem", "%d problems")
 		case machine.Behind:
 			state = "behind"
 		}
@@ -698,7 +706,7 @@ func status(d *hangar.Hangar) error {
 				items []string
 			}{{"Its own, waiting for you", waits}, {keptOn, kept}, {"Its own", other}} {
 				if len(group.items) > 0 {
-					fmt.Printf("        %s: %s\n", group.label, strings.Join(group.items, ", "))
+					fmt.Printf("        %s: %s\n", group.label, strings.Join(ownNames(target, group.items), ", "))
 				}
 			}
 		}
@@ -753,6 +761,52 @@ func printDecided(d *hangar.Hangar, ids []string, format string) {
 	}
 }
 
+// printSides says which side of a diff is which, before the diff.
+func printSides(out io.Writer, d *hangar.Hangar, id string) {
+	machine, _, _ := strings.Cut(id, ":")
+	fmt.Fprintf(out, "  Lines with - are the library's version. Lines with + are %s's.\n", machineNames(d.Overview())[machine])
+}
+
+// nothingWaits says so, and names what still needs the owner, so an empty list never
+// says every machine matches the library while one doesn't.
+func nothingWaits(machines []api.Machine) string {
+	var troubled []string
+	behind := 0
+	for _, machine := range machines {
+		switch {
+		case len(machine.Problems) > 0:
+			troubled = append(troubled, machine.Name)
+		case machine.Behind:
+			behind++
+		}
+	}
+	var notes []string
+	if len(troubled) > 0 {
+		notes = append(notes, strings.Join(troubled, " and ")+plural(len(troubled), " needs you", " need you"))
+	}
+	if behind > 0 {
+		notes = append(notes, plural(behind, "1 machine hasn't", "%d machines haven't")+" caught up with the library yet")
+	}
+	if len(notes) == 0 {
+		return "Nothing waits. Every machine that has reported matches the library."
+	}
+	return "Nothing waits, but " + strings.Join(notes, ", and ") + ". hangar status shows where each machine is."
+}
+
+// ownNames names a tool's own instructions file as the tool does, such as CLAUDE.md, with
+// the library path the changes list uses for it.
+func ownNames(target api.Target, items []string) []string {
+	layout, known := tools.For(tools.Tool(target.Tool))
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		if known && strings.HasPrefix(item, "instructions/") {
+			item = fmt.Sprintf("%s (%s)", filepath.Base(layout.InstructionsPath("")), item)
+		}
+		names = append(names, item)
+	}
+	return names
+}
+
 func changes(env hangar.Env, d *hangar.Hangar) error {
 	overview := d.Overview()
 	rows := make([]listedRow, 0, len(overview.Changes))
@@ -764,14 +818,17 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 		return err
 	}
 	if len(overview.Changes) == 0 {
-		fmt.Println("Nothing waits. Every machine that has reported matches the library.")
+		fmt.Println(nothingWaits(overview.Machines))
 		return nil
 	}
 	names := machineNames(overview)
 	for index, change := range overview.Changes {
 		what := "edited on " + names[change.Machine]
-		if strings.HasPrefix(change.Version, "deleted:") {
+		switch {
+		case strings.HasPrefix(change.Version, "deleted:"):
 			what = "deleted on " + names[change.Machine]
+		case !change.InLibrary:
+			what = "new on " + names[change.Machine]
 		}
 		if change.Origin == "found" {
 			what = "found on " + names[change.Machine] + ", not from the library"
@@ -789,10 +846,14 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 			}
 		}
 		if change.Request != nil {
-			fmt.Printf("      Your decision (%s) is on its way to %s.\n", *change.Request, names[change.Machine])
+			decision := *change.Request
+			if decision == "keep-local" {
+				decision = "keep on that machine"
+			}
+			fmt.Printf("      Your decision (%s) is on its way to %s.\n", decision, names[change.Machine])
 		}
 	}
-	fmt.Println("\nUse the number or the item with diff, accept, discard and keep. For example: hangar diff 1")
+	fmt.Println("\nUse the number or the path with diff, accept, discard and keep. For example: hangar diff 1")
 	return nil
 }
 

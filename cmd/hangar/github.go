@@ -24,9 +24,13 @@ type githubRepo struct {
 // address in the protocol the GitHub CLI uses for git.
 func githubLibrary() (string, error) {
 	login, said, err := gh("api", "user", "--jq", ".login")
-	if err != nil || login == "" {
-		return "", fmt.Errorf("couldn't tell which GitHub account the GitHub CLI is signed in to. The GitHub CLI said: %s\n"+
-			"Sign in with gh auth login and run hangar init again, or give the address of an empty private repository: hangar init <address>", said)
+	switch {
+	// Signed out, gh says to run gh auth login, and with a token GitHub refuses, it says to try it.
+	case err != nil && strings.Contains(said, "gh auth login"):
+		return "", fmt.Errorf("the GitHub CLI isn't signed in. The GitHub CLI said: %s\nSign in with gh auth login and run hangar init again. %s", said, addressInstead)
+	case err != nil || login == "":
+		return "", fmt.Errorf("couldn't reach GitHub to see which account the GitHub CLI is signed in to. The GitHub CLI said: %s\n"+
+			"Run hangar init again once GitHub answers. %s", said, addressInstead)
 	}
 	// The full name, so a repository of the same name in an organisation never matches.
 	full := login + "/" + libraryName
@@ -67,6 +71,12 @@ func githubLibrary() (string, error) {
 	return address, nil
 }
 
+// addressInstead is the way past the GitHub CLI. It names the library first, so a machine that
+// joins doesn't start a second library.
+const addressInstead = "Or give an address: on a machine joining your library, run hangar init <address> " +
+	"with the address hangar status prints on a machine that has Agent Hangar. " +
+	"On your first machine, give the address of an empty private repository"
+
 // viewGitHubRepo reads a repository by its full name. found is false when it doesn't exist.
 func viewGitHubRepo(full string) (repo githubRepo, found bool, err error) {
 	out, said, err := gh("repo", "view", full, "--json", "isPrivate,nameWithOwner,url,sshUrl")
@@ -74,8 +84,7 @@ func viewGitHubRepo(full string) (repo githubRepo, found bool, err error) {
 	case err != nil && strings.Contains(said, "Could not resolve to a Repository"):
 		return repo, false, nil
 	case err != nil:
-		return repo, false, fmt.Errorf("couldn't look for %s on GitHub. The GitHub CLI said: %s\n"+
-			"Run hangar init again, or give the address of your library or of an empty private repository: hangar init <address>", full, said)
+		return repo, false, fmt.Errorf("couldn't look for %s on GitHub. The GitHub CLI said: %s\nRun hangar init again once GitHub answers. %s", full, said, addressInstead)
 	}
 	if err := json.Unmarshal([]byte(out), &repo); err != nil || repo.URL == "" || repo.SSHURL == "" {
 		return repo, false, fmt.Errorf("couldn't read the GitHub CLI's answer about %s: %s", full, out)

@@ -13,7 +13,7 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: The shortest sequence that shows the problem. `scripts/demo.sh` gives you three pretend machines to reproduce it on safely.
+      description: The shortest sequence that shows the problem. The [Try it](https://github.com/lavindeep/agent-hangar#try-it) command in the README gives you three pretend machines to reproduce it on safely, on Linux or macOS.
       placeholder: |
         1. On machine A, edit ~/.claude/CLAUDE.md
         2. Open the dashboard on machine B

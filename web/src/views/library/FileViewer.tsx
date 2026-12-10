@@ -4,8 +4,9 @@ import { href, useHangar, useLoaded } from "../../lib/hangar";
 
 /** One library file, read-only. Closing it goes back to the library's address. */
 export function FileViewer({ path }: { path: string }) {
-  const { api } = useHangar();
-  const file = useLoaded(path, () => api.libraryFile(path));
+  const { api, overview } = useHangar();
+  // A new library version reloads the open file, so it never shows text the library replaced.
+  const file = useLoaded(`${overview.head}:${path}`, () => api.libraryFile(path));
   const close = () => {
     location.hash = href("library");
   };

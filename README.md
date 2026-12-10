@@ -44,7 +44,7 @@ curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-han
 You need:
 
 - git 2.40 or newer.
-- An empty private git repository for the library, or the [GitHub CLI](https://cli.github.com) signed in, as step 2 says.
+- An empty private git repository for the library, or the [GitHub CLI](https://cli.github.com) signed in.
 - Git access to that repository from each machine, with no password prompt. See [Let git reach the repository](#let-git-reach-the-repository).
 - On Windows, Developer Mode, which lets Agent Hangar create links.
 
@@ -67,9 +67,23 @@ You need:
 
    With the GitHub CLI signed in, `hangar init` uses the private repository `agent-hangar-library` on your GitHub account, and creates it if it isn't there. Otherwise, see [Without the GitHub CLI](#without-the-github-cli). `hangar open` opens the dashboard, where each instructions file, skill, and subagent this machine already has waits as a change.
 
-3. **Add each other machine.** Install `hangar`. If the first machine ran `hangar init` with no address and this one has the GitHub CLI, run `hangar init` with it signed in to the same account. Otherwise, run `hangar init <address>` with the library's address, however the first machine started. The first line of `hangar status` on any machine that has Agent Hangar ends with it. The [guide](./docs/guide.md#add-another-machine) covers what the machine receives and what happens to the files it already has.
+3. **Add each other machine.** Install `hangar`, then run one of these.
 
-4. **Review what waits.** Accepting needs a person, in the dashboard or at a terminal you opened yourself. Keeping and discarding are your decisions too. Nothing stops an agent from making them. The [guide](./docs/guide.md#review-changes) lists every decision.
+   If the first machine ran `hangar init` with no address, and this machine has the GitHub CLI signed in to the same account:
+
+   ```sh
+   hangar init
+   ```
+
+   Otherwise, with the library's address:
+
+   ```sh
+   hangar init <address>
+   ```
+
+   `hangar status` on the first machine prints the address at the end of its first line. The [guide](./docs/guide.md#add-another-machine) covers what the machine receives and what happens to the files it already has.
+
+4. **Review what waits.** In the dashboard, open each change. For a file the machine already had, choose **Add to library** or **Keep on** *machine* **only**. If the library has a different version, pick the version that wins. For an edit, choose **Accept change** or **Discard edit**. At a terminal you opened yourself, `hangar changes` lists what waits and `hangar accept <number>` accepts a change. The [guide](./docs/guide.md#review-changes) lists every decision.
 
 ### Without the GitHub CLI
 
@@ -137,7 +151,7 @@ Then tell the owner the library's address and that the repository is private, an
 
 Agent Hangar is at version 0.1 and one person uses it daily, on Linux. The tests pass on Linux, macOS, and Windows, but no one has run the background program on a real Mac or Windows PC yet.
 
-Two limits are by design. The block on agents is a guardrail. An agent runs as you, so the block stops an agent that follows instructions, and it does not stop a hostile process. Shared settings set keys and never remove one.
+Two limits are by design. The block on agents is a guardrail, and it covers accepting but not keeping or discarding. An agent runs as you, so the block stops an agent that follows instructions, and it does not stop a hostile process. Shared settings set keys and never remove one.
 
 ## Documentation
 

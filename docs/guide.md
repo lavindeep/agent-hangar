@@ -34,11 +34,21 @@ An instructions file, skill, or subagent that is a link to another folder, such 
 
 ## Add another machine
 
-Run the same command as on the first machine. If the first machine ran `hangar init` with no address, run it with no address here too, with the GitHub CLI signed in to the same account, and it finds `agent-hangar-library`. Otherwise, run it with the first machine's repository address:
+Install `hangar`, then run one of these.
+
+If the first machine ran `hangar init` with no address, and this machine has the GitHub CLI signed in to the same account, run it with no address. It finds `agent-hangar-library`:
+
+```sh
+hangar init
+```
+
+Otherwise, run it with the library's address:
 
 ```sh
 hangar init git@github.com:you/agent-hangar-library.git
 ```
+
+To find the address, run `hangar status` on the first machine. It prints the address at the end of its first line.
 
 The machine receives everything in the library. When the machine already has its own version of a library file, Agent Hangar does not overwrite it. The dashboard shows the difference and you choose which version wins, or keep the machine's version on that machine only. For an instructions file, you can also add it to the library as a separate file that only that tool reads.
 

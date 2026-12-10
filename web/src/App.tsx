@@ -1110,7 +1110,7 @@ function ModeControl() {
     </>
   );
   // The server's rule: an edit that passes every check, isn't stale and has no discard or keep
-  // already sent. Files a machine had of its own always wait for a person.
+  // already sent. Files found on a machine always wait for a person.
   const ready = overview.changes.filter(
     (change) =>
       change.origin === "edit" &&

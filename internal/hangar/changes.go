@@ -556,15 +556,18 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 	if separate {
 		return d.acceptSeparate(head, source, machine, from, p, targets)
 	}
-	verb := "Accept"
-	if p.Origin == "found" && !p.InLibrary {
-		verb = "Add"
+	subject := fmt.Sprintf("Accept %s from %s", item, from)
+	switch {
+	case p.Version == "deleted":
+		subject = fmt.Sprintf("Delete %s, as %s did", item, from)
+	case p.Origin == "found" && !p.InLibrary:
+		subject = fmt.Sprintf("Add %s from %s", item, from)
 	}
 	who := d.owner()
 	if by == Auto {
 		who.Name = "Agent Hangar (auto)"
 	}
-	text := message(fmt.Sprintf("%s %s from %s", verb, item, from), map[string]string{
+	text := message(subject, map[string]string{
 		"Kind": "accept", "Machine": machine, "Item": item, "By": string(by), "Took": item + "@" + p.Version,
 	})
 	return d.commitOn(head, text, who, func(ix *index) error {

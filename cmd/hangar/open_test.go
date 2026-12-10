@@ -58,6 +58,26 @@ func TestOpenFindsThisMachinesDashboardAndNothingElse(t *testing.T) {
 	if err := run([]string{"open"}); err != nil {
 		t.Errorf("open should find hangar serve --port %s: %v", port(ours.URL), err)
 	}
+
+	// With no display, such as over ssh, open names the address and how to reach it.
+	if runtime.GOOS != "linux" {
+		return
+	}
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	out, err := os.CreateTemp(root, "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	stdout := os.Stdout
+	os.Stdout = out
+	err = run([]string{"open"})
+	os.Stdout = stdout
+	text, _ := os.ReadFile(out.Name())
+	if err != nil || !strings.Contains(string(text), "127.0.0.1:"+port(ours.URL)+", on this machine only") || !strings.Contains(string(text), "ssh -L") {
+		t.Errorf("open with no display should give the address and how to reach it: %v\n%s", err, text)
+	}
 }
 
 func write(t *testing.T, path, content string) {

@@ -236,10 +236,15 @@ func hostOf(repoURL string) string {
 // sshTarget is the user and host to try ssh with for an SSH address, or "".
 func sshTarget(repoURL string) string {
 	if parsed, err := url.Parse(repoURL); err == nil && parsed.Scheme == "ssh" {
+		target := parsed.Hostname()
 		if parsed.User != nil {
-			return parsed.User.Username() + "@" + parsed.Hostname()
+			target = parsed.User.Username() + "@" + target
 		}
-		return parsed.Hostname()
+		// known_hosts keeps a key per port.
+		if port := parsed.Port(); port != "" {
+			target = "-p " + port + " " + target
+		}
+		return target
 	}
 	// The scp form, such as git@github.com:you/library.git.
 	if target, _, found := strings.Cut(repoURL, ":"); found && !strings.Contains(target, "/") && !strings.Contains(repoURL, "://") {

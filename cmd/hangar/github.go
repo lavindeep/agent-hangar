@@ -39,7 +39,7 @@ func githubLibrary() (string, error) {
 			if strings.Contains(said, "Name already exists on this account") {
 				return "", errors.New("your GitHub account already has a repository named agent-hangar-library, so you may already have a library. " +
 					"On a machine that has Agent Hangar, hangar status prints its address. If no machine has it yet, gh repo view agent-hangar-library --json url prints it. " +
-					"Then run here: hangar init <address>")
+					"Then run here: hangar init <address>. If another machine has just created it, run hangar init again")
 			}
 			return "", fmt.Errorf("couldn't create a private GitHub repository named agent-hangar-library. The GitHub CLI said: %s\n"+
 				"Create an empty private repository yourself and run: hangar init <address>", said)

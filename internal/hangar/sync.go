@@ -185,7 +185,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 	}
 	head := d.head()
 	if head == "" {
-		return survey{}, fmt.Errorf("the library clone at %s has no commit. Remove %s and run hangar init again", d.repo.Dir, d.env.Dir)
+		return survey{}, fmt.Errorf("the library clone at %s has no commit. Move %s somewhere else, because it holds backup.zip and may hold edits nobody accepted, then run hangar init again", d.repo.Dir, d.env.Dir)
 	}
 	var problems []string
 	lib, err := d.accepted(head)
@@ -435,6 +435,10 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 					p.Checks = append(p.Checks, api.Check{Name: "settings-format", OK: false, Detail: reason + ". Fix it before you accept it."})
 				}
 			}
+		}
+		if kind == "manifest" {
+			p.Checks = append(p.Checks, api.Check{Name: "manifest", OK: false,
+				Detail: manifest.File + " sets the mode and which tools get each file, so this waits for you in auto mode too."})
 		}
 		// An item new to the library with a source record is an import, even when an ignore
 		// rule keeps git from listing the record.

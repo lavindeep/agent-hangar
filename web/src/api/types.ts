@@ -112,7 +112,7 @@ export interface Change {
 }
 
 interface Check {
-  name: "secrets" | "skill-format" | "stale" | "settings" | "settings-format" | "import";
+  name: "secrets" | "skill-format" | "stale" | "settings" | "settings-format" | "import" | "manifest";
   ok: boolean;
   /** One plain sentence. */
   detail: string;

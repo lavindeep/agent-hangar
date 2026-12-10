@@ -703,7 +703,8 @@ func status(d *hangar.Hangar) error {
 			for _, item := range own {
 				switch {
 				case slices.ContainsFunc(overview.Changes, func(change api.Change) bool {
-					return change.Origin == "found" && change.Request == nil && change.Item == item && slices.Contains(change.LiveOn, target.ID)
+					return change.Origin == "found" && change.Request == nil && change.Item == item &&
+						(slices.Contains(change.LiveOn, target.ID) || slices.Contains(change.Next, target.ID))
 				}):
 					waits = append(waits, item)
 				case slices.Contains(target.Kept, item):
@@ -788,11 +789,11 @@ func machineNames(overview api.Overview) map[string]string {
 
 // targetNames joins the names of targets, such as "Codex and Antigravity".
 func targetNames(overview api.Overview, ids []string) string {
-	var names []string
+	names := slices.Clone(ids)
 	for _, machine := range overview.Machines {
 		for _, target := range machine.Targets {
-			if slices.Contains(ids, target.ID) {
-				names = append(names, target.Name)
+			if index := slices.Index(ids, target.ID); index >= 0 {
+				names[index] = target.Name
 			}
 		}
 	}

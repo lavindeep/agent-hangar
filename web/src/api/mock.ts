@@ -329,7 +329,7 @@ function initialState(now: number) {
   // Each tool reads its own copy of what it found. old-thinkpad runs an older version, whose report doesn't list them.
   for (const change of changes.filter((each) => each.origin === "found")) {
     for (const target of machines.flatMap((machine) => machine.targets)) {
-      if (change.liveOn.includes(target.id)) target.own?.push(change.item);
+      if (change.liveOn.includes(target.id) || change.next.includes(target.id)) target.own?.push(change.item);
     }
   }
   for (const target of machines.find((machine) => machine.id === THINKPAD)?.targets ?? []) target.own = null;
@@ -945,7 +945,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   // A decided change is no longer its tools' own copy, unless it is kept there.
   const drop = (change: Change, keep = false) => {
     state.changes = state.changes.filter((other) => other !== change);
-    // A copy that waited behind this one comes back as its own change, as in the engine.
+    // A copy that waited behind this one comes back as its own change. The engine shows it at that machine's next report.
     const [following, ...rest] = change.next;
     if (following) {
       const since = new Date().toISOString();

@@ -609,9 +609,11 @@ function Sidebar({
         )}
       </nav>
 
-      {/* As tall as the open change's action bar, so the two top rules form one line. */}
-      <div className="mt-auto h-[62px] shrink-0 border-t border-line pt-3.5 max-lg:pt-2">
+      {/* As tall as the open change's action bar, so the two top rules form one line. A phone
+          can't hover for the tip, so the drawer says what the mode does under the switch. */}
+      <div className="mt-auto shrink-0 border-t border-line pt-3.5 max-lg:py-2 lg:h-[62px]">
         <ModeControl />
+        <p className="mt-1.5 px-1 text-sm text-muted lg:hidden">{modeSentences[overview.mode]}</p>
       </div>
     </div>
   );
@@ -1085,7 +1087,7 @@ const modeOn: Record<Mode, string> = {
 
 const modeSentences: Record<Mode, string> = {
   review: "Every change waits for you.",
-  auto: "Passing edits are accepted at check-in.",
+  auto: "Edits that pass every check are accepted once they sit unchanged for 30 seconds.",
 };
 
 const modes: { mode: Mode; name: string; icon: LucideIcon }[] = [
@@ -1108,7 +1110,7 @@ function ModeControl() {
     </>
   );
   // The server's rule: an edit that passes every check, isn't stale and has no discard or keep
-  // already sent. Files a machine had of its own always wait for a person.
+  // already sent. Files found on a machine always wait for a person.
   const ready = overview.changes.filter(
     (change) =>
       change.origin === "edit" &&
@@ -1124,8 +1126,8 @@ function ModeControl() {
       ? null
       : ready.length === 0
         ? left === 1
-          ? "The waiting change needs your review."
-          : `All ${left} waiting changes need your review.`
+          ? "Auto mode wouldn't accept the waiting change."
+          : `Auto mode wouldn't accept any of the ${left} waiting changes.`
         : left === 1
           ? "The other change needs your review."
           : `The other ${left} changes need your review.`;
@@ -1180,9 +1182,9 @@ function ModeControl() {
       )}
       {ready.length === 0 && stillWait && <p>{stillWait}</p>}
       <p>
-        Each machine accepts its own edits at check-in, once they pass every check and sit unchanged for 30
-        seconds. Anything found on a machine always waits for you, and so do library setup changes. You can
-        roll back any accepted edit in History.
+        Each machine accepts its own edits once they pass every check and sit unchanged for 30 seconds. These
+        always wait for you: files found on a machine, skills imported from a link, shared settings, library setup,
+        and edits made to an older version. You can roll back any accepted edit in History.
       </p>
     </Confirm>
   );
@@ -1237,8 +1239,9 @@ function ModeControl() {
           </WithTip>
         ))}
       </div>
+      {/* If the mode changed elsewhere since, such as by the phone badge, the old news would be wrong. */}
       <span role="status" className="sr-only">
-        {said}
+        {said === modeOn[overview.mode] ? said : ""}
       </span>
       {confirm}
     </>
@@ -1534,7 +1537,7 @@ function MobileBar({
         </a>
       )}
       <span role="status" className="sr-only">
-        {said}
+        {said === modeOn[overview.mode] ? said : ""}
       </span>
       {leavingAuto && (
         <Confirm

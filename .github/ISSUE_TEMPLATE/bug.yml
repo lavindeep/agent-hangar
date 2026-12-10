@@ -13,7 +13,7 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: The shortest sequence that shows the problem. `scripts/demo.sh` gives you three pretend machines to reproduce it on safely.
+      description: The shortest sequence that shows the problem. The README's Try it command gives you three pretend machines to reproduce it on safely.
       placeholder: |
         1. On machine A, edit ~/.claude/CLAUDE.md
         2. Open the dashboard on machine B

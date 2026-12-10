@@ -17,6 +17,16 @@ Agent Hangar also adds two hooks of its own to each tool: one syncs at session s
 
 Agent Hangar never copies a tool's whole settings file, its MCP server definitions, or its secrets into the library. The library holds only the settings keys you put there.
 
+### On each machine
+
+Outside the library, Agent Hangar writes these on each machine:
+
+| What | Where |
+|---|---|
+| Its hooks | Claude Code: `~/.claude/settings.json`. Codex: `~/.codex/hooks.json`, with trust records under `[hooks.state]` in `~/.codex/config.toml`. Antigravity: `~/.gemini/config/hooks.json`. |
+| Agent Hangar's folder | `~/.config/agent-hangar` on Linux, `~/Library/Application Support/agent-hangar` on macOS, `%AppData%\agent-hangar` on Windows. It holds this machine's copy of the library, `backup.zip`, `config.json`, and the machine's own records. |
+| The background program | Linux: a systemd user service, `~/.config/systemd/user/hangar.service`. Its log: `journalctl --user -u hangar`. macOS: a launch agent, `~/Library/LaunchAgents/dev.hangar.serve.plist`. Its log: `~/Library/Logs/hangar.log`. Windows: an `Agent Hangar` entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, with no log. |
+
 ## How syncing works
 
 The background program syncs on three triggers:

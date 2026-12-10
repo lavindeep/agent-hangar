@@ -70,17 +70,6 @@ fi
 mv -f "$new" "$dir/hangar"
 echo "Installed $version in $dir"
 
-# The background program keeps running the old version until it restarts.
-for service in "$HOME/.config/systemd/user/hangar.service" "$HOME/Library/LaunchAgents/dev.hangar.serve.plist"; do
-	if [ -f "$service" ] && grep -qF "$dir/hangar" "$service"; then
-		if "$dir/hangar" service install > /dev/null; then
-			echo "Restarted Agent Hangar on the new version."
-		else
-			echo "Restart Agent Hangar on the new version with: hangar service install"
-		fi
-	fi
-done
-
 # When hangar isn't on PATH, print the line that adds it for the shell the owner logs in
 # with. The script never edits their shell files.
 case $dir in
@@ -124,6 +113,18 @@ if [ -z "$found" ] || ! [ "$found" -ef "$dir/hangar" ]; then
 	*) run="\"$shown/hangar\"" ;;
 	esac
 fi
+
+# The background program keeps running the old version until it restarts.
+for service in "$HOME/.config/systemd/user/hangar.service" "$HOME/Library/LaunchAgents/dev.hangar.serve.plist"; do
+	if [ -f "$service" ] && grep -qF "$dir/hangar" "$service"; then
+		if "$dir/hangar" service install > /dev/null; then
+			echo "Restarted Agent Hangar on the new version."
+		else
+			echo "Restart Agent Hangar on the new version with: $run service install"
+		fi
+	fi
+done
+
 if [ -z "$found" ] && [ -n "$add" ]; then
 	echo "$dir isn't on your PATH. Add it for $shell with this command, then open a new terminal:"
 	echo "  $add"

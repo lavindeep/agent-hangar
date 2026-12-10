@@ -7,7 +7,8 @@
 #
 # Usage: scripts/demo.sh [first port, default 4801]
 #    or: curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && bash hangar-demo.sh
-# The demo uses the first port and the one after it. HANGAR_DEMO_DIR picks the folder.
+# The demo uses the first port and the one after it. HANGAR_DEMO_DIR picks the folder, which
+# is hangar-demo in $TMPDIR, or in /tmp, unless you set it.
 # Running again stops the demo in that folder and deletes it.
 # Runs the hangar built in this repository, or else the one on your PATH, or else downloads
 # the latest release into the temporary folder.
@@ -15,12 +16,16 @@ set -euo pipefail
 
 PORT=${1:-4801}
 WORLD=${HANGAR_DEMO_DIR:-${TMPDIR:-/tmp}/hangar-demo}
+case $WORLD in /*) ;; *) WORLD=$PWD/$WORLD ;; esac
 
 # The command that runs this demo again in the same folder, as it was started. It names the
 # folder, so it never runs in another one, which would stop and delete the demo there.
 rerun="HANGAR_DEMO_DIR=$(printf %q "$WORLD") "
-if [ -n "${BASH_SOURCE[0]:-}" ]; then
-	rerun="${rerun}bash $(printf %q "${BASH_SOURCE[0]}")"
+script=${BASH_SOURCE[0]:-}
+case $script in /* | "") ;; *) script=$PWD/$script ;; esac
+# bash <(curl ...) runs the script from a pipe, which can't be run again.
+if [ -f "$script" ]; then
+	rerun="${rerun}bash $(printf %q "$script")"
 else
 	rerun="curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && ${rerun}bash hangar-demo.sh"
 fi

@@ -176,6 +176,60 @@ export const foundBy = (change: Change, index: Index) =>
     }),
   );
 
+/** The file each tool reads its instructions from, inside its folder. */
+const instructionFiles: Record<Tool, string> = {
+  claude: "CLAUDE.md",
+  codex: "AGENTS.md",
+  antigravity: "GEMINI.md",
+};
+
+/** "~/.claude/CLAUDE.md and ~/.codex/AGENTS.md": the files on disk a found instructions file is. */
+export const filesOnDisk = (change: Change, index: Index) =>
+  list(
+    change.liveOn.map((id) => {
+      const target = index.targets.get(id)?.target;
+      if (!target) return id;
+      const slash = target.dir.includes("\\") && !target.dir.includes("/") ? "\\" : "/";
+      return `${target.dir}${slash}${instructionFiles[target.tool]}`;
+    }),
+  );
+
+/**
+ * The other tools on a change's own machine that adding or using it also reaches: a found file,
+ * or an edit the library doesn't have yet, such as an import. The engine's reaches leaves out the
+ * machine a change came from. A new default.md becomes every tool's when the library has no
+ * default yet, but only as a found file. A tool with its own copy keeps it and gets a choice
+ * instead, and a report too old to say counts as having one. Shared settings reach every install
+ * of their tool once accepted, edited or new.
+ */
+export function alsoOnOrigin(change: Change, index: Index, defaultFile: string): string[] {
+  const machine = index.machines.get(change.machine);
+  if (!machine) return [];
+  if (change.kind === "settings") {
+    const tool = change.name === "claude.json" ? "claude" : change.name === "codex.toml" ? "codex" : null;
+    return machine.targets.filter((target) => target.tool === tool).map((target) => target.name);
+  }
+  if (change.origin === "edit" && change.inLibrary) return [];
+  const ownCopy = (target: Target) =>
+    target.own === null ||
+    target.own.some((item) => (change.kind === "instructions" ? item.startsWith("instructions/") : item === change.item));
+  const gets = (target: Target) =>
+    change.inLibrary
+      ? change.kind === "skill"
+        ? target.skills.includes(change.name)
+        : change.kind === "agent"
+          ? target.agents.includes(change.name)
+          : change.kind === "instructions" && target.instructions === change.name
+      : !ownCopy(target) &&
+        (change.kind === "skill" ||
+          (change.kind === "agent" && target.tool === "claude") ||
+          (change.kind === "instructions" &&
+            change.origin === "found" &&
+            change.name === "default.md" &&
+            defaultFile === ""));
+  return machine.targets.filter((target) => !change.liveOn.includes(target.id) && gets(target)).map((target) => target.name);
+}
+
 /** The targets other than the ones it was found on that read the library's instructions file a change would replace. */
 export const readersOf = (change: Change, index: Index) =>
   [...index.targets]
@@ -183,7 +237,13 @@ export const readersOf = (change: Change, index: Index) =>
     .map(([id]) => id);
 
 /** Where a change is live now and where a decision would send it. */
-export function whereSentence(change: Change, index: Index, now: number, checkedAt: string | null): string {
+export function whereSentence(
+  change: Change,
+  index: Index,
+  now: number,
+  checkedAt: string | null,
+  defaultFile: string,
+): string {
   const origin = machineName(change.machine, index);
   const removal = isRemoval(change);
   const live = places(change.liveOn, index).join("; ");
@@ -201,22 +261,6 @@ export function whereSentence(change: Change, index: Index, now: number, checked
       ? ` It ${removal ? "leaves" : "reaches"} ${list(sleeping)} when ${sleeping.length === 1 ? "that machine is" : "those machines are"} next switched on.`
       : "";
 
-  if (change.origin === "found" && change.inLibrary) {
-    const spread = others.length > 0 ? ` and sends it to ${otherNames}` : "";
-    const instructions = change.kind === "instructions";
-    const where = instructions ? ` in ${foundBy(change, index)}` : "";
-    const readers = instructions ? readersOf(change, index) : [];
-    const use =
-      readers.length > 0
-        ? `Using ${origin}'s version replaces ${change.name} for everything that reads it: ${places(readers, index).join("; ")}.`
-        : `Using ${origin}'s version puts it in the library${spread}.`;
-    return `${origin} has its own version of ${change.name}${where}, and the library has a different one. ${use} Using the library's version replaces the copy on ${origin} and saves that copy to a backup first.${
-      instructions
-        ? ` Adding it as a separate file puts ${origin}'s text in the library under its own name, read only by ${foundBy(change, index)} on ${origin}.`
-        : ""
-    }`;
-  }
-
   if (removal) {
     const spread =
       others.length > 0
@@ -232,11 +276,44 @@ export function whereSentence(change: Change, index: Index, now: number, checked
         ? `Already live on ${withTools(change, index, live)}.`
         : `Only on ${withTools(change, index, live)}, and not in the library.`;
   const verb = change.origin === "edit" ? "Accepting" : "Adding it to the library";
+  const kind = kindNames[change.kind].toLowerCase();
+  const here = alsoOnOrigin(change, index, defaultFile);
   const spread =
     others.length > 0
-      ? `${verb} sends it to ${otherNames}.${later}`
-      : `No other machine gets this ${kindNames[change.kind].toLowerCase()}, so ${verb.toLowerCase()} only records it in the library.`;
+      ? `${verb} sends it to ${otherNames}${here.length > 0 ? ` and to ${list(here)} on ${origin}` : ""}.${later}`
+      : here.length > 0
+        ? `No other machine gets this ${kind}. ${verb} also gives it to ${list(here)} on ${origin}.`
+        : `No other machine gets this ${kind}, so ${verb.toLowerCase()} only records it in the library.`;
   return `${liveNow} ${spread}`;
+}
+
+/**
+ * A machine's own copy that differs from the library's: one lead line, then what each button
+ * does, keyed by the button. Who else gets the file and the backup stay on screen.
+ */
+export function choiceWords(change: Change, index: Index, defaultFile: string) {
+  const origin = machineName(change.machine, index);
+  const instructions = change.kind === "instructions";
+  const lead = `${origin} has its own ${change.name}${instructions ? ` in ${foundBy(change, index)}` : ""}. Red lines are the library's, green lines are ${origin}'s.`;
+  const others = change.reaches.filter((id) => id !== change.machine);
+  const readers = instructions ? places(readersOf(change, index), index) : [];
+  const getters = [
+    ...(others.length > 3 ? [plural(others.length, "other machine")] : others.map((id) => machineName(id, index))),
+    ...alsoOnOrigin(change, index, defaultFile).map((tool) => `${tool} on ${origin}`),
+  ];
+  const use =
+    instructions && readersOf(change, index).length > 0
+      ? `${readers.join("; ")} ${readers.length === 1 && !readers[0]?.includes(" and ") ? "reads" : "read"} it too.`
+      : !instructions && getters.length > 0
+        ? `${list(getters)} ${getters.length === 1 && others.length <= 3 ? "gets" : "get"} it too.`
+        : "no other tool gets it.";
+  return {
+    lead,
+    use,
+    library: `${origin}'s copy goes to backup.zip first.`,
+    separate: `only ${foundBy(change, index)} on ${origin} ${change.liveOn.length > 1 ? "read" : "reads"} it.`,
+    keep: "nothing changes anywhere.",
+  };
 }
 
 // "linuxbox in Claude Code and Codex" when everything live is on the machine that made it.

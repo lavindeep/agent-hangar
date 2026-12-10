@@ -20,12 +20,12 @@ func TestStatusCountsAToolsOwnFilesWhileTheyWaitAndOnceKept(t *testing.T) {
 	link(t, filepath.Join(home, "dotfiles", "agents"), filepath.Join(home, ".claude", "agents"))
 
 	text := status("init", "--no-service", "--name", "alpha")
-	claude := "its own instructions, 1 skill, 1 subagent\n        Its own, waiting for you: instructions/default.md, skills/review\n        Its own: agents/reader.md\n"
+	claude := "its own instructions, 1 skill, 1 subagent\n        Its own, waiting for you: CLAUDE.md (instructions/default.md), skills/review\n        Its own: agents/reader.md\n"
 	if !strings.Contains(text, claude) || strings.Count(text, "no instructions, 1 skill\n        Its own: skills/review\n") != 2 {
 		t.Errorf("status should count and name what each tool reads of its own:\n%s", text)
 	}
 	text = status("keep", "instructions/default.md", "skills/review")
-	claude = "its own instructions, 1 skill, 1 subagent\n        Its own, kept on this machine: instructions/default.md, skills/review\n        Its own: agents/reader.md\n"
+	claude = "its own instructions, 1 skill, 1 subagent\n        Its own, kept on this machine: CLAUDE.md (instructions/default.md), skills/review\n        Its own: agents/reader.md\n"
 	codex := "no instructions, 1 skill\n        Its own, waiting for you: skills/review\n"
 	antigravity := "no instructions, 1 skill\n        Its own: skills/review\n"
 	if !strings.Contains(text, claude) || !strings.Contains(text, codex) || !strings.Contains(text, antigravity) {
@@ -42,7 +42,7 @@ func TestStatusCountsFilesLinkedToDotfiles(t *testing.T) {
 	link(t, filepath.Join(home, "dotfiles", "review"), filepath.Join(home, ".claude", "skills", "review"))
 
 	text := status("init", "--no-service", "--name", "alpha")
-	if !strings.Contains(text, "its own instructions, 1 skill\n        Its own: instructions/default.md, skills/review\n") {
+	if !strings.Contains(text, "its own instructions, 1 skill\n        Its own: CLAUDE.md (instructions/default.md), skills/review\n") {
 		t.Errorf("status should count the linked CLAUDE.md and skill as Claude Code's own:\n%s", text)
 	}
 }

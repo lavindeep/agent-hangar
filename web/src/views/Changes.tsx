@@ -293,7 +293,7 @@ function AddAll() {
                 const same = asked[1].every((change) => reach(change) === reach(asked[1][0] ?? change));
                 const others = same
                   ? arrivalWords(asked[1], "them", hangar, hangar.now, overview.checkedAt)
-                  : "Each reaches the machines that read it within a minute.";
+                  : "Each goes on to any machine it reaches.";
                 return `Added ${plural(asked[1].length, "file")} from ${machines.get(asked[0])?.name ?? asked[0]}. ${others || "No other machine gets them."}`;
               },
             ).then(() => setAsked(null))

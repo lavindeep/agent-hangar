@@ -651,10 +651,10 @@ func status(d *hangar.Hangar) error {
 	for _, machine := range overview.Machines {
 		state := "in step"
 		switch {
-		case waiting[machine.ID] > 0:
-			state = plural(waiting[machine.ID], "1 change waits", "%d changes wait")
 		case len(machine.Problems) > 0:
 			state = plural(len(machine.Problems), "1 problem", "%d problems")
+		case waiting[machine.ID] > 0:
+			state = plural(waiting[machine.ID], "1 change waits", "%d changes wait")
 		case machine.Behind:
 			state = "behind"
 		}
@@ -782,7 +782,11 @@ func nothingWaits(machines []api.Machine) string {
 	}
 	var notes []string
 	if len(troubled) > 0 {
-		notes = append(notes, strings.Join(troubled, " and ")+plural(len(troubled), " needs you", " need you"))
+		note := troubled[0] + " needs you"
+		if n := len(troubled); n > 1 {
+			note = strings.Join(troubled[:n-1], ", ") + " and " + troubled[n-1] + " need you"
+		}
+		notes = append(notes, note)
 	}
 	if behind > 0 {
 		notes = append(notes, plural(behind, "1 machine hasn't", "%d machines haven't")+" caught up with the library yet")

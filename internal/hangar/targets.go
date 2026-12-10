@@ -303,8 +303,9 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			if place.SameContent(result.Found[at].Source, source) {
 				result.Found[at].Targets = append(result.Found[at].Targets, t.ID)
 			} else {
-				problem("%s has its own version of %s as well. It waits in Changes after you decide on %s.",
-					d.placer.Show(source), item, d.placer.Show(result.Found[at].Source))
+				first := d.placer.Show(result.Found[at].Source)
+				problem("%s and %s hold different versions of %s. Decide on %s in Changes, and the other one waits there next.",
+					first, d.placer.Show(source), item, first)
 			}
 			return
 		}

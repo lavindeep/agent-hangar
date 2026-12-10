@@ -26,7 +26,20 @@ const kinds: { kind: Upload["kind"]; label: string; nameHint: string }[] = [
   { kind: "agent", label: "A subagent", nameHint: "The subagent's name, without .md." },
 ];
 
-const junk = new Set([".git", ".DS_Store", "Thumbs.db", "node_modules"]);
+// The same names as place.Ignored in internal/place/links.go, which the engine leaves out
+// anyway. Skipping them here keeps a .venv from being uploaded at all.
+const junk = new Set([
+  ".git",
+  ".DS_Store",
+  "Thumbs.db",
+  "desktop.ini",
+  "__pycache__",
+  "node_modules",
+  ".venv",
+  ".pytest_cache",
+  ".ruff_cache",
+  ".mypy_cache",
+]);
 const isJunk = (path: string) => path.split("/").some((part) => junk.has(part));
 
 const isFolder = (entry: FileSystemEntry): entry is FileSystemDirectoryEntry => entry.isDirectory;

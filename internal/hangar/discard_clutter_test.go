@@ -3,6 +3,7 @@ package hangar
 import (
 	"archive/zip"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,6 +20,10 @@ func TestDiscardingASkillEditLeavesItsPackagesOutOfTheBackup(t *testing.T) {
 	write(t, filepath.Join(skillDir, ".venv", "pyvenv.cfg"), "home = /usr/bin\n")
 	write(t, filepath.Join(skillDir, "SKILL.md"), skill+"\nRead the tests too.\n")
 	write(t, filepath.Join(a.Folder(), ".gitignore"), "!node_modules/\n!.venv/\n")
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(skillDir, "__pycache__")); err != nil {
+		t.Skipf("this system can't create links: %v", err)
+	}
 	a.sync()
 	a.must(a.Discard([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
 
@@ -36,7 +41,7 @@ func TestDiscardingASkillEditLeavesItsPackagesOutOfTheBackup(t *testing.T) {
 		data, _ := io.ReadAll(reader)
 		reader.Close()
 		saved[file.Name] = string(data)
-		if strings.Contains(file.Name, "node_modules") || strings.Contains(file.Name, ".venv") {
+		if strings.Contains(file.Name, "node_modules") || strings.Contains(file.Name, ".venv") || strings.Contains(file.Name, "__pycache__") {
 			t.Fatalf("the backup holds the skill's packages: %s", file.Name)
 		}
 	}
@@ -48,5 +53,8 @@ func TestDiscardingASkillEditLeavesItsPackagesOutOfTheBackup(t *testing.T) {
 	}
 	if got := a.read(".claude/skills/review/.venv/pyvenv.cfg"); got != "home = /usr/bin\n" {
 		t.Fatalf("the skill's Python environment should still be there, got %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(skillDir, "__pycache__")); err != nil {
+		t.Fatalf("a link named like clutter should still be there: %v", err)
 	}
 }

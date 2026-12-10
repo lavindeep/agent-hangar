@@ -216,11 +216,11 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 				return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it before you import the skill again", p.Item, file, err)
 			}
 		}
-		// Clutter stays even when an ignore rule in the edit exposes it, because it isn't
-		// in the backup.
+		// Clutter stays even when an owner's ignore rule exposes it, because it isn't in the
+		// backup. Without the trailing slash, a rule also covers a link by that name.
 		args := []string{"clean", "-fdq"}
 		for _, rule := range strings.Fields(excludes) {
-			args = append(args, "-e", rule)
+			args = append(args, "-e", strings.TrimSuffix(rule, "/"))
 		}
 		if _, err := d.repo.Run(append(args, "--", literal)...); err != nil {
 			return err

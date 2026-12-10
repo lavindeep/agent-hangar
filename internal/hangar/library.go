@@ -221,12 +221,10 @@ func (d *Hangar) untracked(c gitx.Cmd, paths ...string) ([]string, error) {
 	return files, nil
 }
 
-// advance moves the clone to a newer accepted commit. A path this machine has edited keeps
-// its edit; every other path takes the new content. Edits are noticed against the old
-// commit first, so an edit made before the move is known to be stale.
 // tookFrom lists the items whose copy in this machine's clone the library took between from
-// and to: the edit this machine last reported, not a found file of the same name. What the
-// clone holds beyond that take was never accepted, so it stays as unread as before.
+// and to: the version this machine last surveyed, not a found file of the same name. It only
+// decides whether advance follows the library's files; a take never marks the clone's copy as
+// accepted, so what the clone holds beyond it stays as unread as before.
 func (d *Hangar) tookFrom(l *local, from, to string) map[string]bool {
 	_, offers := d.taken(d.id.ID, from, to)
 	taken := map[string]bool{}
@@ -243,6 +241,9 @@ func (d *Hangar) tookFrom(l *local, from, to string) map[string]bool {
 	return taken
 }
 
+// advance moves the clone to a newer accepted commit. A path this machine has edited keeps
+// its edit; every other path takes the new content. Edits are noticed against the old
+// commit first, so an edit made before the move is known to be stale.
 func (d *Hangar) advance(to string, l *local) error {
 	from := d.head()
 	if from == to {

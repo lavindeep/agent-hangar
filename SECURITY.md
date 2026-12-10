@@ -8,7 +8,7 @@ Include the version from `hangar version`, your operating system, and the steps 
 
 ## Supported versions
 
-Only the latest release receives security fixes.
+Security fixes land on `main` and in the next release. Only the latest release receives them.
 
 ## What each protection covers
 

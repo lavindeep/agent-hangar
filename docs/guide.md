@@ -104,7 +104,7 @@ Every target starts with the same instructions file and every skill. A target is
 	hangar target add claude ~/.claude-open "Claude open-weight"
 	```
 
-	Agent Hangar has no command to remove a registered folder. The only way is to run `hangar uninstall` on that machine, then `hangar init` again. The machine then joins as a new machine. It loses the instructions and skills you set for it, the files it kept on that machine only, and its paired devices.
+	Agent Hangar has no command to remove a registered folder. The only way is to note the library's address from `hangar status`, run `hangar uninstall` on that machine, then run `hangar init <address>`. The machine then joins as a new machine. The instructions, skills, and subagents you set for it no longer apply. It forgets which files you kept on that machine only, so they wait for you again, and it loses its paired devices.
 
 Each target reads one whole instructions file. To share text between two files, use the import syntax of the tool that reads them.
 
@@ -149,7 +149,7 @@ Agent Hangar sets keys and never removes one. When you take a key out of the lib
 
 ## Open the dashboard from another device
 
-The dashboard listens on `127.0.0.1:4747` only. When another program uses port 4747, add a free port to `config.json` in [Agent Hangar's folder](how-it-works.md#what-else-it-writes-on-each-machine), such as `"port": 4800`, and keep its other keys. Then run `hangar service install`. On Windows, also sign out and back in. If you shared the dashboard, run `hangar share --off`, then `hangar share`, and pair your devices again. You do not need Tailscale to use Agent Hangar. To reach the dashboard from your phone or laptop over Tailscale, run this on a machine that stays on, while Agent Hangar runs there:
+The dashboard listens on `127.0.0.1:4747` only. When another program uses port 4747, create `config.json` in [Agent Hangar's folder](how-it-works.md#what-else-it-writes-on-each-machine) with a free port, such as `{"port": 4800}`. If the file is already there, add `"port": 4800` inside its braces and keep its other keys. Then run `hangar service install`. On Windows, also sign out and back in. If you shared the dashboard, run `hangar share --off`, then `hangar share`, and pair your devices again. You do not need Tailscale to use Agent Hangar. To reach the dashboard from your phone or laptop over Tailscale, run this on a machine that stays on, while Agent Hangar runs there:
 
 ```sh
 hangar share

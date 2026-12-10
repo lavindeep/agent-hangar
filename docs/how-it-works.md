@@ -24,7 +24,7 @@ Outside the library, Agent Hangar writes these on each machine:
 | What | Where |
 |---|---|
 | Its hooks | Claude Code: `~/.claude/settings.json`. Codex: `~/.codex/hooks.json` and the trust records in `~/.codex/config.toml`. Antigravity: `~/.gemini/config/hooks.json`. The same files in each folder you added with `hangar target add`. |
-| Agent Hangar's folder | Linux: `~/.config/agent-hangar`, or `$XDG_CONFIG_HOME/agent-hangar` when that is set. macOS: `~/Library/Application Support/agent-hangar`. Windows: `%AppData%\agent-hangar`. It holds this machine's copy of the library, `backup.zip`, `config.json`, and the machine's own records. |
+| Agent Hangar's folder | Linux: `~/.config/agent-hangar`, or `$XDG_CONFIG_HOME/agent-hangar` when that is set. macOS: `~/Library/Application Support/agent-hangar`. Windows: `%AppData%\agent-hangar`. It holds this machine's copy of the library, `backup.zip`, the machine's own records, and `config.json` once you set a port or share the dashboard. |
 | The background program | Linux: a systemd user service, `~/.config/systemd/user/hangar.service`. Its log: `journalctl --user -u hangar`. macOS: a launch agent, `~/Library/LaunchAgents/dev.hangar.serve.plist`. Its log: `~/Library/Logs/hangar.log`. Windows: an `Agent Hangar` entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, with no log. |
 
 ## How syncing works

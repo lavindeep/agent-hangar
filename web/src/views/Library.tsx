@@ -56,36 +56,31 @@ export function Library({ viewing }: { viewing: string | null }) {
       </nav>
 
       <div className="mx-auto max-w-[72rem] space-y-4 px-3 py-4 sm:px-6 sm:py-6">
-        <p className="max-w-[70ch] px-1 text-sm text-muted">
-          The library lives in <span className={`${code} [overflow-wrap:anywhere]`}>{overview.repo}</span> at version{" "}
-          <span className={code}>{overview.head}</span>.
-        </p>
-
         <Instructions />
 
-        <Section id="skills" icon={Sparkles} title="Skills" intro="What each skill is for, where it goes and who has it now.">
+        <Section id="skills" icon={Sparkles} title="Skills">
           <Placements
             kind="skill"
             items={library.skills}
-            empty="The library has no skills yet. Import one below, or accept one that a machine already has from Changes."
+            empty="None yet. Import one below, or add one a machine has from Changes."
           />
         </Section>
 
-        <Section id="subagents" icon={Bot} title="Subagents" intro="Where each subagent goes and who has it now.">
+        <Section id="subagents" icon={Bot} title="Subagents">
           <Placements
             kind="agent"
             items={library.agents}
-            empty="The library has no subagents yet. Import one below, or accept one that a machine already has from Changes."
+            empty="None yet. Import one below, or add one a machine has from Changes."
           />
         </Section>
 
-        <Section id="settings" icon={Settings2} title="Settings" intro="One settings file for each tool, the same on every machine.">
+        <Section id="settings" icon={Settings2} title="Settings">
           {library.settings.length === 0 ? (
             <p className="max-w-[70ch] px-4 py-4 text-muted sm:px-5">
-              The library has no settings files yet. To share settings, create{" "}
-              <code className={code}>settings/claude.json</code> or <code className={code}>settings/codex.toml</code> in
-              a machine's copy of the library, holding only the keys you want on every machine.{" "}
-              <code className={code}>hangar status</code> prints where that copy is. The new file then waits in Changes.
+              No shared settings yet. Create <code className={code}>settings/claude.json</code> or{" "}
+              <code className={code}>settings/codex.toml</code> in a machine's copy of the library, with only the keys
+              you want on every machine. <code className={code}>hangar status</code> prints where the copy is. The file
+              then waits in Changes.
             </p>
           ) : (
             <table className="rows">

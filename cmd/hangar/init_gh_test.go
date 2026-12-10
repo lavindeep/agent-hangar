@@ -14,7 +14,7 @@ import (
 // It prints an update notice on stderr, as gh can. Files in $GH_STANDIN change what it does:
 // signedout, public, protocol (its git_protocol), hidden (view finds nothing, so create meets
 // the existing repository), moved (view answers for a repository that moved to an organisation),
-// and broken (create fails on gh's own config).
+// offline (view can't reach GitHub), and broken (create fails on gh's own config).
 const ghStandIn = `#!/bin/sh
 dir=$GH_STANDIN
 echo "$*" >> "$dir/calls"
@@ -26,6 +26,7 @@ case "$*" in
 	echo sam ;;
 "config get git_protocol -h github.com") cat "$dir/protocol" 2>/dev/null || echo https ;;
 "repo view sam/agent-hangar-library --json isPrivate,nameWithOwner,url,sshUrl")
+	if [ -f "$dir/offline" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
 	if [ ! -d "$repo" ] || [ -f "$dir/hidden" ]; then
 		echo "GraphQL: Could not resolve to a Repository with the name 'sam/agent-hangar-library'. (repository)" >&2
 		exit 1
@@ -163,6 +164,7 @@ func TestInitWithoutAnAddressStopsWhereTheGitHubCLICantHelp(t *testing.T) {
 		}
 	}
 	check("signedout", "gh auth login", "")
+	check("offline", "Run hangar init again", "")
 	check("broken", "Create an empty private repository yourself", "")
 	if err := exec.Command("git", "init", "--quiet", "--bare", filepath.Join(gh, "https", "sam", "agent-hangar-library.git")).Run(); err != nil {
 		t.Fatal(err)

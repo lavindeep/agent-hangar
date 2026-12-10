@@ -1239,7 +1239,7 @@ function ModeControl() {
           </WithTip>
         ))}
       </div>
-      {/* Switched elsewhere since, such as by the phone badge, the old news would be wrong. */}
+      {/* If the mode changed elsewhere since, such as by the phone badge, the old news would be wrong. */}
       <span role="status" className="sr-only">
         {said === modeOn[overview.mode] ? said : ""}
       </span>
@@ -1537,7 +1537,7 @@ function MobileBar({
         </a>
       )}
       <span role="status" className="sr-only">
-        {said}
+        {said === modeOn[overview.mode] ? said : ""}
       </span>
       {leavingAuto && (
         <Confirm

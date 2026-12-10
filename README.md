@@ -36,8 +36,8 @@ curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-han
 
 - The script runs on Linux and macOS. It creates three pretend machines, `linuxbox`, `macbook`, and `gaming-pc`, in a temporary folder, and reads and writes nothing outside it. When `hangar` isn't installed, the script downloads it into the same folder.
 - Open the two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. Start on **Changes**, and select a change to see its diff.
-- To stop the demo and delete its folder, run the **Clean up** command the script prints at the end. Then delete `hangar-demo.sh` if you're done.
 - To start over, run `bash hangar-demo.sh` again. The command keeps the script as `hangar-demo.sh` in the folder you ran it from.
+- To stop the demo and delete its folder, run the **Clean up** command the script prints at the end. Then delete `hangar-demo.sh` if you're done.
 
 ## Install
 
@@ -67,9 +67,9 @@ You need:
 
    With the GitHub CLI signed in, `hangar init` uses the private repository `agent-hangar-library` on your GitHub account, and creates it if it isn't there. Otherwise, see [Without the GitHub CLI](#without-the-github-cli). `hangar open` opens the dashboard, where each instructions file, skill, and subagent this machine already has waits as a change.
 
-3. **Add each other machine.** Install `hangar`, then run the same `hangar init` as on the first machine: with the GitHub CLI signed in to the same account, or `hangar init <address>` with the library's address. The first line of `hangar status` on any machine that has Agent Hangar ends with it. The [guide](./docs/guide.md#add-another-machine) covers what the machine receives and what happens to the files it already has.
+3. **Add each other machine.** Install `hangar`, then run the same `hangar init` as on the first machine: with no address if it had none, with the GitHub CLI signed in to the same account, or else `hangar init <address>` with the library's address. The first line of `hangar status` on any machine that has Agent Hangar ends with it. The [guide](./docs/guide.md#add-another-machine) covers what the machine receives and what happens to the files it already has.
 
-4. **Review what waits.** Accepting, keeping and discarding need a person, in the dashboard or at a terminal they opened themselves. The [guide](./docs/guide.md#review-changes) lists every decision.
+4. **Review what waits.** Accepting needs a person, in the dashboard or at a terminal you opened yourself. Decide keeping and discarding yourself too. The [guide](./docs/guide.md#review-changes) lists every decision.
 
 ### Without the GitHub CLI
 

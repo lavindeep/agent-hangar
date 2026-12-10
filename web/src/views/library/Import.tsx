@@ -14,10 +14,13 @@ interface Staged extends Upload {
   problem: string | null;
 }
 
-/** "Changes", linked to the change an import made, found as the one that wasn't there before. */
+/**
+ * "Changes", linked to the change an import made: this machine's one that wasn't there before.
+ * The sync after an import can also bring other machines' new changes.
+ */
 function changesLink(before: Overview, after: Overview): ReactNode {
   const known = new Set(before.changes.map((change) => change.id));
-  const made = after.changes.find((change) => !known.has(change.id));
+  const made = after.changes.find((change) => change.machine === after.self && !known.has(change.id));
   return (
     <a href={made ? href("changes", made.id) : href("changes")} className="underline underline-offset-4">
       Changes
@@ -26,7 +29,7 @@ function changesLink(before: Overview, after: Overview): ReactNode {
 }
 
 // An import lands on this machine as a change. It is in the library only once accepted.
-const afterImport = (name: ReactNode, before: Overview, after: Overview) =>
+const afterImport = (name: string, before: Overview, after: Overview) =>
   after.mode === "auto" ? (
     <>
       Imported. {name} is on this machine. Auto mode accepts it within a minute if it passes every check. It waits in{" "}

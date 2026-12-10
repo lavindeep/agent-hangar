@@ -50,12 +50,9 @@ export function Instructions() {
   );
 }
 
-/**
- * The targets left with no instructions file, because their tool's exception and their
- * machine's exception name different files, said as the end of a sentence.
- */
-function leftWithout({ machines, library: { assignment } }: Overview): string {
-  const left = machines.flatMap((machine) =>
+/** The targets left with no instructions file, because their tool's and machine's exceptions disagree. */
+function leftWithout({ machines, library: { assignment } }: Overview): string[] {
+  return machines.flatMap((machine) =>
     machine.targets
       .filter((target) => {
         const byTool = assignment.tool[target.tool];
@@ -64,9 +61,17 @@ function leftWithout({ machines, library: { assignment } }: Overview): string {
       })
       .map((target) => `${target.name} on ${machine.name}`),
   );
-  if (left.length === 0) return ".";
-  const them = left.length === 1 ? "it" : "them";
-  return `, except ${list(left)}, which ${left.length === 1 ? "gets" : "get"} no instructions file until you add an exception for ${them}.`;
+}
+
+/**
+ * The notice after an exception changes, followed by the targets it leaves with no file. A
+ * notice about one of those targets would contradict that, so it is left out.
+ */
+function notice(done: string, who: string, next: Overview): string {
+  const left = leftWithout(next);
+  if (left.length === 0) return done;
+  const without = `${list(left)} ${left.length === 1 ? "gets" : "get"} no instructions file until you add an exception for ${left.length === 1 ? "it" : "them"}.`;
+  return left.includes(who) ? without : `${done} ${without}`;
 }
 
 interface Exception extends InstructionsRule {
@@ -99,9 +104,8 @@ function Rules({ files }: { files: string[] }) {
     })),
   ];
 
-  // done is the notice without its full stop, which leftWithout supplies.
-  const assign = (rule: InstructionsRule, done: string) =>
-    act((api) => api.assignInstructions(rule), (next) => done + leftWithout(next));
+  const assign = (rule: InstructionsRule, done: string, who = "") =>
+    act((api) => api.assignInstructions(rule), (next) => notice(done, who, next));
 
   return (
     <div className="border-t border-line">
@@ -134,7 +138,7 @@ function Rules({ files }: { files: string[] }) {
                 label="The default file"
                 files={files}
                 value={assignment.default}
-                onSave={(file) => assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}`)}
+                onSave={(file) => assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}.`)}
               />
             </td>
             <td />
@@ -147,7 +151,7 @@ function Rules({ files }: { files: string[] }) {
                   label={`The file that ${who} reads`}
                   files={files}
                   value={rule.file}
-                  onSave={(file) => assign({ ...rule, file }, `Changed. ${who} now reads ${file}`)}
+                  onSave={(file) => assign({ ...rule, file }, `Changed. ${who} now reads ${file}.`, who)}
                 />
               </td>
               <td className="text-right max-md:absolute max-md:top-3 max-md:right-3">
@@ -156,7 +160,7 @@ function Rules({ files }: { files: string[] }) {
                   label={`Remove the exception for ${who}`}
                   disabled={busy}
                   onClick={() =>
-                    void assign({ ...rule, file: null }, `Removed. ${who} follows the next exception that fits, or the default`)
+                    void assign({ ...rule, file: null }, `Removed. ${who} follows the next exception that fits, or the default.`, who)
                   }
                 />
               </td>
@@ -252,7 +256,7 @@ function AddException({
 }: {
   files: string[];
   taken: string[];
-  onAdd: (rule: InstructionsRule, done: string) => Promise<boolean>;
+  onAdd: (rule: InstructionsRule, done: string, who?: string) => Promise<boolean>;
 }) {
   const hangar = useHangar();
   const [who, setWho] = useState("");
@@ -282,13 +286,13 @@ function AddException({
       onSubmit={(event) => {
         event.preventDefault();
         if (!rule || !chosenFile) return;
-        void onAdd({ ...rule, file: chosenFile }, `Added. ${label} now reads ${chosenFile}`).then(
+        void onAdd({ ...rule, file: chosenFile }, `Added. ${label} now reads ${chosenFile}.`, label ?? "").then(
           (added) => added && setWho(""),
         );
       }}
     >
       <label className="flex min-w-0 flex-col gap-1">
-        <span className="text-xs font-medium text-muted">Give a tool or a machine a different file</span>
+        <span className="text-xs font-medium text-muted">Add an exception for</span>
         <select value={who} onChange={(event) => setWho(event.target.value)} className={fieldLook}>
           <option value="">Choose who</option>
           {groups.map((group) => (

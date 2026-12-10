@@ -105,6 +105,8 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
   const hangar = useHangar();
   const { act, busy, overview, targets } = hangar;
   const [picked, setPicked] = useState<ReadonlySet<Selector>>(() => new Set(item.only));
+  // Only Claude Code reads subagents.
+  const readers: readonly Tool[] = kind === "agent" ? ["claude"] : tools;
 
   const toggle = (selector: Selector) =>
     setPicked((last) => {
@@ -113,16 +115,16 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
       return next;
     });
 
-  // Only Claude Code reads subagents.
-  const readers: readonly Tool[] = kind === "agent" ? ["claude"] : tools;
   const groups = [
     {
       legend: "One tool, on every machine",
       options: readers.map((tool) => ({ selector: `tool:${tool}`, label: toolNames[tool] })),
     },
     {
-      legend: "Every tool on one machine",
-      options: overview.machines.map(({ id, name }) => ({ selector: `machine:${id}`, label: name })),
+      legend: kind === "agent" ? "Claude Code on one machine" : "Every tool on one machine",
+      options: overview.machines
+        .filter((machine) => machine.targets.some((target) => readers.includes(target.tool)))
+        .map(({ id, name }) => ({ selector: `machine:${id}`, label: name })),
     },
     {
       legend: "One tool on one machine",
@@ -133,7 +135,10 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
     },
   ];
 
-  const only = [...picked];
+  // A place no tool here can read from, such as Codex for a subagent, is dropped on save.
+  const offered = new Set(groups.flatMap((group) => group.options.map(({ selector }) => selector)));
+  const only = [...picked].filter((selector) => offered.has(selector));
+  const later = futureInstalls(only, hangar);
   const save = (next: Selector[] | null) =>
     act(
       (api) => api.assignOnly({ kind, name: item.name, only: next }),
@@ -168,7 +173,11 @@ function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClos
           </fieldset>
         ))}
       </div>
-      {only.length > 0 && <p className="mt-3 max-w-[70ch] text-sm text-muted">{futureInstalls(only, hangar)}</p>}
+      {only.length > 0 && (
+        <p className="mt-3 max-w-[70ch] text-sm text-muted">
+          {kind === "agent" ? later.replace("A tool you add to", "Claude Code you add to") : later}
+        </p>
+      )}
       <div className="mt-4 flex flex-wrap gap-2">
         <Button look="primary" disabled={busy || only.length === 0} onClick={() => void save(only)}>
           Limit to these

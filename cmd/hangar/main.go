@@ -39,7 +39,8 @@ const usage = `Agent Hangar keeps your agent setup the same on every machine you
 
 Set up
   hangar init [address]       Start a library in an empty private repository, or join one.
-                              With no address, creates a private GitHub repository with gh.
+                              With no address, uses agent-hangar-library on the account gh
+                              is signed in to, and creates it if it isn't there.
                               --name <name> names this machine. --no-service skips the
                               background program.
   hangar target add <tool> <folder> [name]
@@ -477,30 +478,15 @@ func initMachine(env hangar.Env, args []string) error {
 	}
 	if address == "" {
 		if _, err := exec.LookPath("gh"); err != nil {
-			return errors.New("give the address of an empty private git repository: hangar init <address>. With the GitHub CLI signed in, hangar init creates one for you. " +
-				"To add this machine to a library you already have, give that library's address. On a machine that has Agent Hangar, hangar status prints it")
+			return errors.New("give the address of an empty private git repository: hangar init <address>. " +
+				"To add this machine to a library you already have, give that library's address. On a machine that has Agent Hangar, hangar status prints it. " +
+				"With the GitHub CLI signed in, hangar init uses the repository agent-hangar-library on your account, and creates it if it isn't there")
 		}
-		// gh prints the new address on stdout. Notices and errors go to stderr.
-		var said strings.Builder
-		create := exec.Command("gh", "repo", "create", "agent-hangar-library", "--private", "--description", "My agent setup, kept in step by Agent Hangar")
-		create.Stderr = &said
-		out, err := create.Output()
-		switch {
-		case err != nil && strings.Contains(said.String(), "Name already exists on this account"):
-			return errors.New("your GitHub account already has a repository named agent-hangar-library, so you may already have a library. " +
-				"On a machine that has Agent Hangar, hangar status prints its address. If no machine has it yet, gh repo view agent-hangar-library --json url prints it. " +
-				"Then run here: hangar init <address>")
-		case err != nil:
-			return fmt.Errorf("couldn't create a private GitHub repository named agent-hangar-library. The GitHub CLI said: %s\n"+
-				"Create an empty private repository yourself and run: hangar init <address>", strings.TrimSpace(said.String()))
+		found, err := githubLibrary()
+		if err != nil {
+			return err
 		}
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		address = strings.TrimSpace(lines[len(lines)-1])
-		if address == "" {
-			return errors.New("the GitHub CLI didn't print the address of agent-hangar-library. Find it with gh repo view agent-hangar-library --json url, then run: hangar init <address>")
-		}
-		fmt.Println("Created the private repository " + address)
-		fmt.Println("On each other machine, run: hangar init " + address)
+		address = found
 	}
 	d, err := hangar.Init(env, address, *name)
 	if err != nil {

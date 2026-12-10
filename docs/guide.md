@@ -17,7 +17,7 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 	hangar init git@github.com:you/agent-hangar-library.git
 	```
 
-	Replace the address with your repository's. If you skipped step 1, run `hangar init` with no address, and it creates a private repository named `agent-hangar-library`. Add `--name <name>` to call the machine something other than its hostname.
+	Replace the address with your repository's. If you skipped step 1, run `hangar init` with no address. It uses the private repository `agent-hangar-library` on your GitHub account, and creates it if it isn't there. Add `--name <name>` to call the machine something other than its hostname.
 3. Open the dashboard:
 
 	```sh
@@ -34,7 +34,7 @@ An instructions file, skill, or subagent that is a link to another folder, such 
 
 ## Add another machine
 
-Run the same command with the same repository address:
+Run the same command as on the first machine. If the first machine ran `hangar init` with no address, run it with no address here too, with the GitHub CLI signed in to the same account, and it finds `agent-hangar-library`. Otherwise, run it with the first machine's repository address:
 
 ```sh
 hangar init git@github.com:you/agent-hangar-library.git

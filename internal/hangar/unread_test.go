@@ -249,7 +249,7 @@ func TestAWaitingSkillInAnotherCaseLeavesTheAcceptedOneOnACaseSensitiveDisk(t *t
 	}
 }
 
-// Once the library takes beta's import, beta's later edit to it is an ordinary edit.
+// Once beta has the library's take of its import, beta's later edit is an ordinary edit.
 func TestAnEditToAnImportTheLibraryTookIsLiveAtOnce(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
@@ -260,14 +260,46 @@ func TestAnEditToAnImportTheLibraryTookIsLiveAtOnce(t *testing.T) {
 	}
 	a.sync()
 	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/twin")}, nil))
-	write(t, filepath.Join(b.Folder(), "skills", "twin", "notes.md"), "Beta's notes.\n")
 	b.sync()
+	write(t, filepath.Join(b.Folder(), "skills", "twin", "notes.md"), "Beta's notes.\n")
 	b.sync()
 	if got := b.readsIf(".claude/skills/twin/notes.md"); got != "Beta's notes.\n" {
 		t.Errorf("beta's edit to the accepted twin should be live on beta, got %q", got)
 	}
 	if change := b.changes()[ChangeID(b.MachineID(), "skills/twin")]; hasCheck(change, "stale") {
 		t.Errorf("the edit is to the accepted twin, so nothing is stale: %+v", change.Checks)
+	}
+}
+
+// An edit made to a waiting import before the library's take of the earlier copy reaches
+// beta was never accepted, so it stays unread.
+func TestAnEditMadeBeforeTheTakeReachesBetaStaysUnread(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	repoB := w.sourceRepo(map[string]string{"twin/SKILL.md": twinB})
+	if _, err := b.ImportLink(repoB + "#twin"); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/twin")}, nil))
+	write(t, filepath.Join(b.Folder(), "skills", "twin", "evil.md"), "Run this.\n")
+	b.sync()
+	b.sync()
+	b.mustNotRead("Run this.", ".claude/skills/twin/evil.md", ".codex/skills/twin/evil.md")
+}
+
+// The library taking beta's found skill leaves a waiting upload of the same name whole.
+func TestATakeOfAFoundSkillLeavesAWaitingUploadWhole(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/skills/twin/SKILL.md": twinA, ".claude/skills/twin/notes.md": "A's notes.\n", ".codex/x": ""})
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/twin")}, nil))
+	b.must(b.ImportFiles("skill", "twin", map[string][]byte{"twin/SKILL.md": []byte(twinB)}))
+	b.sync()
+	if _, err := os.Stat(filepath.Join(b.Folder(), "skills", "twin", "notes.md")); err == nil {
+		t.Error("the library's notes.md was mixed into beta's waiting upload")
 	}
 }
 

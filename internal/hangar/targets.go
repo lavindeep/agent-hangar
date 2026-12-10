@@ -303,8 +303,9 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			if place.SameContent(result.Found[at].Source, source) {
 				result.Found[at].Targets = append(result.Found[at].Targets, t.ID)
 			} else {
-				problem("%s and %s hold different versions of %s. Agent Hangar shows the first. Decide on it, and the other shows up next.",
-					d.placer.Show(result.Found[at].Source), d.placer.Show(source), item)
+				first := d.placer.Show(result.Found[at].Source)
+				problem("%s and %s hold different versions of %s. Decide on %s in Changes, and the other one waits there next.",
+					first, d.placer.Show(source), item, first)
 			}
 			return
 		}
@@ -348,7 +349,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			return false
 		}
 		if err := d.placer.Link(dest, source); err != nil {
-			problem("couldn't link %s: %v", d.placer.Show(dest), err)
+			problem("couldn't link %s: %v.", d.placer.Show(dest), err)
 			return false
 		}
 		return true

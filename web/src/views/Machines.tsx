@@ -67,7 +67,7 @@ function MachineSection({ machine }: { machine: Machine }) {
   const own = overview.changes.filter((change) => change.machine === machine.id && !change.request);
   const waiting = own.length;
   const [first] = own;
-  // A problem is what holds a machine back, so it isn't also said to be catching up.
+  // A machine with a problem isn't also said to be catching up, as in the sidebar.
   const behind = machine.behind && machine.problems.length === 0;
   return (
     <section
@@ -273,7 +273,7 @@ function StepChip({ machine, away, head }: { machine: Machine; away: boolean; he
   if (away) return <Chip icon={Moon}>Away</Chip>;
   if (machine.behind)
     return (
-      <span title={`Has ${machine.head}. The library is at ${head}.`}>
+      <span title={`Has ${machine.head}. The library is at ${head}.`} className="inline-flex">
         <Chip tone="warn" icon={RotateCcw}>
           Catching up
         </Chip>

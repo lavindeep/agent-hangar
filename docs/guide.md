@@ -6,7 +6,7 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 
 - Install `hangar` on each machine, as the [README](../README.md#install) shows.
 - Set up each machine to reach your repository with git without a password prompt, such as with an SSH key or a credential helper. Agent Hangar runs git in the background, where it cannot ask you.
-- Open each agent tool once on each machine. Agent Hangar finds a tool by its config folder, such as `~/.claude`, and links nothing into a tool whose folder does not exist yet.
+- Open each agent tool once on each machine. Agent Hangar finds a tool by its config folder, such as `~/.claude`, and links nothing into a tool whose folder does not exist yet. A tool you open for the first time later joins at the next sync.
 
 ## Set up the first machine
 
@@ -175,7 +175,7 @@ To take Agent Hangar off a machine, run `hangar uninstall`:
 - Agent Hangar's hooks leave each tool.
 - This machine's reports leave the repository, so the other machines stop listing it and its waiting changes.
 - Settings keys the library set stay.
-- Files Agent Hangar replaced stay in `backup.zip` in Agent Hangar's folder. The command prints where.
+- Copies Agent Hangar saved before it changed, replaced or removed your files stay in `backup.zip` in Agent Hangar's folder. The command prints where.
 - Edits nobody accepted in this machine's copy of the library, and files a `.gitignore` hides there, go to `backup.zip` too. If you stashed or staged anything there with git, the whole copy is kept instead, and the command prints where.
 
 To join again later, run `hangar init <address>`.

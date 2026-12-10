@@ -150,7 +150,7 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 // command line can check before it creates one.
 func CheckInit(env Env) error {
 	if _, err := os.Stat(env.identityPath()); err == nil {
-		return fmt.Errorf("Agent Hangar is already set up on this machine, in %s", env.Dir)
+		return fmt.Errorf("Agent Hangar is already set up on this machine, in %s. Run hangar status to see its library, or hangar uninstall first to set it up again", env.Dir)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

@@ -58,7 +58,7 @@ func Install(home, exe string) (string, error) {
 	switch runtime.GOOS {
 	case "linux":
 		if _, err := exec.LookPath("systemctl"); err != nil {
-			return "", errors.New("this machine has no systemd, so Agent Hangar can't start itself. Run `hangar serve` from whatever starts your programs at login")
+			return "", errors.New("this machine has no systemd, so Agent Hangar can't start itself. Run hangar serve from whatever starts your programs at login")
 		}
 		unit := "[Unit]\nDescription=Agent Hangar keeps agent setups in step across machines\n\n" +
 			"[Service]\nExecStart=\"" + exe + "\" serve\nRestart=on-failure\nRestartSec=10\n" +
@@ -67,7 +67,7 @@ func Install(home, exe string) (string, error) {
 			return "", err
 		}
 		if err := run("systemctl", "--user", "daemon-reload"); err != nil {
-			return "", fmt.Errorf("couldn't reload systemd: %w", err)
+			return "", fmt.Errorf("couldn't reach this user's systemd from this shell: %w. Start hangar serve from whatever starts your programs, or run hangar service install from a login session as this user. On a server nobody logs in to, run loginctl enable-linger before that", err)
 		}
 		if err := run("systemctl", "--user", "enable", "hangar.service"); err != nil {
 			return "", fmt.Errorf("couldn't enable the Agent Hangar service: %w", err)
@@ -94,7 +94,7 @@ func Install(home, exe string) (string, error) {
 		domain := fmt.Sprintf("gui/%d", os.Getuid())
 		_ = run("launchctl", "bootout", domain+"/"+label)
 		if err := run("launchctl", "bootstrap", domain, plistPath(home)); err != nil {
-			return "", fmt.Errorf("couldn't load the Agent Hangar launch agent: %w", err)
+			return "", fmt.Errorf("couldn't start Agent Hangar now: %w. It starts the next time you log in at this Mac's desktop. To start it now, run hangar service install in a terminal on the desktop", err)
 		}
 		return "Agent Hangar now runs in the background and starts when you log in.", nil
 	case "windows":
@@ -109,7 +109,7 @@ func Install(home, exe string) (string, error) {
 		}
 		return "Agent Hangar now runs in the background and starts when you log in.", nil
 	}
-	return "", fmt.Errorf("Agent Hangar can't start itself on %s. Run `hangar serve` yourself", runtime.GOOS)
+	return "", fmt.Errorf("Agent Hangar can't start itself on %s. Run hangar serve yourself", runtime.GOOS)
 }
 
 // Installed reports whether Install set the background program up for this home folder.

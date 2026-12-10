@@ -197,11 +197,15 @@ export const filesOnDisk = (change: Change, index: Index) =>
 /**
  * The other tools on a found item's own machine that adding or using it also reaches. The
  * engine's reaches leaves out the machine a change came from. A new default.md becomes every
- * tool's when the library has no default yet.
+ * tool's when the library has no default yet. A tool with its own copy keeps it and gets a
+ * choice instead, and a report too old to say counts as having one.
  */
 export function alsoOnOrigin(change: Change, index: Index, defaultFile: string): string[] {
   const machine = index.machines.get(change.machine);
   if (!machine || change.origin !== "found") return [];
+  const ownCopy = (target: Target) =>
+    target.own === null ||
+    target.own.some((item) => (change.kind === "instructions" ? item.startsWith("instructions/") : item === change.item));
   const gets = (target: Target) =>
     change.inLibrary
       ? change.kind === "skill"
@@ -209,7 +213,10 @@ export function alsoOnOrigin(change: Change, index: Index, defaultFile: string):
         : change.kind === "agent"
           ? target.agents.includes(change.name)
           : change.kind === "instructions" && target.instructions === change.name
-      : change.kind === "skill" || (change.kind === "instructions" && change.name === "default.md" && defaultFile === "");
+      : !ownCopy(target) &&
+        (change.kind === "skill" ||
+          (change.kind === "agent" && target.tool === "claude") ||
+          (change.kind === "instructions" && change.name === "default.md" && defaultFile === ""));
   return machine.targets.filter((target) => !change.liveOn.includes(target.id) && gets(target)).map((target) => target.name);
 }
 

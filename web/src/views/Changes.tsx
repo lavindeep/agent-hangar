@@ -183,14 +183,21 @@ const isNewFile = (change: Change) =>
 
 const isOpenEdit = (change: Change) => change.origin === "edit" && !change.held && !change.request;
 
+// The first part of a version names the content, so two machines with the same copy share it.
+const content = (change: Change) => change.version.split(":")[0];
+
 /**
- * The same item waiting the same way from other machines. Deciding one turns the others into a
- * choice, so the owner hears of it first. One with a sent decision is already settled.
+ * The same item waiting the same way from other machines with different content. Deciding one
+ * turns the others into a choice, so the owner hears of it first. One with a sent decision is
+ * already settled, and the same content simply links once the first is decided.
  */
 function twinsOf(change: Change, changes: Change[]) {
   const open = change.origin === "edit" ? isOpenEdit : isNewFile;
   if (!open(change)) return [];
-  return changes.filter((other) => other.item === change.item && other.machine !== change.machine && open(other));
+  return changes.filter(
+    (other) =>
+      other.item === change.item && other.machine !== change.machine && open(other) && content(other) !== content(change),
+  );
 }
 
 const twinNames = (twins: Change[], index: Index) => list(twins.map((twin) => machineName(twin.machine, index)));

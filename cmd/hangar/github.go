@@ -24,12 +24,14 @@ type githubRepo struct {
 // address in the protocol the GitHub CLI uses for git.
 func githubLibrary() (string, error) {
 	login, said, err := gh("api", "user", "--jq", ".login")
+	var exit *exec.ExitError
 	switch {
-	// Signed out, gh says to run gh auth login, and with a token GitHub refuses, it says to try it.
-	case err != nil && strings.Contains(said, "gh auth login"):
-		return "", fmt.Errorf("the GitHub CLI isn't signed in. The GitHub CLI said: %s\nSign in with gh auth login and run hangar init again. %s", said, addressInstead)
+	// Signed out, gh exits with status 4. When GitHub refuses its token, gh api reports HTTP 401.
+	case errors.As(err, &exit) && exit.ExitCode() == 4, err != nil && strings.Contains(said, "(HTTP 401)"):
+		return "", fmt.Errorf("the GitHub CLI isn't signed in, or GitHub refused its sign-in. The GitHub CLI said: %s\n"+
+			"Sign in with gh auth login and run hangar init again. %s", said, addressInstead)
 	case err != nil || login == "":
-		return "", fmt.Errorf("couldn't reach GitHub to see which account the GitHub CLI is signed in to. The GitHub CLI said: %s\n"+
+		return "", fmt.Errorf("couldn't ask GitHub which account the GitHub CLI is signed in to. The GitHub CLI said: %s\n"+
 			"Run hangar init again once GitHub answers. %s", said, addressInstead)
 	}
 	// The full name, so a repository of the same name in an organisation never matches.

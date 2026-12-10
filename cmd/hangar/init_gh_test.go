@@ -14,7 +14,7 @@ import (
 // It prints an update notice on stderr, as gh can. Files in $GH_STANDIN change what it does:
 // signedout, public, protocol (its git_protocol), hidden (view finds nothing, so create meets
 // the existing repository), moved (view answers for a repository that moved to an organisation),
-// offline (nothing reaches GitHub), viewfails (only view can't reach it), and broken (create fails on gh's own config).
+// offline (nothing reaches GitHub), refused (GitHub refuses the token), viewfails (only view can't reach it), and broken (create fails on gh's own config).
 const ghStandIn = `#!/bin/sh
 dir=$GH_STANDIN
 echo "$*" >> "$dir/calls"
@@ -23,6 +23,7 @@ repo="$dir/https/sam/agent-hangar-library.git"
 case "$*" in
 "api user --jq .login")
 	if [ -f "$dir/offline" ]; then printf 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n' >&2; exit 1; fi
+	if [ -f "$dir/refused" ]; then echo '{"message":"Bad credentials","status":"401"}'; echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
 	if [ -f "$dir/signedout" ]; then echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; fi
 	echo sam ;;
 "config get git_protocol -h github.com") cat "$dir/protocol" 2>/dev/null || echo https ;;
@@ -165,7 +166,8 @@ func TestInitWithoutAnAddressStopsWhereTheGitHubCLICantHelp(t *testing.T) {
 		}
 	}
 	check("signedout", "gh auth login", "")
-	check("offline", "couldn't reach GitHub", "gh auth login")
+	check("refused", "gh auth login", "")
+	check("offline", "Run hangar init again once GitHub answers", "gh auth login")
 	check("viewfails", "Run hangar init again", "gh auth login")
 	check("broken", "Create an empty private repository yourself", "")
 	if err := exec.Command("git", "init", "--quiet", "--bare", filepath.Join(gh, "https", "sam", "agent-hangar-library.git")).Run(); err != nil {

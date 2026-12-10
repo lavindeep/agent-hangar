@@ -183,7 +183,7 @@ function initialState(now: number) {
       checks: [
         passes("secrets", "No keys, tokens or passwords in the 3 changed files."),
         passes("skill-format", "SKILL.md has a name and a description."),
-        passes("stale", "Nobody has changed the accepted version since this edit."),
+        passes("stale", "The library has no newer version than the one this edit was made to."),
       ],
       liveOn: [`${LINUXBOX}/claude`, `${LINUXBOX}/codex`, `${LINUXBOX}/antigravity`, WORK_TARGET],
       reaches: everyMachine,
@@ -204,7 +204,7 @@ function initialState(now: number) {
       held: false,
       checks: [
         passes("secrets", "No keys, tokens or passwords in the file."),
-        fails("stale", "default.md was accepted again 3 hours ago, after this edit was made."),
+        fails("stale", "The library has a newer version than the one this edit was made to. Accepting replaces it."),
       ],
       liveOn: [`${STUDIO}/claude`, `${STUDIO}/codex`, `${STUDIO}/antigravity`],
       reaches: [LINUXBOX, STUDIO, THINKPAD],
@@ -292,7 +292,7 @@ function initialState(now: number) {
       checks: [
         passes("secrets", "No keys, tokens or passwords in the file."),
         passes("skill-format", "SKILL.md has a name and a description."),
-        passes("stale", "Nobody has changed the accepted version since this edit."),
+        passes("stale", "The library has no newer version than the one this edit was made to."),
       ],
       liveOn: [`${GAMING}/claude`, `${GAMING}/codex`],
       reaches: everyMachine,

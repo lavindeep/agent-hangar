@@ -84,8 +84,8 @@ Other
   hangar devices              List the paired devices.
   hangar unpair <device>      Take a device's access away.
                               Needs a person at a terminal.
-  hangar service uninstall    Stop running in the background until hangar
-                              service install.
+  hangar service uninstall    Stop running in the background.
+                              hangar service install starts it again.
   hangar uninstall            Take Agent Hangar off this machine. Each tool
                               keeps its files.
                               Needs a person at a terminal.
@@ -373,7 +373,7 @@ func run(args []string) error {
 		printDiff(os.Stderr, diff)
 		overview := d.Overview()
 		for _, entry := range overview.History {
-			if strings.HasPrefix(entry.Commit, rest[0]) {
+			if strings.HasPrefix(entry.Commit, strings.ToLower(rest[0])) {
 				if note := leavingNote(entry, diff, machineNames(overview)); note != "" {
 					fmt.Fprintln(os.Stderr, note)
 				}

@@ -192,6 +192,8 @@ func withAccessHint(err error, repoURL string) error {
 	said := strings.ToLower(exit.Stderr)
 	hint := ""
 	switch {
+	case strings.Contains(said, "remote host identification has changed"):
+		hint = "The host's SSH key changed since this machine last connected. Confirm the new key with the host's published keys before you remove the old one from known_hosts"
 	case strings.Contains(said, "host key verification failed"):
 		hint = "SSH doesn't trust this host's key yet. Connect once in a terminal and accept the key"
 		if target := sshTarget(repoURL); target != "" {

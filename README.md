@@ -31,10 +31,10 @@ Agents edit those files in place while they work. So an edit is live at once on 
 ## Try it
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh | bash
+curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && bash hangar-demo.sh
 ```
 
-The script creates three pretend machines (`linuxbox`, `macbook`, and `gaming-pc`) in a temporary folder and starts two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. It reads and writes nothing outside that folder. When `hangar` isn't installed, the script downloads it into the same folder. The script runs on Linux and macOS.
+The script creates three pretend machines (`linuxbox`, `macbook`, and `gaming-pc`) in a temporary folder and starts two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. It reads and writes nothing outside that folder. When `hangar` isn't installed, the script downloads it into the same folder. The command keeps the script as `hangar-demo.sh` in the folder you ran it from. Run `bash hangar-demo.sh` again to start over. The script runs on Linux and macOS.
 
 ## Install
 
@@ -57,7 +57,7 @@ With the GitHub CLI signed in, `hangar init` uses the private repository `agent-
 
 On each other machine, install `hangar` and run the same command as on the first machine: `hangar init` with the GitHub CLI signed in to the same account, or `hangar init <address>` with the same address. `hangar status` on any machine that has Agent Hangar prints the library's address. Each machine needs git access to the repository without a password prompt, because Agent Hangar runs git in the background. Over https, sign in with `gh auth login` and let it set up git, or use a credential helper. Over ssh, add the machine's SSH key to your account. With the GitHub CLI, `hangar init` uses the protocol you chose in `gh auth login`. The [guide](./docs/guide.md) covers what happens to the files each machine already has.
 
-To build from source, follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md).
+To build from source, follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md), then copy the built `hangar` into a folder on your PATH, such as `~/.local/bin`, before you run `hangar init`. `hangar init` points the background program and the tools' hooks at the copy it ran.
 
 ### Update
 

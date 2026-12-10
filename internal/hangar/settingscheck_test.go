@@ -17,7 +17,7 @@ func TestASharedSettingsFileNoMachineCanReadShowsWhy(t *testing.T) {
 		change := a.changes()[ChangeID(a.MachineID(), "settings/"+file)]
 		var detail string
 		for _, check := range change.Checks {
-			if check.Name == "settings" {
+			if check.Name == "settings-format" {
 				detail = check.Detail
 			}
 		}

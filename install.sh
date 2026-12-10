@@ -21,6 +21,10 @@ case $dir in
 	exit 1
 	;;
 esac
+if [ -d "$dir/hangar" ]; then
+	echo "$dir/hangar is a folder, so nothing was installed. Move it, then run this again." >&2
+	exit 1
+fi
 
 case $(uname -s) in
 Linux) os=linux ;;
@@ -66,17 +70,6 @@ fi
 mv -f "$new" "$dir/hangar"
 echo "Installed $version in $dir"
 
-# The background program keeps running the old version until it restarts.
-for service in "$HOME/.config/systemd/user/hangar.service" "$HOME/Library/LaunchAgents/dev.hangar.serve.plist"; do
-	if [ -f "$service" ] && grep -qF "$dir/hangar" "$service"; then
-		if "$dir/hangar" service install > /dev/null; then
-			echo "Restarted Agent Hangar on the new version."
-		else
-			echo "Restart Agent Hangar on the new version with: hangar service install"
-		fi
-	fi
-done
-
 # When hangar isn't on PATH, print the line that adds it for the shell the owner logs in
 # with. The script never edits their shell files.
 case $dir in
@@ -86,7 +79,7 @@ esac
 shell=${SHELL:-}
 shell=${shell##*/}
 case ${shown#\$HOME} in
-*[\'\"\$\`\\]*) shell= ;;
+*[\'\"\$\`\\!]*) shell= ;;
 esac
 # A new terminal on macOS starts a login shell, and bash reads only the first of these it finds.
 rc='~/.bashrc'
@@ -103,7 +96,35 @@ fish) add="fish_add_path \"$shown\"" ;;
 *) add= ;;
 esac
 
+# Agent Hangar keeps its folder where the binary's os.UserConfigDir puts it.
+if [ -n "${HANGAR_DIR:-}" ]; then
+	state=$HANGAR_DIR
+elif [ "$os" = macos ]; then
+	state="$HOME/Library/Application Support/agent-hangar"
+else
+	state="${XDG_CONFIG_HOME:-$HOME/.config}/agent-hangar"
+fi
+
 found=$(command -v hangar || true)
+run=hangar
+if [ -z "$found" ] || ! [ "$found" -ef "$dir/hangar" ]; then
+	case ${shown#\$HOME} in
+	*[\'\"\$\`\\!]*) run="'$(printf '%s' "$dir/hangar" | sed "s/'/'\\\\''/g")'" ;;
+	*) run="\"$shown/hangar\"" ;;
+	esac
+fi
+
+# The background program keeps running the old version until it restarts.
+for service in "$HOME/.config/systemd/user/hangar.service" "$HOME/Library/LaunchAgents/dev.hangar.serve.plist"; do
+	if [ -f "$service" ] && grep -qF "$dir/hangar" "$service"; then
+		if "$dir/hangar" service install > /dev/null; then
+			echo "Restarted Agent Hangar on the new version."
+		else
+			echo "Restart Agent Hangar on the new version with: $run service install"
+		fi
+	fi
+done
+
 if [ -z "$found" ] && [ -n "$add" ]; then
 	echo "$dir isn't on your PATH. Add it for $shell with this command, then open a new terminal:"
 	echo "  $add"
@@ -111,4 +132,13 @@ elif [ -z "$found" ]; then
 	echo "Add $dir to your PATH, then open a new terminal."
 elif ! [ "$found" -ef "$dir/hangar" ]; then
 	echo "Typing hangar runs $found, not this one. Remove that copy, or put $dir first on your PATH."
+fi
+
+# A machine that is already set up needs no init step.
+if ! [ -f "$state/machine.json" ]; then
+	if [ "$run" != hangar ]; then
+		echo "Until then, run it by its full path."
+	fi
+	printf 'Next, start a library with: %s init\n' "$run"
+	printf 'Or add this machine to the library you already have: %s init <address>\n' "$run"
 fi

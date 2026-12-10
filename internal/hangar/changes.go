@@ -175,9 +175,15 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 		return nil
 	}
 	path := d.libraryPath(p.Item)
-	// A link whose target is gone is still there to back up.
+	inLibrary := d.rev(d.head()+":"+p.Item) != ""
+	// A link whose target is gone is still there to back up. An item the library keeps
+	// leaves its clutter, such as a skill's node_modules, on disk, so the backup skips it.
 	if _, err := os.Lstat(path); err == nil {
-		if err := d.placer.SaveAs(path, "discarded-edits/"+p.Item); err != nil {
+		save := d.placer.SaveAs
+		if inLibrary && !d.foldersOverFiles(p.Item) {
+			save = d.placer.SaveOwnFiles
+		}
+		if err := save(path, "discarded-edits/"+p.Item); err != nil {
 			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
 		}
 	}
@@ -187,14 +193,14 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 	if _, err := d.repo.Run("reset", "--quiet", "HEAD", "--", literal); err != nil {
 		return err
 	}
-	if d.rev(d.head()+":"+p.Item) != "" {
+	if inLibrary {
 		if _, err := d.repo.Run("checkout", "--quiet", "HEAD", "--", literal); err != nil {
 			return err
 		}
 	}
 	// A skill the library doesn't have goes whole, with what git leaves such as a .venv, so
 	// it can be imported again. It is saved above.
-	if strings.HasPrefix(p.Item, "skills/") && d.rev(d.head()+":"+p.Item) == "" {
+	if strings.HasPrefix(p.Item, "skills/") && !inLibrary {
 		if err := d.removeSkill(p.Item); err != nil {
 			return fmt.Errorf("%s is saved in the backup, but some of its folder is still there (%w). Discard it again, or delete %s, before you import it again", p.Item, err, path)
 		}
@@ -210,7 +216,13 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 				return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it before you import the skill again", p.Item, file, err)
 			}
 		}
-		if _, err := d.repo.Run("clean", "-fdq", "--", literal); err != nil {
+		// Clutter stays even when an owner's ignore rule exposes it, because it isn't in the
+		// backup. Without the trailing slash, a rule also covers a link by that name.
+		args := []string{"clean", "-fdq"}
+		for _, rule := range strings.Fields(excludes) {
+			args = append(args, "-e", strings.TrimSuffix(rule, "/"))
+		}
+		if _, err := d.repo.Run(append(args, "--", literal)...); err != nil {
 			return err
 		}
 		// Git keeps no folders, so the empty ones left in the item go here, deepest first.
@@ -233,11 +245,27 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 		return err
 	}
 	for _, entry := range edits {
-		if itemOf(entry.Path) == p.Item {
+		// Clutter stayed on purpose and is never a change.
+		if itemOf(entry.Path) == p.Item && !hasIgnoredPart(entry.Path) {
 			return fmt.Errorf("%s still differs from the library after the discard. It is saved in the backup", entry.Path)
 		}
 	}
 	return nil
+}
+
+// foldersOverFiles reports whether a path the library tracks under item is a folder here.
+// Putting the library's file back removes that folder with its clutter.
+func (d *Hangar) foldersOverFiles(item string) bool {
+	out, err := d.repo.Raw(gitx.Cmd{}, "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", item)
+	if err != nil {
+		return true
+	}
+	for _, path := range strings.Split(string(out), "\x00") {
+		if info, err := os.Lstat(d.libraryPath(path)); path != "" && err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // keepHere stops offering a file this machine has of its own. It stays where it is.

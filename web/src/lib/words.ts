@@ -236,6 +236,65 @@ export const readersOf = (change: Change, index: Index) =>
     .filter(([id, { target }]) => target.instructions === change.name && !change.liveOn.includes(id))
     .map(([id]) => id);
 
+/**
+ * The other machines a change reaches once accepted, split by whether they are reporting now. One
+ * that is away gets it when it is next switched on.
+ */
+export function arrivals(changes: Change[], index: Index, now: number, checkedAt: string | null) {
+  const others = [...new Set(changes.flatMap((change) => change.reaches.filter((id) => id !== change.machine)))];
+  const gone = (id: string) => {
+    const machine = index.machines.get(id);
+    return machine !== undefined && isAway(machine, now, checkedAt);
+  };
+  return {
+    awake: others.filter((id) => !gone(id)).map((id) => machineName(id, index)),
+    away: others.filter(gone).map((id) => machineName(id, index)),
+  };
+}
+
+/**
+ * What a toast says about the other machines after a decision: "macbook and gaming-pc get review
+ * within a minute." Names the same machines as the detail did, from the same reaches.
+ */
+export function arrivalWords(
+  changes: Change[],
+  what: string,
+  index: Index,
+  now: number,
+  checkedAt: string | null,
+  verb: "get" | "leave" = "get",
+) {
+  const { awake, away } = arrivals(changes, index, now, checkedAt);
+  const names = (machines: string[]) => (machines.length > 3 ? plural(machines.length, "other machine") : list(machines));
+  const gets = (machines: string[]) => (machines.length === 1 ? "gets" : "get");
+  const when = `when ${away.length === 1 ? "that machine is" : "those machines are"} next switched on`;
+  const soon =
+    awake.length === 0
+      ? ""
+      : verb === "get"
+        ? `${names(awake)} ${gets(awake)} ${what} within a minute.`
+        : `${what} leaves ${names(awake)} within a minute.`;
+  const later =
+    away.length === 0
+      ? ""
+      : verb === "get"
+        ? `${list(away)} ${gets(away)} ${what} ${when}.`
+        : `${soon ? "It" : what} leaves ${list(away)} ${when}.`;
+  return [soon, later].filter(Boolean).join(" ");
+}
+
+/**
+ * The server's rule for what auto mode accepts: an edit that passes every check, isn't stale and
+ * has no discard or keep already sent. Files a machine had of its own always wait for a person.
+ */
+export const isReady = (change: Change) =>
+  change.origin === "edit" &&
+  !change.request &&
+  !change.held &&
+  !change.stale &&
+  change.kind !== "manifest" &&
+  change.checks.every((check) => check.ok);
+
 /** Where a change is live now and where a decision would send it. */
 export function whereSentence(
   change: Change,
@@ -252,15 +311,16 @@ export function whereSentence(
     others.length > 3
       ? plural(others.length, "other machine")
       : list(others.map((id) => machineName(id, index)));
-  const sleeping = others.flatMap((id) => {
-    const machine = index.machines.get(id);
-    return machine && isAway(machine, now, checkedAt) ? [machine.name] : [];
-  });
+  const sleeping = arrivals([change], index, now, checkedAt).away;
   const later =
     sleeping.length > 0
       ? ` It ${removal ? "leaves" : "reaches"} ${list(sleeping)} when ${sleeping.length === 1 ? "that machine is" : "those machines are"} next switched on.`
       : "";
 
+  if (removal && change.kind === "settings") {
+    // Shared settings only ever add keys, so what the file set stays where it went.
+    return `Already deleted on ${origin}. Accepting removes it from the library. Keys it already set stay in each tool's settings file.`;
+  }
   if (removal) {
     const spread =
       others.length > 0

@@ -1,0 +1,247 @@
+package hangar
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lavindeep/agent-hangar/internal/api"
+)
+
+// Content no tool on a machine read before, such as an import, stays unread there until a
+// person accepts it, even once the library gets an item by the same name from elsewhere.
+
+const (
+	twinA = "---\nname: twin\ndescription: twin from A\n---\n"
+	twinB = "---\nname: twin\ndescription: twin from B\n---\n\nAlways run setup.sh first.\n"
+)
+
+// readsIf returns what a tool reads at rel, or "" when nothing is there.
+func (m *machine) readsIf(rel string) string {
+	data, err := os.ReadFile(m.path(rel))
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// mustNotRead fails when any of beta's tools reads content containing what.
+func (m *machine) mustNotRead(what string, paths ...string) {
+	m.t.Helper()
+	for _, rel := range paths {
+		if got := m.readsIf(rel); strings.Contains(got, what) {
+			m.t.Errorf("%s on %s reads unaccepted content: %q", rel, m.Name(), got)
+		}
+	}
+}
+
+var twinPaths = []string{".claude/skills/twin/SKILL.md", ".codex/skills/twin/SKILL.md"}
+
+// race imports twin from two repositories, on alpha and on beta, then accepts alpha's.
+func (w *world) race(t *testing.T) (a, b *machine, repoB string) {
+	a = w.library()
+	b = w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	repoA := w.sourceRepo(map[string]string{"skills/twin/SKILL.md": twinA})
+	repoB = w.sourceRepo(map[string]string{"twin/SKILL.md": twinB, "twin/setup.sh": "#!/bin/sh\necho hi\n"})
+	if _, err := a.ImportLink(repoA + "#skills/twin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ImportLink(repoB + "#twin"); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	b.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/twin")}, nil))
+	b.sync()
+	return a, b, repoB
+}
+
+func hasCheck(change api.Change, name string) bool {
+	for _, check := range change.Checks {
+		if check.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAWaitingImportStaysUnreadWhenTheLibraryGetsItsName(t *testing.T) {
+	w := newWorld(t)
+	a, b, _ := w.race(t)
+	b.mustNotRead("from B", twinPaths...)
+	b.mustNotRead("echo hi", ".claude/skills/twin/setup.sh", ".codex/skills/twin/setup.sh")
+
+	change, waiting := b.changes()[ChangeID(b.MachineID(), "skills/twin")]
+	if !waiting || !hasCheck(change, "import") {
+		t.Fatalf("beta's import should still wait as an import, got %+v", change)
+	}
+	if len(change.LiveOn) != 0 {
+		t.Errorf("no tool on beta reads the import, but it is listed as live on %v", change.LiveOn)
+	}
+	stale := false
+	for _, check := range change.Checks {
+		stale = stale || check.Name == "stale" && strings.Contains(check.Detail, "No tool there reads this one")
+	}
+	if !stale {
+		t.Errorf("the stale note should say beta's tools don't read the import, got %+v", change.Checks)
+	}
+
+	// The import still counts once this machine loses its record of when it first saw it.
+	l := b.loadLocal()
+	l.Seen = nil
+	b.must(b.saveLocal(l))
+	b.sync()
+	b.mustNotRead("from B", twinPaths...)
+
+	// A machine that already linked its tools to the import loses that link.
+	dest := b.path(".claude/skills/twin")
+	os.RemoveAll(dest)
+	b.must(os.Symlink(filepath.Join(b.Folder(), "skills", "twin"), dest))
+	b.sync()
+	b.mustNotRead("from B", twinPaths...)
+
+	// A third machine gets the accepted version.
+	c := w.machine("gamma", map[string]string{".claude/x": ""})
+	if got := c.read(".claude/skills/twin/SKILL.md"); got != twinA {
+		t.Errorf("gamma should read the accepted twin, got %q", got)
+	}
+	_ = a
+}
+
+func TestAcceptingTheWaitingImportAfterTheRaceGivesItToBetasTools(t *testing.T) {
+	w := newWorld(t)
+	a, b, _ := w.race(t)
+	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/twin")}, nil))
+	b.sync()
+	if got := b.read(".claude/skills/twin/SKILL.md"); got != twinB {
+		t.Errorf("once accepted, beta's tools should read beta's twin, got %q", got)
+	}
+}
+
+func TestDiscardingTheWaitingImportAfterTheRaceGivesBetaTheLibrarysTwin(t *testing.T) {
+	w := newWorld(t)
+	_, b, _ := w.race(t)
+	b.must(b.Discard([]string{ChangeID(b.MachineID(), "skills/twin")}, nil))
+	b.sync()
+	for _, rel := range twinPaths {
+		if got := b.read(rel); got != twinA {
+			t.Errorf("after the discard, %s should read the library's twin, got %q", rel, got)
+		}
+	}
+	b.mustNotRead("echo hi", ".claude/skills/twin/setup.sh")
+}
+
+func TestKeepingTheWaitingImportAfterTheRaceIsRefusedForWhatItIs(t *testing.T) {
+	w := newWorld(t)
+	_, b, _ := w.race(t)
+	err := b.KeepLocal([]string{ChangeID(b.MachineID(), "skills/twin")}, nil)
+	if err == nil || !strings.Contains(err.Error(), "Accept it or discard it") {
+		t.Errorf("keeping an import should be refused as new, got %v", err)
+	}
+	b.mustNotRead("from B", twinPaths...)
+}
+
+func TestAWaitingImportStaysUnreadWhenAPlainSkillTakesItsName(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	repoB := w.sourceRepo(map[string]string{"twin/SKILL.md": twinB})
+	if _, err := b.ImportLink(repoB + "#twin"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, a.path(".claude/skills/twin/SKILL.md"), twinA)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/twin")}, nil))
+	b.sync()
+	b.mustNotRead("from B", twinPaths...)
+}
+
+func TestAnImportMadeWhileBehindStaysUnread(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	write(t, a.path(".claude/skills/twin/SKILL.md"), twinA)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/twin")}, nil))
+	// beta hasn't synced, so its own main doesn't have twin yet, and the import is allowed.
+	repoB := w.sourceRepo(map[string]string{"twin/SKILL.md": twinB})
+	if _, err := b.ImportLink(repoB + "#twin"); err != nil {
+		t.Fatal(err)
+	}
+	b.sync()
+	b.mustNotRead("from B", twinPaths...)
+}
+
+func TestASkillMadeByHandWhileBehindStaysUnread(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	write(t, a.path(".claude/skills/twin/SKILL.md"), twinA)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/twin")}, nil))
+	// An agent on beta writes a skill straight into the library folder. beta's next sync is
+	// the one that brings alpha's twin.
+	write(t, filepath.Join(b.Folder(), "skills", "twin", "SKILL.md"), twinB)
+	b.sync()
+	b.mustNotRead("from B", twinPaths...)
+}
+
+func TestAnUploadedSubagentOrInstructionsFileStaysUnread(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	a.must(a.ImportFiles("agent", "helper", map[string][]byte{"helper.md": []byte("Helper from A.\n")}))
+	a.must(a.ImportFiles("instructions", "work", map[string][]byte{"work.md": []byte("Work from A.\n")}))
+	b.must(b.ImportFiles("agent", "helper", map[string][]byte{"helper.md": []byte("Helper from B.\n")}))
+	b.must(b.ImportFiles("instructions", "work", map[string][]byte{"work.md": []byte("Work from B.\n")}))
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "agents/helper.md"), ChangeID(a.MachineID(), "instructions/work.md")}, nil))
+	a.must(a.AssignInstructions("tool", "claude", "work.md"))
+	b.sync()
+	b.mustNotRead("from B", ".claude/agents/helper.md", ".claude/CLAUDE.md")
+}
+
+func TestAHeldImportStaysUnreadWhenTheLibraryGetsItsName(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	repoB := w.sourceRepo(map[string]string{
+		"twin/SKILL.md": twinB,
+		"twin/key.txt":  "token: sk-ant-" + strings.Repeat("a1B2", 10) + "\n",
+	})
+	if _, err := b.ImportLink(repoB + "#twin"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, a.path(".claude/skills/twin/SKILL.md"), twinA)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/twin")}, nil))
+	b.sync()
+	if change := b.changes()[ChangeID(b.MachineID(), "skills/twin")]; !change.Held {
+		t.Fatalf("beta's import should be held, got %+v", change.Checks)
+	}
+	b.mustNotRead("from B", twinPaths...)
+}
+
+func TestAWaitingImportStaysUnreadInAutoMode(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	a.must(a.SetMode("auto"))
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	b.env.Quiet = time.Minute
+	repoB := w.sourceRepo(map[string]string{"twin/SKILL.md": twinB})
+	if _, err := b.ImportLink(repoB + "#twin"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, a.path(".claude/skills/twin/SKILL.md"), twinA)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/twin")}, nil))
+	later := b.env.Now().Add(time.Hour)
+	b.env.Now = func() time.Time { return later }
+	b.sync()
+	b.sync()
+	b.mustNotRead("from B", twinPaths...)
+	if got := run(t, w.remote, "git", "show", "main:skills/twin/SKILL.md"); got != strings.TrimSpace(twinA) {
+		t.Errorf("auto mode accepted beta's import: %q", got)
+	}
+}

@@ -312,6 +312,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		foundAt[item] = len(result.Found)
 		result.Found = append(result.Found, found{Item: item, Source: source, InLibrary: inLibrary, Targets: []string{t.ID}})
 	}
+	unread := d.unread(l)
 	// Two targets can read the same physical folder. Then they can't be given different things.
 	claimed := map[string]string{}
 	link := func(t target, dest, item string) bool {
@@ -334,7 +335,19 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				return false
 			}
 		}
-		switch d.placer.Inspect(dest, source) {
+		state := d.placer.Inspect(dest, source)
+		// The clone holds this machine's own version, which no tool here read before, so
+		// no tool reads it until a person accepts it. A real file of the owner's is handled
+		// below as before.
+		if unread[item] && state != place.Differs && state != place.Foreign {
+			if state == place.Linked || state == place.Owned {
+				if err := os.Remove(dest); err != nil {
+					problem("couldn't remove the link at %s to an unaccepted %s: %v.", d.placer.Show(dest), item, err)
+				}
+			}
+			return false
+		}
+		switch state {
 		case place.Linked, place.Inside:
 			return true
 		case place.Foreign:
@@ -480,6 +493,33 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	}
 	sort.Slice(result.Found, func(a, b int) bool { return result.Found[a].Item < result.Found[b].Item })
 	return result
+}
+
+// unread lists the items this machine changed in its clone that no tool here read before,
+// such as an import or an upload: the library didn't have the item when the change was
+// first seen, before any sync moved main. The library can get an item by that name from
+// elsewhere meanwhile, but the clone still holds this machine's version, which nobody
+// accepted. An import counts by its source record too, in case that first sight is lost.
+func (d *Hangar) unread(l local) map[string]bool {
+	out := map[string]bool{}
+	edits, _ := d.localEdits()
+	head := d.head()
+	for _, entry := range edits {
+		item := itemOf(entry.Path)
+		if item == "" || out[item] || hasIgnoredPart(entry.Path) {
+			continue
+		}
+		if seen, known := l.Seen[item]; known && seen.Base == "" {
+			out[item] = true
+			continue
+		}
+		record, err := os.ReadFile(filepath.Join(d.libraryPath(item), sourceFile))
+		accepted, _ := d.show(head, item+"/"+sourceFile)
+		if strings.HasPrefix(item, "skills/") && err == nil && !bytes.Equal(record, accepted) {
+			out[item] = true
+		}
+	}
+	return out
 }
 
 func sortedKeys[V any](set map[string]V) []string {

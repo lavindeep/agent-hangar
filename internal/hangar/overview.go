@@ -102,8 +102,11 @@ func (d *Hangar) Overview() api.Overview {
 			if p.Origin == "edit" && origin != "" && current != p.Base {
 				change.Stale = true
 				detail := "The library has a newer version than the one this edit was made to. Accepting replaces it."
-				if p.Version == "deleted" {
+				switch {
+				case p.Version == "deleted":
 					detail = "The library has a newer version than the one this machine deleted. Accepting deletes it."
+				case p.Base == "":
+					detail = fmt.Sprintf("The library has its own version, added after this one was made on %s. No tool on %s reads this one until you accept it, and accepting replaces the library's with it.", state.Name, state.Name)
 				}
 				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false, Detail: detail})
 			}

@@ -700,7 +700,7 @@ func TestAToolAndAMachineChoiceThatDisagreeAskTheOwner(t *testing.T) {
 	a.must(a.AssignInstructions("tool", "claude", "for-claude.md"))
 	a.must(a.AssignInstructions("machine", a.MachineID(), "for-alpha.md"))
 	report := a.sync()
-	if len(report.Problems) == 0 || !strings.Contains(strings.Join(report.Problems, " "), "Pick one") {
+	if len(report.Problems) == 0 || !strings.Contains(strings.Join(report.Problems, " "), "add an exception") {
 		t.Fatalf("the disagreement should be reported, got %v", report.Problems)
 	}
 	if got := a.read(".codex/AGENTS.md"); got != "for-alpha\n" {

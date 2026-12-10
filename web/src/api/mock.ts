@@ -799,12 +799,16 @@ function settle(overview: Overview): Overview {
       assignment.tool[target.tool] ??
       assignment.default;
     target.skills = library.skills.filter((skill) => gets(skill.only, machine, target)).map((skill) => skill.name);
-    target.agents = library.agents.filter((agent) => gets(agent.only, machine, target)).map((agent) => agent.name);
+    target.agents =
+      target.tool === "claude"
+        ? library.agents.filter((agent) => gets(agent.only, machine, target)).map((agent) => agent.name)
+        : [];
   }
-  for (const item of [...library.skills, ...library.agents]) {
-    item.recipients = everyTarget
-      .filter(({ machine, target }) => gets(item.only, machine, target))
-      .map(({ target }) => target.id);
+  for (const item of library.skills) {
+    item.recipients = everyTarget.filter(({ target }) => target.skills.includes(item.name)).map(({ target }) => target.id);
+  }
+  for (const item of library.agents) {
+    item.recipients = everyTarget.filter(({ target }) => target.agents.includes(item.name)).map(({ target }) => target.id);
   }
   for (const instructions of library.instructions) {
     instructions.usedBy = everyTarget

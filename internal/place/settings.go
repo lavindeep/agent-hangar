@@ -36,7 +36,7 @@ func (s *Settings) problem(format string, args ...any) {
 func (s *Settings) write(path string, content []byte, existed bool) bool {
 	if existed {
 		if err := s.Placer.Save(path); err != nil {
-			s.problem("couldn't back up %s, so Agent Hangar left it alone: %v", s.Placer.Show(path), err)
+			s.problem("couldn't back up %s, so Agent Hangar left it alone: %v.", s.Placer.Show(path), err)
 			return false
 		}
 	}
@@ -45,17 +45,17 @@ func (s *Settings) write(path string, content []byte, existed bool) bool {
 		mode = info.Mode().Perm()
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		s.problem("couldn't create %s: %v", s.Placer.Show(filepath.Dir(path)), err)
+		s.problem("couldn't create %s: %v.", s.Placer.Show(filepath.Dir(path)), err)
 		return false
 	}
 	temporary := path + ".hangar-tmp"
 	if err := os.WriteFile(temporary, content, mode); err != nil {
-		s.problem("couldn't write %s: %v", s.Placer.Show(path), err)
+		s.problem("couldn't write %s: %v.", s.Placer.Show(path), err)
 		return false
 	}
 	if err := os.Rename(temporary, path); err != nil {
 		os.Remove(temporary)
-		s.problem("couldn't write %s: %v", s.Placer.Show(path), err)
+		s.problem("couldn't write %s: %v.", s.Placer.Show(path), err)
 		return false
 	}
 	s.Changed = append(s.Changed, s.Placer.Show(path))
@@ -67,7 +67,7 @@ func (s *Settings) write(path string, content []byte, existed bool) bool {
 func (s *Settings) read(path string) (content []byte, existed, ok bool) {
 	content, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.problem("couldn't read %s, so Agent Hangar left it alone: %v", s.Placer.Show(path), err)
+		s.problem("couldn't read %s, so Agent Hangar left it alone: %v.", s.Placer.Show(path), err)
 		return nil, false, false
 	}
 	return content, err == nil, true
@@ -490,7 +490,7 @@ func (s *Settings) TOML(path string, edits ...TOMLEdit) bool {
 				strings.Join(unwritable, ", "), edit.Name, edit.Name, s.Placer.Show(path))
 		}
 		if len(failed) > 0 {
-			s.problem("couldn't change %s in %s without breaking it, so Agent Hangar applied none of %s. Check how those keys are written there, then try again.",
+			s.problem("couldn't change %s in %s without breaking it, so Agent Hangar applied none of %s. Check how those keys are written there, then run hangar sync.",
 				strings.Join(failed, ", "), s.Placer.Show(path), edit.Name)
 		}
 		if len(unwritable) > 0 || len(failed) > 0 {
@@ -746,7 +746,7 @@ func (s *Settings) RemoveCodexHooks(hooksPath, configPath string) {
 	}
 	data, err := os.ReadFile(hooksPath)
 	if err != nil {
-		s.problem("couldn't read %s: %v", s.Placer.Show(hooksPath), err)
+		s.problem("couldn't read %s: %v.", s.Placer.Show(hooksPath), err)
 		return
 	}
 	moved := map[string]string{}
@@ -902,7 +902,7 @@ func (s *Settings) Codex(hooksPath, configPath string, shared []byte, hooks []Ho
 	settings := TOMLEdit{Name: "settings/codex.toml"}
 	if shared != nil {
 		wanted := map[string]any{}
-		if err := toml.Unmarshal(shared, &wanted); err != nil {
+		if err := toml.Unmarshal(bytes.TrimPrefix(shared, []byte("\xef\xbb\xbf")), &wanted); err != nil {
 			s.problem("settings/codex.toml in the library isn't valid TOML, so Agent Hangar didn't apply it.")
 		} else {
 			settings.Set = FlattenTOML(wanted)

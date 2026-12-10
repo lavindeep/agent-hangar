@@ -1,9 +1,10 @@
 import { FileText, Plus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { tools, type InstructionsRule } from "../../api/client";
+import type { Overview } from "../../api/types";
 import { Button, Chip, IconButton, fieldLook } from "../../components/ui";
 import { href, useHangar } from "../../lib/hangar";
-import { bytes, machineName, parseSelector, places, targetLabel, toolNames } from "../../lib/words";
+import { bytes, list, machineName, parseSelector, places, targetLabel, toolNames } from "../../lib/words";
 import { Lines, Section, fileLink } from "./parts";
 
 export function Instructions() {
@@ -12,10 +13,7 @@ export function Instructions() {
   return (
     <Section id="instructions" icon={FileText} title="Instructions" intro="The file each tool reads at the start of every session.">
       {instructions.length === 0 ? (
-        <p className="px-5 py-4 text-muted">
-          The library has no instructions file yet. Import one below, or accept one that a machine
-          already has from Changes.
-        </p>
+        <p className="px-4 py-4 text-muted sm:px-5">None yet. Import one below, or add one a machine has from Changes.</p>
       ) : (
         <>
           <table className="rows">
@@ -52,6 +50,47 @@ export function Instructions() {
   );
 }
 
+/**
+ * The targets left with no instructions file, because their tool's and machine's exceptions
+ * disagree, each with whether the rule just changed covers it.
+ */
+function leftWithout({ machines, library: { assignment } }: Overview, rule: InstructionsRule) {
+  return machines.flatMap((machine) =>
+    machine.targets
+      .filter((target) => {
+        const byTool = assignment.tool[target.tool];
+        const byMachine = assignment.machine[machine.id];
+        return !assignment.target[target.id] && byTool && byMachine && byTool !== byMachine;
+      })
+      .map((target) => ({
+        label: `${target.name} on ${machine.name}`,
+        covered:
+          (rule.scope === "tool" && rule.key === target.tool) ||
+          (rule.scope === "machine" && rule.key === machine.id) ||
+          (rule.scope === "target" && rule.key === target.id),
+      })),
+  );
+}
+
+const noFile = (labels: string[]) =>
+  `${labels.length === 1 ? "gets" : "get"} no instructions file until you add an exception for ${labels.length === 1 ? "it" : "them"}.`;
+
+/**
+ * The notice after an exception changes. A target the rule covers but that gets no file is
+ * named as an exception to the notice. Only removing a target's own exception leaves that
+ * target with no file, so then the notice says so instead.
+ * Other targets left with no file get a sentence of their own.
+ */
+function notice(done: string, rule: InstructionsRule, next: Overview): string {
+  const left = leftWithout(next, rule);
+  const covered = left.filter((target) => target.covered).map((target) => target.label);
+  const others = left.filter((target) => !target.covered).map((target) => target.label);
+  let first = `${done}.`;
+  if (covered.length > 0 && rule.scope === "target") first = `Removed. ${list(covered)} ${noFile(covered)}`;
+  else if (covered.length > 0) first = `${done}, except ${list(covered)}, which ${noFile(covered)}`;
+  return others.length > 0 ? `${first} ${list(others)} ${noFile(others)}` : first;
+}
+
 interface Exception extends InstructionsRule {
   file: string;
   who: string;
@@ -82,18 +121,22 @@ function Rules({ files }: { files: string[] }) {
     })),
   ];
 
+  // done is the notice without its full stop, which notice supplies.
   const assign = (rule: InstructionsRule, done: string) =>
-    act((api) => api.assignInstructions(rule), () => done);
+    act((api) => api.assignInstructions(rule), (next) => notice(done, rule, next));
 
   return (
     <div className="border-t border-line">
       <div className="px-4 pt-4 sm:px-5">
         <h3 className="font-semibold">Who reads which file</h3>
-        <p className="max-w-[70ch] text-sm text-muted">
-          A line for one tool on one machine wins. A tool's line and a machine's line rank the same. When they
-          name different files, Agent Hangar gives that target no instructions file from the library until you
-          add a line for it. The default applies when no line matches.
-        </p>
+        <details className="max-w-[70ch] text-sm text-muted">
+          <summary className="cursor-pointer py-1 hover:text-fg">Which exception wins</summary>
+          <p className="pb-1">
+            An exception for one tool on one machine wins. A tool's exception and a machine's exception rank the
+            same. When they name different files, that tool on that machine gets no instructions file from the
+            library until you add an exception for it. Everything else reads the default.
+          </p>
+        </details>
       </div>
       <table className="rows mt-2">
         <thead>
@@ -113,29 +156,29 @@ function Rules({ files }: { files: string[] }) {
                 label="The default file"
                 files={files}
                 value={assignment.default}
-                onSave={(file) => assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}.`)}
+                onSave={(file) => assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}`)}
               />
             </td>
             <td />
           </tr>
           {exceptions.map(({ who, ...rule }) => (
-            <tr key={`${rule.scope}:${rule.key}`} className="[&>td]:align-middle max-md:[&>td]:items-center">
-              <td className="font-medium">{who}</td>
+            <tr key={`${rule.scope}:${rule.key}`} className="[&>td]:align-middle max-md:relative max-md:[&>td]:items-center">
+              <td className="font-medium max-md:pr-12">{who}</td>
               <td data-label="Reads">
                 <Picker
                   label={`The file that ${who} reads`}
                   files={files}
                   value={rule.file}
-                  onSave={(file) => assign({ ...rule, file }, `Changed. ${who} now reads ${file}.`)}
+                  onSave={(file) => assign({ ...rule, file }, `Changed. ${who} now reads ${file}`)}
                 />
               </td>
-              <td className="text-right">
+              <td className="text-right max-md:absolute max-md:top-3 max-md:right-3">
                 <IconButton
                   icon={X}
                   label={`Remove the exception for ${who}`}
                   disabled={busy}
                   onClick={() =>
-                    void assign({ ...rule, file: null }, `Removed. ${who} goes back to the next line that fits.`)
+                    void assign({ ...rule, file: null }, `Removed. ${who} follows the next exception that fits, or the default`)
                   }
                 />
               </td>
@@ -261,13 +304,13 @@ function AddException({
       onSubmit={(event) => {
         event.preventDefault();
         if (!rule || !chosenFile) return;
-        void onAdd({ ...rule, file: chosenFile }, `Added. ${label} now reads ${chosenFile}.`).then(
+        void onAdd({ ...rule, file: chosenFile }, `Added. ${label} now reads ${chosenFile}`).then(
           (added) => added && setWho(""),
         );
       }}
     >
       <label className="flex min-w-0 flex-col gap-1">
-        <span className="text-xs font-medium text-muted">Give a tool or a machine a different file</span>
+        <span className="text-xs font-medium text-muted">Add an exception for</span>
         <select value={who} onChange={(event) => setWho(event.target.value)} className={fieldLook}>
           <option value="">Choose who</option>
           {groups.map((group) => (

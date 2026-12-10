@@ -31,10 +31,10 @@ Agents edit those files in place while they work. So an edit is live at once on 
 ## Try it
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh | bash
+curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && bash hangar-demo.sh
 ```
 
-The script creates three pretend machines (`linuxbox`, `macbook`, and `gaming-pc`) in a temporary folder and starts two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. It reads and writes nothing outside that folder. When `hangar` isn't installed, the script downloads it into the same folder. The script runs on Linux and macOS.
+The script creates three pretend machines (`linuxbox`, `macbook`, and `gaming-pc`) in a temporary folder and starts two dashboards at `http://127.0.0.1:4801` and `http://127.0.0.1:4802`. It reads and writes nothing outside that folder. When `hangar` isn't installed, the script downloads it into the same folder. The command keeps the script as `hangar-demo.sh` in the folder you ran it from. Run `bash hangar-demo.sh` again to start over. The script runs on Linux and macOS.
 
 ## Install
 
@@ -53,11 +53,11 @@ hangar init
 hangar open
 ```
 
-With the GitHub CLI signed in, `hangar init` creates a private repository named `agent-hangar-library`. Otherwise, create an empty private repository and run `hangar init <address>`.
+With the GitHub CLI signed in, `hangar init` uses the private repository `agent-hangar-library` on your GitHub account, and creates it if it isn't there. Otherwise, create an empty private repository and run `hangar init <address>`.
 
-On each other machine, install `hangar` and run `hangar init <address>` with the same address. If `hangar init` created the repository, `hangar status` on the first machine prints its address. Each machine needs git access to the repository without a password prompt, such as an SSH key or `gh auth login`, because Agent Hangar runs git in the background. The [guide](./docs/guide.md) covers what happens to the files each machine already has.
+On each other machine, install `hangar` and run the same command as on the first machine: `hangar init` with the GitHub CLI signed in to the same account, or `hangar init <address>` with the same address. Each machine needs git access to the repository without a password prompt, because Agent Hangar runs git in the background. Over https, sign in with `gh auth login` and let it set up git, or use a credential helper. Over ssh, add the machine's SSH key to your account. With the GitHub CLI, `hangar init` uses the protocol you chose in `gh auth login`. The [guide](./docs/guide.md) covers what happens to the files each machine already has.
 
-To build from source, follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md).
+To build from source, follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md), then copy the built `hangar` into a folder on your PATH, such as `~/.local/bin`, before you run `hangar init`. `hangar init` points the background program and the tools' hooks at the copy it ran.
 
 ### Update
 
@@ -79,7 +79,7 @@ If you are an agent doing this setup for the owner:
 
 1. On each machine, install `hangar` as [Install](#install) says.
 2. On the first machine, if the owner gave you an address, confirm with them that the repository is empty and private, then run `hangar init <address>`. Otherwise, with the GitHub CLI signed in, run `hangar init`. Without it, ask the owner once for the address of an empty private repository, and wait.
-3. On each other machine, run `hangar init <address>` with the address the first machine used, as Install says.
+3. On each other machine, run the same command as on the first machine: `hangar init` with the GitHub CLI signed in to the same account, or `hangar init <address>` with the same address.
 4. On each machine, run `hangar status` and `hangar changes`.
 
 Stop and ask the owner when git can't reach the repository from a machine: they sign in with `gh auth login` or add an SSH key. Never put a token in the address, because Agent Hangar saves the address in plain text on the machine. On Windows, stop until the owner turns on Developer Mode. After `hangar init`, every file that waits is the owner's to decide. Don't run `discard` or `keep`, or the owner's commands `accept`, `rollback`, `mode review`, `mode auto`, `share`, `pair`, `unpair` and `uninstall`, on this machine or on another one over ssh.

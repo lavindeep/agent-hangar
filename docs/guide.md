@@ -6,7 +6,7 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 
 - Install `hangar` on each machine, as the [README](../README.md#install) shows.
 - Set up each machine to reach your repository with git without a password prompt, such as with an SSH key or a credential helper. Agent Hangar runs git in the background, where it cannot ask you.
-- Open each agent tool once on each machine. Agent Hangar finds a tool by its config folder, such as `~/.claude`, and links nothing into a tool whose folder does not exist yet.
+- Open each agent tool once on each machine. Agent Hangar finds a tool by its config folder, such as `~/.claude`, and links nothing into a tool whose folder does not exist yet. A tool you open for the first time later joins at the next sync.
 
 ## Set up the first machine
 
@@ -17,7 +17,7 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 	hangar init git@github.com:you/agent-hangar-library.git
 	```
 
-	Replace the address with your repository's. If you skipped step 1, run `hangar init` with no address, and it creates a private repository named `agent-hangar-library`. Add `--name <name>` to call the machine something other than its hostname.
+	Replace the address with your repository's. If you skipped step 1, run `hangar init` with no address. It uses the private repository `agent-hangar-library` on your GitHub account, and creates it if it isn't there. Add `--name <name>` to call the machine something other than its hostname.
 3. Open the dashboard:
 
 	```sh
@@ -34,7 +34,7 @@ An instructions file, skill, or subagent that is a link to another folder, such 
 
 ## Add another machine
 
-Run the same command with the same repository address:
+Run the same command as on the first machine. If the first machine ran `hangar init` with no address, run it with no address here too, with the GitHub CLI signed in to the same account, and it finds `agent-hangar-library`. Otherwise, run it with the first machine's repository address:
 
 ```sh
 hangar init git@github.com:you/agent-hangar-library.git
@@ -77,11 +77,11 @@ Agent Hangar does not upload a change that looks like it holds an API key, a tok
 
 ## Choose review mode or auto mode
 
-In review mode, the default, you accept every change. In auto mode, Agent Hangar accepts an edit on its own when the edit passes every check and Agent Hangar has seen it unchanged for 30 seconds. That includes deleting a file or skill.
+In review mode, the default, you accept every change. In auto mode, Agent Hangar accepts an edit on its own when the edit passes every check and Agent Hangar has seen it unchanged for 30 seconds. That includes deleting a file or skill. The library holds the mode, so it is the same on every machine.
 
 These changes always wait for you, in both modes:
 
-- Files that a machine had before it joined.
+- A machine's own file: an instructions file, skill, or subagent in a tool's folder that didn't come from the library. That includes one the machine had before it joined, and a new skill or subagent an agent created there.
 - A skill imported from someone else's repository.
 - Any change to shared settings or to `hangar.toml`.
 - An edit made to an older version of a file than the library has now.
@@ -103,6 +103,8 @@ Every target starts with the same instructions file and every skill. A target is
 	```sh
 	hangar target add claude ~/.claude-open "Claude open-weight"
 	```
+
+	Agent Hangar has no command to remove a registered folder. The only way is to note the library's address from `hangar status`, run `hangar uninstall` on that machine, then run `hangar init <address>`. The machine then joins as a new machine. The instructions, skills, and subagents you set for it no longer apply. It forgets which files you kept on that machine only, so they wait for you again. It stops sharing the dashboard, and it loses its paired devices and the dashboard port you set.
 
 Each target reads one whole instructions file. To share text between two files, use the import syntax of the tool that reads them.
 
@@ -141,25 +143,23 @@ To make a setting the same on every machine, add a settings file to a machine's 
 	approval_policy = "on-request"
 	```
 
-The new file waits in **Changes** like any other edit. After you accept it, each machine sets those keys in the tool's own settings file and leaves every other key alone. A list replaces the whole list in the tool's settings. When a machine's `config.toml` holds one of those keys in a form Agent Hangar can't edit, such as an inline table, that machine applies none of `settings/codex.toml` and reports the key to fix.
+The new file waits in **Changes** like any other edit. After you accept it, each machine sets those keys in the tool's own settings file and leaves every other key alone. A list replaces the whole list in the tool's settings. When a machine's `config.toml` holds one of those keys in a form Agent Hangar can't edit, such as an inline table, that machine applies none of `settings/codex.toml` and reports the key to fix. Fix it in that machine's `config.toml`, then run `hangar sync` there.
 
 Agent Hangar sets keys and never removes one. When you take a key out of the library, or roll back the change that added it, each machine keeps the last value until you change it there.
 
 ## Open the dashboard from another device
 
-The dashboard listens on `127.0.0.1:4747` only. You do not need Tailscale to use Agent Hangar. To reach the dashboard from your phone or laptop over Tailscale, run this on a machine that stays on, while Agent Hangar runs there:
+The dashboard listens on `127.0.0.1:4747` only. When another program uses port 4747, first run `hangar share --off` if you shared the dashboard. Then create `config.json` in [Agent Hangar's folder](how-it-works.md#what-else-it-writes-on-each-machine) with a free port, such as `{"port": 4800}`. If the file is already there, change the number after `"port"` to the free port and keep its other keys. Then run `hangar service install`. On Windows, also sign out and back in. If you shared the dashboard, run `hangar share` and pair your devices again. You do not need Tailscale to use Agent Hangar. To reach the dashboard from your phone or laptop over Tailscale, run this on a machine that stays on, while Agent Hangar runs there:
 
 ```sh
 hangar share
 ```
 
-It asks Tailscale for the machine's tailnet name, has Tailscale Serve forward `https://<machine>.<tailnet>.ts.net` to the dashboard, and prints that address with a code. It needs a person at a terminal. On a Mac with only the Tailscale app in Applications, it uses the app's own `tailscale`, so you don't need to install the app's command line. If Tailscale denies the change on Linux, run `sudo tailscale set --operator=$USER` once, then run your `hangar share` command again.
+It asks Tailscale for the machine's tailnet name, has Tailscale Serve forward `https://<machine>.<tailnet>.ts.net` to the dashboard, and prints that address with a code. It needs a person at a terminal. On a Mac with only the Tailscale app in Applications, it uses the app's own `tailscale`, so you don't need to install the app's command line. If Tailscale denies the change on Linux, run `sudo tailscale set --operator=$USER` once, then run your `hangar share` command again. The first time, Tailscale may ask you to turn on Serve and HTTPS certificates for your tailnet. Open the link it prints, then run your `hangar share` command again.
 
 Open the address on your phone or laptop. It shows a page that asks for the code and nothing else. Type the code, and that device is paired. It keeps a cookie and sees the dashboard from then on. A paired device can do everything the dashboard on the machine can, such as accept changes.
 
 A code works once, for 10 minutes, and five wrong tries use it up. For the next device, run `hangar pair` for a new code. `hangar devices` lists the paired devices, and `hangar unpair <device>` takes one device's access away. Both `hangar pair` and `hangar unpair` need a person at a terminal. A device pairs again after 400 days, because browsers keep a cookie no longer.
-
-The idea comes from [T3 Code](https://github.com/pingdotgg/t3code), which pairs each device with a one-time code instead of trusting the name it was opened under.
 
 When Tailscale already serves something at that address, `hangar share` changes nothing and names a free port. `hangar share --https 8443` then shares the dashboard at `https://<machine>.<tailnet>.ts.net:8443`. It never uses an address that Tailscale Funnel puts on the internet. A browser sends a paired device's cookie to every port of that name, so every other app Tailscale serves there can read it and act as that device. Share the dashboard on another port only when you trust those apps with it.
 

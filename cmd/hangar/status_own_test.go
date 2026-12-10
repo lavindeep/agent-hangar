@@ -20,6 +20,9 @@ func TestStatusCountsAToolsOwnFilesWhileTheyWaitAndOnceKept(t *testing.T) {
 	link(t, filepath.Join(home, "dotfiles", "agents"), filepath.Join(home, ".claude", "agents"))
 
 	text := status("init", "--no-service", "--name", "alpha")
+	if !strings.Contains(text, "changes wait on this machine. See them with: hangar changes") {
+		t.Errorf("init should count the changes that wait:\n%s", text)
+	}
 	claude := "its own instructions, 1 skill, 1 subagent\n        Its own, waiting for you: CLAUDE.md (instructions/default.md), skills/review\n        Its own: agents/reader.md\n"
 	if !strings.Contains(text, claude) || strings.Count(text, "no instructions, 1 skill\n        Its own: skills/review\n") != 2 {
 		t.Errorf("status should count and name what each tool reads of its own:\n%s", text)

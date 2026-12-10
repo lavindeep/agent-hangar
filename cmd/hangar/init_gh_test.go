@@ -14,7 +14,8 @@ import (
 // It prints an update notice on stderr, as gh can. Files in $GH_STANDIN change what it does:
 // signedout, public, protocol (its git_protocol), hidden (view finds nothing, so create meets
 // the existing repository), moved (view answers for a repository that moved to an organisation),
-// offline (view can't reach GitHub), and broken (create fails on gh's own config).
+// offline (nothing reaches GitHub), refused (GitHub refuses the token), viewfails (only view
+// can't reach it), and broken (create fails on gh's own config).
 const ghStandIn = `#!/bin/sh
 dir=$GH_STANDIN
 echo "$*" >> "$dir/calls"
@@ -22,11 +23,13 @@ echo "A new release of gh is available: 2.0.0 → 3.0.0" >&2
 repo="$dir/https/sam/agent-hangar-library.git"
 case "$*" in
 "api user --jq .login")
-	if [ -f "$dir/signedout" ]; then echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; fi
+	if [ -f "$dir/offline" ]; then printf 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n' >&2; exit 1; fi
+	if [ -f "$dir/refused" ]; then echo '{"message":"Bad credentials","status":"401"}'; echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
+	if [ -f "$dir/signedout" ]; then echo "gh: To use GitHub CLI in automation, set the GH_TOKEN environment variable." >&2; exit 4; fi
 	echo sam ;;
 "config get git_protocol -h github.com") cat "$dir/protocol" 2>/dev/null || echo https ;;
 "repo view sam/agent-hangar-library --json isPrivate,nameWithOwner,url,sshUrl")
-	if [ -f "$dir/offline" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
+	if [ -f "$dir/viewfails" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
 	if [ ! -d "$repo" ] || [ -f "$dir/hidden" ]; then
 		echo "GraphQL: Could not resolve to a Repository with the name 'sam/agent-hangar-library'. (repository)" >&2
 		exit 1
@@ -163,8 +166,12 @@ func TestInitWithoutAnAddressStopsWhereTheGitHubCLICantHelp(t *testing.T) {
 			t.Errorf("with %s, init should say %q, got: %v", file, want, err)
 		}
 	}
-	check("signedout", "gh auth login", "")
-	check("offline", "Run hangar init again", "")
+	check("signedout", "Sign in with gh auth login", "")
+	check("refused", "Sign in with gh auth login", "")
+	check("offline", "Run hangar init again once GitHub answers", "gh auth login")
+	// A joining machine is pointed at its library before an empty repository.
+	check("offline", "joining your library, run hangar init <address> with the address hangar status prints", "")
+	check("viewfails", "Run hangar init again", "gh auth login")
 	check("broken", "Create an empty private repository yourself", "")
 	if err := exec.Command("git", "init", "--quiet", "--bare", filepath.Join(gh, "https", "sam", "agent-hangar-library.git")).Run(); err != nil {
 		t.Fatal(err)

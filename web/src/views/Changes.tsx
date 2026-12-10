@@ -119,7 +119,7 @@ export function Changes({ selected }: { selected: string | null }) {
         )}
         <p>Edits made on any machine wait here for you.</p>
         {mode === "auto" && (
-          <p>Auto mode is on, so a change that passes every check is accepted without waiting here.</p>
+          <p>Auto mode is on, so an edit that passes every check is accepted without waiting here.</p>
         )}
       </Direction>
     );

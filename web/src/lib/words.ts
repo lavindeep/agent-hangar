@@ -198,12 +198,18 @@ export const filesOnDisk = (change: Change, index: Index) =>
  * The other tools on a change's own machine that adding or using it also reaches: a found file,
  * or an edit the library doesn't have yet, such as an import. The engine's reaches leaves out the
  * machine a change came from. A new default.md becomes every tool's when the library has no
- * default yet. A tool with its own copy keeps it and gets a choice instead, and a report too old
- * to say counts as having one.
+ * default yet, but only as a found file. A tool with its own copy keeps it and gets a choice
+ * instead, and a report too old to say counts as having one. Shared settings reach every install
+ * of their tool once accepted, edited or new.
  */
 export function alsoOnOrigin(change: Change, index: Index, defaultFile: string): string[] {
   const machine = index.machines.get(change.machine);
-  if (!machine || (change.origin === "edit" && change.inLibrary)) return [];
+  if (!machine) return [];
+  if (change.kind === "settings") {
+    const tool = change.name === "claude.json" ? "claude" : change.name === "codex.toml" ? "codex" : null;
+    return machine.targets.filter((target) => target.tool === tool).map((target) => target.name);
+  }
+  if (change.origin === "edit" && change.inLibrary) return [];
   const ownCopy = (target: Target) =>
     target.own === null ||
     target.own.some((item) => (change.kind === "instructions" ? item.startsWith("instructions/") : item === change.item));
@@ -217,7 +223,10 @@ export function alsoOnOrigin(change: Change, index: Index, defaultFile: string):
       : !ownCopy(target) &&
         (change.kind === "skill" ||
           (change.kind === "agent" && target.tool === "claude") ||
-          (change.kind === "instructions" && change.name === "default.md" && defaultFile === ""));
+          (change.kind === "instructions" &&
+            change.origin === "found" &&
+            change.name === "default.md" &&
+            defaultFile === ""));
   return machine.targets.filter((target) => !change.liveOn.includes(target.id) && gets(target)).map((target) => target.name);
 }
 

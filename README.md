@@ -55,7 +55,7 @@ hangar open
 
 With the GitHub CLI signed in, `hangar init` uses the private repository `agent-hangar-library` on your GitHub account, and creates it if it isn't there. Otherwise, create an empty private repository and run `hangar init <address>`.
 
-On each other machine, install `hangar` and run the same command as on the first machine: `hangar init` with the GitHub CLI signed in to the same account, or `hangar init <address>` with the same address. Each machine needs git access to the repository without a password prompt, because Agent Hangar runs git in the background. Over https, sign in with `gh auth login` and let it set up git, or use a credential helper. Over ssh, add the machine's SSH key to your account. With the GitHub CLI, `hangar init` uses the protocol you chose in `gh auth login`. The [guide](./docs/guide.md) covers what happens to the files each machine already has.
+On each other machine, install `hangar` and run the same command as on the first machine: `hangar init` with the GitHub CLI signed in to the same account, or `hangar init <address>` with the same address. `hangar status` on any machine that has Agent Hangar prints the library's address. Each machine needs git access to the repository without a password prompt, because Agent Hangar runs git in the background. Over https, sign in with `gh auth login` and let it set up git, or use a credential helper. Over ssh, add the machine's SSH key to your account. With the GitHub CLI, `hangar init` uses the protocol you chose in `gh auth login`. The [guide](./docs/guide.md) covers what happens to the files each machine already has.
 
 To build from source, follow the setup in [CONTRIBUTING.md](./CONTRIBUTING.md).
 

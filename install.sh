@@ -139,6 +139,6 @@ if ! [ -f "$state/machine.json" ]; then
 	if [ "$run" != hangar ]; then
 		echo "Until then, run it by its full path."
 	fi
-	printf 'Next, with the GitHub CLI signed in, run: %s init\n' "$run"
-	printf 'Without it, run %s init <address> with your private repository'"'"'s address, the same on every machine.\n' "$run"
+	printf 'Next, run %s init with the GitHub CLI signed in, or %s init <address> with an empty private repository'"'"'s address.\n' "$run" "$run"
+	echo "On every other machine, run the same command as on your first one."
 fi

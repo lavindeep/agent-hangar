@@ -530,7 +530,7 @@ func initMachine(env hangar.Env, args []string) error {
 	fmt.Printf("This machine is %s (%s).\n", d.Name(), d.MachineID())
 	printReport(report)
 	if report.Waiting > 0 {
-		fmt.Println("Files this machine already had stay as they are, except copies the same as the library's, which became links. The ones that stay wait for you to add them to the library or keep them here.")
+		fmt.Println("Instructions files, skills and subagents this machine already had stay as they are, except copies the same as the library's, which became links. The ones that stay wait for you to add them to the library or keep them here.")
 	}
 	warnIfNotOnPath(env.Exe)
 	if *noService {
@@ -640,7 +640,11 @@ func printReport(report hangar.Report) {
 	}
 	switch {
 	case report.Waiting > 0:
-		fmt.Printf("%s on this machine. See %s with: hangar changes\n", plural(report.Waiting, "1 change waits", "%d changes wait"), plural(report.Waiting, "it", "them"))
+		them := "them"
+		if report.Waiting == 1 {
+			them = "it"
+		}
+		fmt.Printf("%s on this machine. See %s with: hangar changes\n", plural(report.Waiting, "1 change waits", "%d changes wait"), them)
 	case len(report.Problems) == 0:
 		fmt.Println("This machine matches the library.")
 	}

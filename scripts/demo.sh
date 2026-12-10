@@ -16,6 +16,17 @@ set -euo pipefail
 PORT=${1:-4801}
 WORLD=${HANGAR_DEMO_DIR:-${TMPDIR:-/tmp}/hangar-demo}
 
+# The command that runs this demo again in the same folder, as it was started.
+rerun=
+if [ -n "${HANGAR_DEMO_DIR:-}" ]; then
+	rerun="HANGAR_DEMO_DIR=$(printf %q "$WORLD") "
+fi
+if [ -n "${BASH_SOURCE[0]:-}" ]; then
+	rerun="${rerun}bash $(printf %q "${BASH_SOURCE[0]}")"
+else
+	rerun="curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && ${rerun}bash hangar-demo.sh"
+fi
+
 if [ -f "$WORLD/pids" ]; then
 	xargs kill 2>/dev/null < "$WORLD/pids" || true
 fi
@@ -85,16 +96,7 @@ for log in linuxbox macbook; do
 	if ! grep -q "is running" "$WORLD/$log.log"; then
 		echo "The $log dashboard didn't start:" >&2
 		cat "$WORLD/$log.log" >&2
-		again=
-		if [ -n "${HANGAR_DEMO_DIR:-}" ]; then
-			again="HANGAR_DEMO_DIR=$(printf %q "$WORLD") "
-		fi
-		if [ -n "${BASH_SOURCE[0]:-}" ]; then
-			again="${again}bash $(printf %q "${BASH_SOURCE[0]}") $((PORT + 2))"
-		else
-			again="curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && ${again}bash hangar-demo.sh $((PORT + 2))"
-		fi
-		echo "Pass a free first port. The demo also uses the one after it. For example: $again" >&2
+		echo "Pass a free first port. The demo also uses the one after it. For example: $rerun $((PORT + 2))" >&2
 		xargs kill 2>/dev/null < "$WORLD/pids" || true
 		rm -f "$WORLD/pids"
 		exit 1
@@ -114,6 +116,6 @@ Three pretend machines are ready in $W
 Run the command line as a machine:   $W/d macbook status
 Edit a file as a machine:            $W/linuxbox/home/.claude/CLAUDE.md
 Stop the dashboards:                 xargs kill < $W/pids
-Start over:                          run this script again
+Start over:                          $rerun $PORT
 Clean up:                            xargs kill < $W/pids; rm -rf $W
 EOF

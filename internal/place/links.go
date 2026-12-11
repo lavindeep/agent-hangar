@@ -6,6 +6,7 @@ package place
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -119,34 +120,67 @@ func (p Placer) Inspect(dest, source string) State {
 // Link makes dest a link to source. It replaces only what Inspect calls Missing, Owned or
 // Same. Anything else is an error, because the caller has to decide what happens to it.
 func (p Placer) Link(dest, source string) error {
-	switch p.Inspect(dest, source) {
+	return p.link(dest, source, false)
+}
+
+// Replace also lets a differing copy give way to the library after a backup.
+func (p Placer) Replace(dest, source string) error {
+	return p.link(dest, source, true)
+}
+
+func (p Placer) link(dest, source string, replace bool) error {
+	state := p.Inspect(dest, source)
+	dir := filepath.Dir(dest)
+	switch state {
 	case Linked, Inside:
 		return nil
-	case Owned:
-		if err := os.Remove(dest); err != nil {
-			return err
-		}
-	case Same:
-		// The comparison skips ignored entries such as .git, and empty folders, so the copy
-		// can hold things the library's doesn't. Those are saved before the copy goes, and
-		// installed packages then move into the library's folder, where the tool finds them.
-		if holdsUncounted(dest) {
-			if err := p.Save(dest); err != nil {
-				return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
-			}
-			keepInstalled(dest, source)
-		}
-		if err := os.RemoveAll(dest); err != nil {
-			return err
-		}
 	case Foreign:
 		return fmt.Errorf("%s links to %s, not Agent Hangar", p.Show(dest), LinkTarget(dest))
 	case Differs:
-		return fmt.Errorf("%s has its own content", p.Show(dest))
+		if !replace {
+			return fmt.Errorf("%s has its own content", p.Show(dest))
+		}
+	case Missing:
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		return symlink(source, dest)
 	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+
+	// The disk or the account may not allow links. Make the link before moving
+	// anything the tool reads, on the same disk as the copy it will replace.
+	next := filepath.Join(dir, ".hangar-"+rand.Text())
+	if err := symlink(source, next); err != nil {
 		return err
 	}
+	defer os.Remove(next)
+	if state == Differs || state == Same && holdsUncounted(dest) {
+		if err := p.Save(dest); err != nil {
+			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
+		}
+		if state == Same {
+			keepInstalled(dest, source)
+		}
+	}
+	// Rename replaces a file directly. A folder must be out of the way first.
+	info, err := os.Lstat(dest)
+	if err != nil {
+		return err
+	}
+	if state == Owned && runtime.GOOS == "windows" {
+		// Windows also treats a link to a folder as a folder.
+		if err := os.Remove(dest); err != nil {
+			return err
+		}
+	} else if state != Owned && info.IsDir() {
+		if err := os.RemoveAll(dest); err != nil {
+			return err
+		}
+	}
+	return os.Rename(next, dest)
+}
+
+func symlink(source, dest string) error {
 	if err := os.Symlink(source, dest); err != nil {
 		if runtime.GOOS == "windows" {
 			return fmt.Errorf("Windows needs Developer Mode to create links. Turn it on in Settings, then run hangar sync: %w", err)
@@ -173,23 +207,6 @@ func keepInstalled(dest, source string) {
 		}
 		return filepath.SkipDir
 	})
-}
-
-// Replace saves whatever real file or folder is at dest, then links dest to source.
-func (p Placer) Replace(dest, source string) error {
-	state := p.Inspect(dest, source)
-	if state == Foreign {
-		return fmt.Errorf("%s links to %s, not Agent Hangar", p.Show(dest), LinkTarget(dest))
-	}
-	if state == Differs {
-		if err := p.Save(dest); err != nil {
-			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
-		}
-		if err := os.RemoveAll(dest); err != nil {
-			return err
-		}
-	}
-	return p.Link(dest, source)
 }
 
 // Prune removes Agent Hangar's links in dir whose names are not in keep, and returns their names.

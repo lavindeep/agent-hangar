@@ -44,7 +44,7 @@ curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-han
 You need:
 
 - git 2.40 or newer.
-- An empty private git repository for the library, or the [GitHub CLI](https://cli.github.com) signed in.
+- Your existing private library, an empty private git repository, or the [GitHub CLI](https://cli.github.com) signed in.
 - Git access to that repository from each machine, with no password prompt. See [Let git reach the repository](#let-git-reach-the-repository).
 - On Windows, Developer Mode, which lets Agent Hangar create links.
 
@@ -58,36 +58,23 @@ You need:
 
    **On Windows**, download `hangar-windows-amd64.exe` from the [releases page](https://github.com/lavindeep/agent-hangar/releases), rename it to `hangar.exe`, and put it in a folder on your PATH.
 
-2. **Set up the first machine.** Run:
+2. **Join or start a library.** If `hangar status` already shows your library, skip setup on this machine.
 
-   ```sh
-   hangar init
-   hangar open
-   ```
+   If you have a library, check which GitHub account owns it. To use a specific address or another git host, see [Without the GitHub CLI](#without-the-github-cli).
 
-   With the GitHub CLI signed in, `hangar init` uses the private repository `agent-hangar-library` on your GitHub account, and creates it if it isn't there. Otherwise, see [Without the GitHub CLI](#without-the-github-cli). `hangar open` opens the dashboard, where each instructions file, skill, and subagent this machine already has waits as a change.
-
-3. **Add each other machine.** Install `hangar`, then run one of these.
-
-   If the first machine ran `hangar init` with no address, and this machine has the GitHub CLI signed in to the same account:
+   With the GitHub CLI signed in to the right account, run this command to use the private repository `agent-hangar-library`. It creates the repository if missing.
 
    ```sh
    hangar init
    ```
 
-   Otherwise, with the library's address:
+3. **Add each other machine.** Install `hangar`. Run `hangar init` with the same GitHub account for the default library. Otherwise, run `hangar init <address>` with the address on the first line of `hangar status` on a configured machine. The [guide](./docs/guide.md#add-another-machine) explains what happens to files already on the machine.
 
-   ```sh
-   hangar init <address>
-   ```
-
-   `hangar status` on the first machine prints the address at the end of its first line. The [guide](./docs/guide.md#add-another-machine) covers what the machine receives and what happens to the files it already has.
-
-4. **Review what waits.** In the dashboard, select each change. For a file the machine already had that the library doesn't, choose **Add to library** or **Keep on** *machine* **only**. If the library has its own version, choose **Use** *machine*'s **version** or **Use the library's version**, or keep it on that machine only. For an edit, choose **Accept change** or **Discard edit**. At a terminal you opened yourself, `hangar changes` lists what waits and `hangar accept <number>` accepts a change. The [guide](./docs/guide.md#review-changes) lists every decision.
+4. **Review what waits.** Run `hangar open` on the machine you're using. The dashboard shows changes on every machine. Select a change to read its diff and decide what to keep. You can also run `hangar changes` in a terminal. The [guide](./docs/guide.md#review-changes) lists each decision.
 
 ### Without the GitHub CLI
 
-On the first machine, create an empty private repository on any git host, run `hangar init <address>` with its address, such as `git@github.com:you/agent-hangar-library.git`, then run `hangar open`. To add each other machine, follow step 3.
+Use your private library's clone address. Only a new library needs an empty private repository. Check that the repository is private before you run `hangar init <address>`. Replace `<address>` with the clone address, such as `git@github.com:you/agent-hangar-library.git`.
 
 ### Let git reach the repository
 
@@ -134,16 +121,14 @@ You can ask an agent to do the setup, such as with "Set up Agent Hangar on my ma
 <details>
 <summary>Instructions for the agent doing the setup</summary>
 
-If you are an agent doing this setup for the owner:
+1. On Windows, wait for the owner to turn on Developer Mode. Install `hangar` on each machine as [Install](#install) describes. Run `hangar status` before setup. Skip `init` wherever it already shows the right library. If it shows a different library, stop and tell the owner.
+2. Find the owner's library before you create one. Use the address the owner gave you or the one `hangar status` printed on a configured machine. For the default GitHub library, replace `OWNER` with the owner's GitHub username. Run `gh repo view OWNER/agent-hangar-library --json isPrivate,nameWithOwner,url,sshUrl`. Check that the account and repository name match. If the owner has a library and you can't find it, ask for its address.
+3. Confirm that the repository is private before you use its address. Run `hangar init <address>` on each machine that needs setup. Never put a token in the address. If the owner needs a new library, use `hangar init` with the GitHub CLI signed in to their account, or ask for an empty private repository. Use that same library on the other machines.
+4. Run `hangar status` and `hangar changes` on each machine. Tell the owner which private repository each machine uses, which tools it found, and what waits for review. Flag any machine where the background program [didn't start](./docs/guide.md#set-up-the-first-machine).
 
-1. On each machine, install `hangar` as [Install](#install) says.
-2. On the first machine, if the owner gave you an address, confirm with them that the repository is empty and private, then run `hangar init <address>`. Otherwise, with the GitHub CLI signed in, run `hangar init`. Without it, ask the owner once for the address of an empty private repository, and wait.
-3. On each other machine, run the same command as on the first machine: `hangar init` with the GitHub CLI signed in to the same account, or `hangar init <address>` with the same address.
-4. On each machine, run `hangar status` and `hangar changes`.
+If git can't reach the library, ask the owner to sign in with `gh auth login` or add an SSH key. Don't start a second library.
 
-Stop and ask the owner when git can't reach the repository from a machine: they sign in with `gh auth login` or add an SSH key. Never put a token in the address, because Agent Hangar saves the address in plain text on the machine. On Windows, stop until the owner turns on Developer Mode. After `hangar init`, every file that waits is the owner's to decide. Don't run `discard` or `keep`, or the owner's commands `accept`, `rollback`, `mode review`, `mode auto`, `share`, `pair`, `unpair` and `uninstall`, on this machine or on another one over ssh.
-
-Then tell the owner the library's address and that the repository is private, and what waits on which machine from `hangar changes`. If `hangar init` said the background program isn't running on a machine, name that machine, and point to the [guide](./docs/guide.md#set-up-the-first-machine) for what to do. Nothing that waits has reached another machine's tools. Tell the owner where to review: on the machine they are at, `hangar open` opens a dashboard that shows every machine's changes, so don't give them another machine's `127.0.0.1` address. The machine added last shows up there within about a minute, or within a few seconds after `hangar sync` on the machine they are at. In a terminal they opened themselves, `hangar changes` and `hangar accept <number>` work too.
+Leave all decisions to the owner. Don't run `discard`, `keep`, `accept`, `rollback`, `mode review`, `mode auto`, `share`, `pair`, `unpair`, or `uninstall` on any machine. Tell the owner to run `hangar open` on the machine they're using. Its dashboard shows every machine's changes within about a minute.
 
 </details>
 

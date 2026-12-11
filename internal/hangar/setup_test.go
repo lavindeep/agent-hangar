@@ -111,3 +111,26 @@ func TestInitStoresTheAddressGitResolved(t *testing.T) {
 		t.Fatalf("hangar status would show %q, which another machine can't use. Want a path to %q", got, w.remote)
 	}
 }
+
+func TestInitRefusesCredentialsBeforeSavingTheLibraryAddress(t *testing.T) {
+	w := newWorld(t)
+	for name, base := range map[string]string{
+		"token":    "https://example-token@git.example/",
+		"password": "ssh://git:example-token@git.example/",
+		"query":    "https://git.example/library?token=example-token",
+	} {
+		env := w.env(name)
+		address := fakeSite(t, w.remote, base)
+		_, err := Init(env, address, "")
+		if err == nil || strings.Contains(err.Error(), "example-token") || !strings.Contains(err.Error(), "credential helper") {
+			t.Errorf("%s: expected advice without the credential, got %v", name, err)
+		}
+		if _, err := os.Stat(env.libraryDir()); !os.IsNotExist(err) {
+			t.Errorf("%s: init left a clone with the address on disk", name)
+		}
+	}
+	address := fakeSite(t, w.remote, "ssh://git@git.example/")
+	if _, err := Init(w.env("ssh"), address, ""); err != nil {
+		t.Fatalf("an SSH user should still work: %v", err)
+	}
+}

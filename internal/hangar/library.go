@@ -340,6 +340,19 @@ func (d *Hangar) advance(to string, l *local) error {
 				return fmt.Errorf("%s has an edit on this machine, and the library now has a file at %s. Accept or discard the edit, then sync again", edit, path)
 			}
 		}
+		// On a disk that ignores case, the library's item and a waiting one whose name
+		// differs only by case are the same files, and the library's would land over them.
+		for other := range keptItems {
+			item := itemOf(path)
+			if other == item || !strings.EqualFold(other, item) {
+				continue
+			}
+			a, errA := os.Stat(d.libraryPath(item))
+			b, errB := os.Stat(d.libraryPath(other))
+			if errA == nil && errB == nil && os.SameFile(a, b) {
+				return fmt.Errorf("%s waits on this machine, and the library now has %s, whose name differs only by case. This computer's disk can't hold both, so this machine takes no library changes until you discard %s or rename it. Discarding saves a copy to backup.zip", other, item, other)
+			}
+		}
 		paths.WriteString(path)
 		paths.WriteByte(0)
 	}

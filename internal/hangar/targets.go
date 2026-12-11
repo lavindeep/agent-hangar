@@ -312,6 +312,25 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		foundAt[item] = len(result.Found)
 		result.Found = append(result.Found, found{Item: item, Source: source, InLibrary: inLibrary, Targets: []string{t.ID}})
 	}
+	waiting, err := d.unread(l)
+	if err != nil {
+		problem("Agent Hangar couldn't list this machine's waiting changes, so it changed nothing on this machine: %v.", err)
+		return result
+	}
+	// On a disk that ignores case, skills/Twin is the folder of a waiting skills/twin.
+	unread := func(item string) bool {
+		for _, other := range waiting[strings.ToLower(item)] {
+			if other == item {
+				return true
+			}
+			a, errA := os.Stat(d.libraryPath(item))
+			b, errB := os.Stat(d.libraryPath(other))
+			if errA == nil && errB == nil && os.SameFile(a, b) {
+				return true
+			}
+		}
+		return false
+	}
 	// Two targets can read the same physical folder. Then they can't be given different things.
 	claimed := map[string]string{}
 	link := func(t target, dest, item string) bool {
@@ -334,7 +353,22 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				return false
 			}
 		}
-		switch d.placer.Inspect(dest, source) {
+		state := d.placer.Inspect(dest, source)
+		// The clone holds this machine's own version, which no tool here read before, so
+		// no tool reads it until a person accepts it. A real file of the owner's is handled
+		// below as before.
+		if unread(item) && state != place.Differs && state != place.Foreign {
+			switch state {
+			case place.Linked, place.Owned:
+				if err := os.Remove(dest); err != nil {
+					problem("couldn't remove the link at %s to an unaccepted %s: %v.", d.placer.Show(dest), item, err)
+				}
+			case place.Same:
+				own(item, t, dest)
+			}
+			return false
+		}
+		switch state {
 		case place.Linked, place.Inside:
 			return true
 		case place.Foreign:
@@ -480,6 +514,38 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	}
 	sort.Slice(result.Found, func(a, b int) bool { return result.Found[a].Item < result.Found[b].Item })
 	return result
+}
+
+// unread lists the items this machine changed in its clone that no tool here read before,
+// such as an import or an upload: the library didn't have the item when the change was
+// first seen, before any sync moved main. The library can get an item by that name from
+// elsewhere meanwhile, but the clone still holds this machine's version, which nobody
+// accepted. An import counts by its source record too, in case that first sight is lost.
+// It maps each item in lower case to the spellings that wait.
+func (d *Hangar) unread(l local) (map[string][]string, error) {
+	out := map[string][]string{}
+	edits, err := d.localEdits()
+	if err != nil {
+		return nil, err
+	}
+	head := d.head()
+	checked := map[string]bool{}
+	for _, entry := range edits {
+		item := itemOf(entry.Path)
+		if item == "" || checked[item] || hasIgnoredPart(entry.Path) {
+			continue
+		}
+		checked[item] = true
+		imported := false
+		if record, err := os.ReadFile(filepath.Join(d.libraryPath(item), sourceFile)); err == nil && strings.HasPrefix(item, "skills/") {
+			accepted, _ := d.show(head, item+"/"+sourceFile)
+			imported = !bytes.Equal(record, accepted)
+		}
+		if seen, known := l.Seen[item]; known && seen.Base == "" || imported {
+			out[strings.ToLower(item)] = append(out[strings.ToLower(item)], item)
+		}
+	}
+	return out, nil
 }
 
 func sortedKeys[V any](set map[string]V) []string {

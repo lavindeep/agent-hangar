@@ -178,6 +178,35 @@ func (d *Hangar) notice(l *local) {
 
 func (d *Hangar) statePath() string { return filepath.Join(d.env.Dir, "state.json") }
 
+// recall takes when each waiting edit was first seen, and what the library held then, from
+// this machine's last report when local.json lost it. Seen first from a newer main, an
+// addition the library got by name meanwhile would count as a live edit of the library's.
+func (d *Hangar) recall(l *local) {
+	last, known := d.readState(d.id.ID)
+	if !known {
+		data, found := d.show(stateRef(d.id.ID), "state.json")
+		known = found && json.Unmarshal(data, &last) == nil
+	}
+	head := d.head()
+	for _, p := range last.Pending {
+		if _, seen := l.Seen[p.Item]; seen || !known || p.Origin != "edit" {
+			continue
+		}
+		// The report can be older than the library taking this machine's copy. A take
+		// counts only while the library still holds what it wrote: the newest commit that
+		// touched the item is that take.
+		base := p.Base
+		if base == "" && d.rev(head+":"+p.Item) != "" {
+			out, _ := d.repo.Run("--literal-pathspecs", "log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
+			machine, took, _ := strings.Cut(out, "\x1f")
+			if strings.TrimSpace(machine) == d.id.ID && strings.TrimSpace(took) == p.Item+"@"+p.Version {
+				base = d.rev(head + ":" + p.Item)
+			}
+		}
+		l.Seen[p.Item] = noticed{At: p.Since, Base: base}
+	}
+}
+
 // survey applies the accepted library to this machine and lists what waits.
 func (d *Hangar) survey(l *local) (survey, error) {
 	if err := d.addExcludes(); err != nil {
@@ -219,8 +248,9 @@ func (d *Hangar) survey(l *local) (survey, error) {
 		seen := l.Seen[p.Item]
 		if seen.Version != p.Version {
 			seen.Version, seen.VersionAt = p.Version, d.env.Now()
-			l.Seen[p.Item] = seen
 		}
+		seen.Origin = p.Origin
+		l.Seen[p.Item] = seen
 		p.latest = seen.VersionAt
 	}
 	state := machineState{
@@ -760,7 +790,7 @@ func (d *Hangar) Fingerprint() string {
 	for _, root := range contentRoots {
 		walk(d.libraryPath(root))
 	}
-	for _, t := range d.targets(d.loadLocal()) {
+	for _, t := range d.targets(d.readLocal()) {
 		fmt.Fprintf(hash, "target %s\n", t.Dir)
 		walk(t.Layout.InstructionsPath(t.Dir))
 		for _, dir := range []string{t.Layout.SkillsPath(t.Dir), t.Layout.AgentsPath(t.Dir)} {
@@ -784,7 +814,7 @@ func (d *Hangar) Fingerprint() string {
 // RemoteChanged asks the repository whether any ref moved since the last sync, without
 // downloading anything. It also reports true when the 5-minute heartbeat is due.
 func (d *Hangar) RemoteChanged() bool {
-	l := d.loadLocal()
+	l := d.readLocal()
 	if d.env.Now().Sub(l.ReportedAt) >= 5*time.Minute {
 		return true
 	}

@@ -221,6 +221,26 @@ func (d *Hangar) untracked(c gitx.Cmd, paths ...string) ([]string, error) {
 	return files, nil
 }
 
+// tookFrom lists the items whose copy in this machine's clone the library took between from
+// and to: the version this machine last surveyed, not a found file of the same name. It only
+// decides whether advance follows the library's files; a take never marks the clone's copy as
+// accepted, so what the clone holds beyond it stays as unread as before.
+func (d *Hangar) tookFrom(l *local, from, to string) map[string]bool {
+	_, offers := d.taken(d.id.ID, from, to)
+	taken := map[string]bool{}
+	for offer := range offers {
+		at := strings.LastIndex(offer, "@")
+		if at <= 0 {
+			continue
+		}
+		item := offer[:at]
+		if seen, known := l.Seen[item]; known && seen.Origin == "edit" && offer == item+"@"+seen.Version {
+			taken[item] = true
+		}
+	}
+	return taken
+}
+
 // advance moves the clone to a newer accepted commit. A path this machine has edited keeps
 // its edit; every other path takes the new content. Edits are noticed against the old
 // commit first, so an edit made before the move is known to be stale.
@@ -238,13 +258,7 @@ func (d *Hangar) advance(to string, l *local) error {
 	// An item this machine added keeps its own files whole when the library gains one by
 	// the same name from elsewhere, until the library takes this machine's. Accepting it
 	// then replaces that one instead of mixing the two.
-	_, offers := d.taken(d.id.ID, from, to)
-	taken := map[string]bool{}
-	for offer := range offers {
-		if at := strings.LastIndex(offer, "@"); at > 0 {
-			taken[offer[:at]] = true
-		}
-	}
+	taken := d.tookFrom(l, from, to)
 	edited, deleted, added := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	// kept holds the edits with content that stay, and the items they belong to.
 	kept, keptItems := map[string]bool{}, map[string]bool{}

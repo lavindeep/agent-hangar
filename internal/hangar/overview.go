@@ -48,7 +48,7 @@ func (d *Hangar) states() []machineState {
 func (d *Hangar) Overview() api.Overview {
 	head := d.head()
 	lib, _ := d.accepted(head) // A malformed manifest leaves the review-mode defaults.
-	l := d.loadLocal()
+	l := d.readLocal()
 	states := d.states()
 	out := api.Overview{
 		Self: d.id.ID, Repo: cleanURL(d.id.Repo), Mode: lib.Manifest.Mode, Head: short(head),
@@ -102,8 +102,11 @@ func (d *Hangar) Overview() api.Overview {
 			if p.Origin == "edit" && origin != "" && current != p.Base {
 				change.Stale = true
 				detail := "The library has a newer version than the one this edit was made to. Accepting replaces it."
-				if p.Version == "deleted" {
+				switch {
+				case p.Version == "deleted":
 					detail = "The library has a newer version than the one this machine deleted. Accepting deletes it."
+				case p.Base == "":
+					detail = fmt.Sprintf("The library has another version, accepted after this one was made on %s. No tool on %s reads this one until you accept it. Accepting replaces the library's version with this one.", state.Name, state.Name)
 				}
 				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false, Detail: detail})
 			}

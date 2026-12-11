@@ -87,6 +87,10 @@ func (m *machine) blocked(report Report, item, file, want string) {
 func (m *machine) blockedNotes(report Report) {
 	m.t.Helper()
 	m.blocked(report, "skills/notes", "skills/notes/SKILL.md", notesB)
+	folder := filepath.Join(m.Folder(), "skills", "notes")
+	if !slices.ContainsFunc(report.Problems, func(p string) bool { return strings.Contains(p, "rename "+m.placer.Show(folder)+".") }) {
+		m.t.Fatalf("beta should be told to rename its notes folder, got %v", report.Problems)
+	}
 	m.mustNotRead("Beta private", ".claude/skills/Notes/SKILL.md", ".codex/skills/Notes/SKILL.md")
 }
 

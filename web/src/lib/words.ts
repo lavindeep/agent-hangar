@@ -174,12 +174,13 @@ export const isRemoval = (change: Change) => change.origin === "edit" && change.
  */
 export const foundBy = (change: Change, index: Index) => toolsOf(change.liveOn, index);
 
-/** Says which copy a found change is about when other tools on its machine hold other versions. */
+/** Says which copy a change is about when other tools on its machine hold other versions. */
 export function nextSentence(change: Change, index: Index) {
   const others = toolsOf(change.next, index);
   const waits =
     change.next.length > 1 ? "have different versions. They show up" : "has a different version. It shows up";
-  return `This is the copy in ${foundBy(change, index)}. ${others} ${waits} here once you decide on this one.`;
+  const copy = change.liveOn.length > 0 ? `This is the copy in ${foundBy(change, index)}. ` : "";
+  return `${copy}${others} ${waits} here once you decide on this one.`;
 }
 
 const toolsOf = (ids: string[], index: Index) =>

@@ -703,8 +703,8 @@ func status(d *hangar.Hangar) error {
 			for _, item := range own {
 				switch {
 				case slices.ContainsFunc(overview.Changes, func(change api.Change) bool {
-					return change.Origin == "found" && change.Request == nil && change.Item == item &&
-						(slices.Contains(change.LiveOn, target.ID) || slices.Contains(change.Next, target.ID))
+					return change.Request == nil && change.Item == item &&
+						(change.Origin == "found" && slices.Contains(change.LiveOn, target.ID) || slices.Contains(change.Next, target.ID))
 				}):
 					waits = append(waits, item)
 				case slices.Contains(target.Kept, item):
@@ -950,7 +950,11 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 			if len(change.Next) > 1 {
 				waits = "have different versions. They show up"
 			}
-			fmt.Printf("      This is the copy in %s. %s %s here once you decide on this one.\n", targetNames(overview, change.LiveOn), targetNames(overview, change.Next), waits)
+			which := ""
+			if len(change.LiveOn) > 0 {
+				which = "This is the copy in " + targetNames(overview, change.LiveOn) + ". "
+			}
+			fmt.Printf("      %s%s %s here once you decide on this one.\n", which, targetNames(overview, change.Next), waits)
 		}
 		for _, check := range change.Checks {
 			if !check.OK {

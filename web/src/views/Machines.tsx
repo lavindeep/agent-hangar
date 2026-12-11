@@ -291,9 +291,8 @@ function Own({ items, target }: { items: string[]; target: Target }) {
       {items.map((item) => {
         const change = overview.changes.find(
           (each) =>
-            each.origin === "found" &&
             each.item === item &&
-            (each.liveOn.includes(target.id) || each.next.includes(target.id)) &&
+            ((each.origin === "found" && each.liveOn.includes(target.id)) || each.next.includes(target.id)) &&
             !each.request,
         );
         const name = change?.name ?? itemName(item);

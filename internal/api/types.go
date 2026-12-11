@@ -71,7 +71,7 @@ type Change struct {
 	Held      bool         `json:"held"`
 	Checks    []Check      `json:"checks"`
 	LiveOn    []string     `json:"liveOn"`
-	// Next lists the targets on the same machine that hold other versions of a found item.
+	// Next lists the targets on the same machine that hold other versions of the item.
 	// Each comes back as a change of its own once this one is decided.
 	Next    []string `json:"next"`
 	Reaches []string `json:"reaches"`

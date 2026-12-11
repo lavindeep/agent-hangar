@@ -100,8 +100,8 @@ export interface Change {
   /** Target ids that already read this content. An edit is live where it was made. */
   liveOn: string[];
   /**
-   * For a found item, target ids on the same machine that hold other versions of it. Each comes
-   * back as a change of its own once this one is decided.
+   * Target ids on the same machine that hold other versions of the item. Each comes back as a
+   * change of its own once this one is decided.
    */
   next: string[];
   /** Machine ids that get this content once it is accepted. */

@@ -540,7 +540,7 @@ func (d *Hangar) unread(l local) (map[string][]string, error) {
 			accepted, _ := d.show(head, item+"/"+sourceFile)
 			imported = !bytes.Equal(record, accepted)
 		}
-		if seen, known := l.Seen[item]; known && seen.Base == "" || imported {
+		if seen, known := l.Seen[item]; known && seen.Base == "" && seen.Origin != "found" || imported {
 			out[strings.ToLower(item)] = append(out[strings.ToLower(item)], item)
 		}
 	}

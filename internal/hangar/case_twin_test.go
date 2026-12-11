@@ -60,14 +60,15 @@ func caseTwins(t *testing.T) (a, b *machine) {
 	return a, b
 }
 
-// blocked checks that beta kept its waiting notes, still offers it, and says why it is behind.
-func (m *machine) blocked(report Report) {
+// blocked checks that beta kept its waiting file, still offers its item, and says why it is
+// behind.
+func (m *machine) blocked(report Report, item, file, want string) {
 	m.t.Helper()
-	if got, _ := os.ReadFile(filepath.Join(m.Folder(), "skills", "notes", "SKILL.md")); string(got) != notesB {
-		m.t.Fatalf("beta's waiting notes was written over: %q", got)
+	if got, _ := os.ReadFile(filepath.Join(m.Folder(), filepath.FromSlash(file))); string(got) != want {
+		m.t.Fatalf("beta's waiting %s was written over: %q", file, got)
 	}
-	if change, waiting := m.changes()[ChangeID(m.MachineID(), "skills/notes")]; !waiting || change.Origin != "edit" {
-		m.t.Fatalf("beta's notes should still wait, got %+v", m.changes())
+	if change, waiting := m.changes()[ChangeID(m.MachineID(), item)]; !waiting || change.Origin != "edit" {
+		m.t.Fatalf("beta's %s should still wait, got %+v", item, m.changes())
 	}
 	says := func(problems []string) bool {
 		return slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "differs only by case") })
@@ -81,6 +82,11 @@ func (m *machine) blocked(report Report) {
 	if !says(report.Problems) || !says(shown) {
 		m.t.Fatalf("sync and the dashboard should say why beta is behind, got %v and %v", report.Problems, shown)
 	}
+}
+
+func (m *machine) blockedNotes(report Report) {
+	m.t.Helper()
+	m.blocked(report, "skills/notes", "skills/notes/SKILL.md", notesB)
 	m.mustNotRead("Beta private", ".claude/skills/Notes/SKILL.md", ".codex/skills/Notes/SKILL.md")
 }
 
@@ -89,8 +95,8 @@ func TestAWaitingSkillIsNotWrittenOverByOneInAnotherCase(t *testing.T) {
 	for _, by := range []string{"beta", "alpha"} {
 		t.Run("discarded on "+by, func(t *testing.T) {
 			a, b := caseTwins(t)
-			b.blocked(b.sync())
-			b.blocked(b.sync())
+			b.blockedNotes(b.sync())
+			b.blockedNotes(b.sync())
 			id := ChangeID(b.MachineID(), "skills/notes")
 			if by == "beta" {
 				b.must(b.Discard([]string{id}, nil))
@@ -114,7 +120,7 @@ func TestAWaitingSkillIsNotWrittenOverByOneInAnotherCase(t *testing.T) {
 func TestARenamedWaitingSkillLetsTheOneInAnotherCaseIn(t *testing.T) {
 	foldsCase(t)
 	_, b := caseTwins(t)
-	b.blocked(b.sync())
+	b.blockedNotes(b.sync())
 	skills := filepath.Join(b.Folder(), "skills")
 	b.must(os.Rename(filepath.Join(skills, "notes"), filepath.Join(skills, "my-notes")))
 	if report := b.sync(); len(report.Problems) != 0 {
@@ -128,5 +134,44 @@ func TestARenamedWaitingSkillLetsTheOneInAnotherCaseIn(t *testing.T) {
 	}
 	if _, waiting := b.changes()[ChangeID(b.MachineID(), "skills/my-notes")]; !waiting {
 		t.Fatalf("beta's renamed notes should wait, got %+v", b.changes())
+	}
+}
+
+// A file inside a skill whose name differs only by case from one beta changed: a new file
+// beside beta's, or the library renaming SKILL.md by case.
+func TestAWaitingFileIsNotWrittenOverByOneInAnotherCase(t *testing.T) {
+	foldsCase(t)
+	for _, how := range []string{"added", "renamed"} {
+		t.Run(how, func(t *testing.T) {
+			w := newWorld(t)
+			a := w.library()
+			b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+			file, want := "skills/review/notes.md", "Beta private steps.\n"
+			if how == "renamed" {
+				file, want = "skills/review/SKILL.md", skill+"Beta private steps.\n"
+			}
+			write(t, filepath.Join(b.Folder(), filepath.FromSlash(file)), want)
+			b.sync()
+			if how == "added" {
+				write(t, filepath.Join(a.Folder(), "skills", "review", "Notes.md"), "Alpha text.\n")
+				a.sync()
+				a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+			} else {
+				clone := t.TempDir()
+				run(t, clone, "git", "clone", "--quiet", w.remote, ".")
+				run(t, clone, "git", "mv", "skills/review/SKILL.md", "skills/review/skill.md")
+				run(t, clone, "git", "-c", "user.name=Gamma", "-c", "user.email=gamma@example.net", "commit", "--quiet", "-m", "Rename by case")
+				run(t, clone, "git", "push", "--quiet", "origin", "main")
+			}
+			b.blocked(b.sync(), "skills/review", file, want)
+			id := ChangeID(b.MachineID(), "skills/review")
+			b.must(b.Discard([]string{id}, nil))
+			if !b.backupHolds("Beta private steps.") {
+				t.Fatal("discarding beta's edit should save it to backup.zip")
+			}
+			if report := b.sync(); len(report.Problems) != 0 {
+				t.Fatalf("beta should take the library's version once its edit is discarded, got %v", report.Problems)
+			}
+		})
 	}
 }

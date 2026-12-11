@@ -327,6 +327,16 @@ func (d *Hangar) advance(to string, l *local) error {
 			}
 		}
 	}
+	// On a disk that ignores case, a library file or item whose name differs only by case
+	// from one that waits here is the same file, and the library's would land over it.
+	sameFile := func(a, b string) bool {
+		x, errX := os.Stat(d.libraryPath(a))
+		y, errY := os.Stat(d.libraryPath(b))
+		return errX == nil && errY == nil && os.SameFile(x, y)
+	}
+	caseTwin := func(waiting, incoming string) error {
+		return fmt.Errorf("%s waits on this machine, and the library now has %s, whose name differs only by case. This computer's disk can't hold both, so this machine takes no library changes until you discard %s or rename %s. Discarding saves a copy to backup.zip", waiting, incoming, itemOf(waiting), d.placer.Show(d.libraryPath(waiting)))
+	}
 	var paths bytes.Buffer
 	for _, path := range checkout {
 		// A file can't land where an edit here is a file or a folder in its way.
@@ -339,18 +349,14 @@ func (d *Hangar) advance(to string, l *local) error {
 			if strings.HasPrefix(edit, path+"/") {
 				return fmt.Errorf("%s has an edit on this machine, and the library now has a file at %s. Accept or discard the edit, then sync again", edit, path)
 			}
-		}
-		// On a disk that ignores case, the library's item and a waiting one whose name
-		// differs only by case are the same files, and the library's would land over them.
-		for other := range keptItems {
-			item := itemOf(path)
-			if other == item || !strings.EqualFold(other, item) {
-				continue
+			if edit != path && strings.EqualFold(edit, path) && sameFile(edit, path) {
+				return caseTwin(edit, path)
 			}
-			a, errA := os.Stat(d.libraryPath(item))
-			b, errB := os.Stat(d.libraryPath(other))
-			if errA == nil && errB == nil && os.SameFile(a, b) {
-				return fmt.Errorf("%s waits on this machine, and the library now has %s, whose name differs only by case. This computer's disk can't hold both, so this machine takes no library changes until you discard %s or rename it. Discarding saves a copy to backup.zip", other, item, other)
+		}
+		item := itemOf(path)
+		for other := range keptItems {
+			if other != item && strings.EqualFold(other, item) && sameFile(other, item) {
+				return caseTwin(other, item)
 			}
 		}
 		paths.WriteString(path)

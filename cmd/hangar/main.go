@@ -703,7 +703,8 @@ func status(d *hangar.Hangar) error {
 			for _, item := range own {
 				switch {
 				case slices.ContainsFunc(overview.Changes, func(change api.Change) bool {
-					return change.Origin == "found" && change.Request == nil && change.Item == item && slices.Contains(change.LiveOn, target.ID)
+					return change.Origin == "found" && change.Request == nil && change.Item == item &&
+						(slices.Contains(change.LiveOn, target.ID) || slices.Contains(change.Next, target.ID))
 				}):
 					waits = append(waits, item)
 				case slices.Contains(target.Kept, item):
@@ -784,6 +785,22 @@ func machineNames(overview api.Overview) map[string]string {
 		names[machine.ID] = machine.Name
 	}
 	return names
+}
+
+// targetNames joins the names of targets, such as "Codex and Antigravity".
+func targetNames(overview api.Overview, ids []string) string {
+	names := slices.Clone(ids)
+	for _, machine := range overview.Machines {
+		for _, target := range machine.Targets {
+			if index := slices.Index(ids, target.ID); index >= 0 {
+				names[index] = target.Name
+			}
+		}
+	}
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // printDecided names the machine and item of each decision, so a wrong one is noticed.
@@ -927,6 +944,13 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 		fmt.Printf("%2d  %-34s %s\n", index+1, change.Item, what)
 		if change.Origin == "found" && change.InLibrary && change.Kind == "instructions" {
 			fmt.Printf("      Accepting puts this text in %s for every tool that reads it. To add it as a separate file, use the dashboard.\n", change.Item)
+		}
+		if len(change.Next) > 0 {
+			waits := "has a different version. It shows up"
+			if len(change.Next) > 1 {
+				waits = "have different versions. They show up"
+			}
+			fmt.Printf("      This is the copy in %s. %s %s here once you decide on this one.\n", targetNames(overview, change.LiveOn), targetNames(overview, change.Next), waits)
 		}
 		for _, check := range change.Checks {
 			if !check.OK {

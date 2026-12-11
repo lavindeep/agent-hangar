@@ -99,6 +99,11 @@ export interface Change {
   checks: Check[];
   /** Target ids that already read this content. An edit is live where it was made. */
   liveOn: string[];
+  /**
+   * For a found item, target ids on the same machine that hold other versions of it. Each comes
+   * back as a change of its own once this one is decided.
+   */
+  next: string[];
   /** Machine ids that get this content once it is accepted. */
   reaches: string[];
   /** A decision already sent to the machine that it has not carried out yet. */

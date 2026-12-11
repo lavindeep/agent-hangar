@@ -177,6 +177,7 @@ type found struct {
 	Source    string // the real path on this machine
 	InLibrary bool
 	Targets   []string
+	Next      []string // targets that hold other versions, which wait until this one is decided
 }
 
 type applyResult struct {
@@ -303,9 +304,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			if place.SameContent(result.Found[at].Source, source) {
 				result.Found[at].Targets = append(result.Found[at].Targets, t.ID)
 			} else {
-				first := d.placer.Show(result.Found[at].Source)
-				problem("%s and %s hold different versions of %s. Decide on %s in Changes, and the other one waits there next.",
-					first, d.placer.Show(source), item, first)
+				result.Found[at].Next = append(result.Found[at].Next, t.ID)
 			}
 			return
 		}

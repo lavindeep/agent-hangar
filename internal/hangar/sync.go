@@ -35,6 +35,7 @@ type pendingItem struct {
 	Held      bool             `json:"held"`
 	Checks    []api.Check      `json:"checks"`
 	LiveOn    []string         `json:"liveOn"`
+	Next      []string         `json:"next,omitempty"`
 	// Base is the id of the item's accepted content when the change was first noticed.
 	// When the library's copy no longer matches it, the change is stale.
 	Base string `json:"base"`
@@ -391,7 +392,7 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		if _, edited := byItem[f.Item]; edited {
 			continue
 		}
-		byItem[f.Item] = &pendingItem{Item: f.Item, Origin: "found", InLibrary: f.InLibrary, LiveOn: f.Targets, source: f.Source}
+		byItem[f.Item] = &pendingItem{Item: f.Item, Origin: "found", InLibrary: f.InLibrary, LiveOn: f.Targets, Next: f.Next, source: f.Source}
 		order = append(order, f.Item)
 	}
 	sort.Strings(order)

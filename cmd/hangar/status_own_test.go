@@ -24,14 +24,13 @@ func TestStatusCountsAToolsOwnFilesWhileTheyWaitAndOnceKept(t *testing.T) {
 		t.Errorf("init should count the changes that wait:\n%s", text)
 	}
 	claude := "its own instructions, 1 skill, 1 subagent\n        Its own, waiting for you: CLAUDE.md (instructions/default.md), skills/review\n        Its own: agents/reader.md\n"
-	if !strings.Contains(text, claude) || strings.Count(text, "no instructions, 1 skill\n        Its own: skills/review\n") != 2 {
+	if !strings.Contains(text, claude) || strings.Count(text, "no instructions, 1 skill\n        Its own, waiting for you: skills/review\n") != 2 {
 		t.Errorf("status should count and name what each tool reads of its own:\n%s", text)
 	}
 	text = status("keep", "instructions/default.md", "skills/review")
 	claude = "its own instructions, 1 skill, 1 subagent\n        Its own, kept on this machine: CLAUDE.md (instructions/default.md), skills/review\n        Its own: agents/reader.md\n"
-	codex := "no instructions, 1 skill\n        Its own, waiting for you: skills/review\n"
-	antigravity := "no instructions, 1 skill\n        Its own: skills/review\n"
-	if !strings.Contains(text, claude) || !strings.Contains(text, codex) || !strings.Contains(text, antigravity) {
+	others := "no instructions, 1 skill\n        Its own, waiting for you: skills/review\n"
+	if !strings.Contains(text, claude) || strings.Count(text, others) != 2 {
 		t.Errorf("status should mark only Claude Code's copies as kept:\n%s", text)
 	}
 }

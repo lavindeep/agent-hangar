@@ -172,9 +172,19 @@ export const isRemoval = (change: Change) => change.origin === "edit" && change.
  * "Claude Code" for a found instructions file. It goes by the library file it differs from, so the
  * tool that reads it is named too. A second install keeps the name the owner gave it, beside its tool.
  */
-export const foundBy = (change: Change, index: Index) =>
+export const foundBy = (change: Change, index: Index) => toolsOf(change.liveOn, index);
+
+/** Says which copy a found change is about when other tools on its machine hold other versions. */
+export function nextSentence(change: Change, index: Index) {
+  const others = toolsOf(change.next, index);
+  const waits =
+    change.next.length > 1 ? "have different versions. They show up" : "has a different version. It shows up";
+  return `This is the copy in ${foundBy(change, index)}. ${others} ${waits} here once you decide on this one.`;
+}
+
+const toolsOf = (ids: string[], index: Index) =>
   list(
-    change.liveOn.map((id) => {
+    ids.map((id) => {
       const target = index.targets.get(id)?.target;
       if (!target) return id;
       const tool = toolNames[target.tool];

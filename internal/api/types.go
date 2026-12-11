@@ -71,8 +71,11 @@ type Change struct {
 	Held      bool         `json:"held"`
 	Checks    []Check      `json:"checks"`
 	LiveOn    []string     `json:"liveOn"`
-	Reaches   []string     `json:"reaches"`
-	Request   *string      `json:"request"`
+	// Next lists the targets on the same machine that hold other versions of a found item.
+	// Each comes back as a change of its own once this one is decided.
+	Next    []string `json:"next"`
+	Reaches []string `json:"reaches"`
+	Request *string  `json:"request"`
 	// Version identifies the content this change holds right now and the library's copy it
 	// is compared with. Sending it back with a decision makes sure the decision lands on
 	// what the owner looked at. Its first part is "deleted" when the machine removed the item.

@@ -93,7 +93,7 @@ func (d *Hangar) Overview() api.Overview {
 			change := api.Change{
 				ID: ChangeID(state.ID, p.Item), Machine: state.ID, Item: p.Item, Kind: kind, Name: name,
 				Origin: p.Origin, InLibrary: p.InLibrary, Files: p.Files, Since: p.Since, Held: p.Held,
-				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Version: offerVersion(p.Version, current),
+				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Next: orEmpty(p.Next), Version: offerVersion(p.Version, current),
 			}
 			if change.Files == nil {
 				change.Files = []api.FileChange{}

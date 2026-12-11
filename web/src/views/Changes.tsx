@@ -49,6 +49,7 @@ import {
   placesInWords,
   plural,
   readersOf,
+  nextSentence,
   whereSentence,
   type Index,
 } from "../lib/words";
@@ -688,6 +689,7 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
         </header>
 
         <div className="mt-6 space-y-4">
+          {change.next.length > 0 && <p className="max-w-[65ch] text-pretty">{nextSentence(change, hangar)}</p>}
           {change.request === "discard" && (
             <Callout icon={Send}>
               <p>

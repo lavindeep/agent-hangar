@@ -327,8 +327,25 @@ func (d *Hangar) advance(to string, l *local) error {
 			}
 		}
 	}
+	// On a disk that ignores case, a library file or item whose name differs only by case
+	// from one that waits here is the same file, and the library's would land over it.
+	sameFile := func(a, b string) bool {
+		x, errX := os.Lstat(d.libraryPath(a))
+		y, errY := os.Lstat(d.libraryPath(b))
+		return errX == nil && errY == nil && os.SameFile(x, y)
+	}
+	caseTwin := func(waiting, incoming string) error {
+		return fmt.Errorf("%s waits on this machine, and the library now has %s, whose name differs only by case. This computer's disk can't hold both, so this machine takes no library changes until you discard %s or rename %s. Discarding saves a copy to backup.zip", waiting, incoming, itemOf(waiting), d.placer.Show(d.libraryPath(waiting)))
+	}
 	var paths bytes.Buffer
 	for _, path := range checkout {
+		// Two items whose names differ only by case share every file, so the item is named first.
+		item := itemOf(path)
+		for other := range keptItems {
+			if other != item && strings.EqualFold(other, item) && sameFile(other, item) {
+				return caseTwin(other, item)
+			}
+		}
 		// A file can't land where an edit here is a file or a folder in its way.
 		for dir := pathpkg.Dir(path); dir != "."; dir = pathpkg.Dir(dir) {
 			if kept[dir] {
@@ -338,6 +355,9 @@ func (d *Hangar) advance(to string, l *local) error {
 		for edit := range kept {
 			if strings.HasPrefix(edit, path+"/") {
 				return fmt.Errorf("%s has an edit on this machine, and the library now has a file at %s. Accept or discard the edit, then sync again", edit, path)
+			}
+			if edit != path && strings.EqualFold(edit, path) && sameFile(edit, path) {
+				return caseTwin(edit, path)
 			}
 		}
 		paths.WriteString(path)

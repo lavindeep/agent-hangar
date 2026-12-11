@@ -170,7 +170,7 @@ func (d *Hangar) notice(l *local) {
 	head := d.head()
 	for _, entry := range edits {
 		item := itemOf(entry.Path)
-		if _, known := l.Seen[item]; item == "" || known || hasIgnoredPart(entry.Path) {
+		if seen, known := l.Seen[item]; item == "" || known && seen.Origin != "found" || hasIgnoredPart(entry.Path) {
 			continue
 		}
 		l.Seen[item] = noticed{At: d.env.Now(), Base: d.rev(head + ":" + item)}
@@ -389,7 +389,9 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		p.Files = append(p.Files, api.FileChange{Path: entry.Path, Status: entry.Status})
 	}
 	for _, f := range applied.Found {
-		if _, edited := byItem[f.Item]; edited {
+		// The machine's own copies wait behind its edit, as other copies wait behind a found one.
+		if p, edited := byItem[f.Item]; edited {
+			p.Next = append(append(p.Next, f.Targets...), f.Next...)
 			continue
 		}
 		byItem[f.Item] = &pendingItem{Item: f.Item, Origin: "found", InLibrary: f.InLibrary, LiveOn: f.Targets, Next: f.Next, source: f.Source}
@@ -417,7 +419,9 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 			}
 		}
 		first, known := l.Seen[item]
-		if !known {
+		// A found file's record says when the machine's own copy was seen. An edit in the
+		// clone is a different change, so it starts its own.
+		if !known || first.Origin == "found" && p.Origin == "edit" {
 			first = noticed{At: now, Base: d.rev(head + ":" + item)}
 		}
 		p.Since, p.Base = first.At, first.Base

@@ -147,11 +147,11 @@ func (d *Hangar) destinations(item string, l local) map[string]string {
 func decidable(p pendingItem, action string) error {
 	switch {
 	case action == "discard" && p.Origin == "found" && !p.InLibrary:
-		return fmt.Errorf("%s isn't in the library, so there is nothing to replace it with. Keep it on that machine only, or add it to the library", p.Item)
+		return fmt.Errorf("%s isn't in the library, so there is nothing to replace it with. Keep it on that machine only, or add it to the library.", p.Item)
 	case action == "keep-local" && p.Origin != "found" && p.InLibrary && p.Base != "":
-		return fmt.Errorf("%s is the library's own file, edited in place, so it can't stay on one machine only. Discard the edit, or give this target its own copy first", p.Item)
+		return fmt.Errorf("%s is the library's own file, edited in place, so it can't stay on one machine only. Discard the edit, or give this target its own copy first.", p.Item)
 	case action == "keep-local" && p.Origin != "found":
-		return fmt.Errorf("%s is new in the library folder, so it can't stay on one machine only. Accept it or discard it", p.Item)
+		return fmt.Errorf("%s is new in the library folder, so it can't stay on one machine only. Accept it or discard it.", p.Item)
 	}
 	return nil
 }

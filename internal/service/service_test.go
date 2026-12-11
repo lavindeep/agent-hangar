@@ -56,3 +56,24 @@ func TestUninstallTreatsAStoppedLaunchAgentAsStopped(t *testing.T) {
 		t.Fatalf("a launch agent that isn't loaded is already stopped: %v", err)
 	}
 }
+
+func TestFailedFirstInstallDoesNotLeaveAServiceToStop(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemd user services are Linux only")
+	}
+	for _, step := range []string{"daemon-reload", "enable"} {
+		t.Run(step, func(t *testing.T) {
+			home := t.TempDir()
+			fake(t, "systemctl", `[ "$2" != `+step+` ]`)
+			if _, err := Install(home, "/bin/hangar"); err == nil || Installed(home) {
+				t.Fatalf("failed %s left a service to stop: %v", step, err)
+			}
+			if err := writeFile(unitPath(home), "installed"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Install(home, "/bin/hangar"); err == nil || !Installed(home) {
+				t.Fatalf("failed %s forgot an existing service: %v", step, err)
+			}
+		})
+	}
+}

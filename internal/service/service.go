@@ -63,13 +63,24 @@ func Install(home, exe string) (string, error) {
 		unit := "[Unit]\nDescription=Agent Hangar keeps agent setups in step across machines\n\n" +
 			"[Service]\nExecStart=\"" + exe + "\" serve\nRestart=on-failure\nRestartSec=10\n" +
 			"Environment=PATH=" + searchPath() + "\n\n[Install]\nWantedBy=default.target\n"
-		if err := writeFile(unitPath(home), unit); err != nil {
+		path := unitPath(home)
+		_, before := os.Lstat(path)
+		if err := writeFile(path, unit); err != nil {
 			return "", err
 		}
+		// Uninstall treats a unit file as a service it must stop. An older unit
+		// may still be running, but a new one hasn't started yet.
+		removeNewUnit := func() {
+			if errors.Is(before, os.ErrNotExist) {
+				os.Remove(path)
+			}
+		}
 		if err := run("systemctl", "--user", "daemon-reload"); err != nil {
+			removeNewUnit()
 			return "", fmt.Errorf("couldn't reach this user's systemd from this shell: %w. Start hangar serve from whatever starts your programs, or run hangar service install from a login session as this user. On a server nobody logs in to, run loginctl enable-linger before that", err)
 		}
 		if err := run("systemctl", "--user", "enable", "hangar.service"); err != nil {
+			removeNewUnit()
 			return "", fmt.Errorf("couldn't enable the Agent Hangar service: %w", err)
 		}
 		if err := run("systemctl", "--user", "restart", "hangar.service"); err != nil {

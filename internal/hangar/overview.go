@@ -421,6 +421,9 @@ func (d *Hangar) diff(from, to, path string) (api.Diff, error) {
 			switch {
 			case strings.HasPrefix(line, "new file mode"):
 				file.Status = "added"
+				if line == "new file mode 100755" {
+					file.Mode = "+x"
+				}
 			case strings.HasPrefix(line, "deleted file mode"):
 				file.Status = "deleted"
 			case line == "new mode 100755":

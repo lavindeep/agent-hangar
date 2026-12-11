@@ -1,6 +1,7 @@
 package hangar
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -170,4 +171,18 @@ func TestAnEditBesideAWaitingOwnCopyMadeBeforeANewerVersionIsStale(t *testing.T)
 
 func hasFailed(change api.Change, detail string) bool {
 	return slices.ContainsFunc(change.Checks, func(check api.Check) bool { return !check.OK && strings.HasPrefix(check.Detail, detail) })
+}
+
+// An item beta adds in its clone while the library lacks it is read by no tool, so its own
+// copy still waits behind it.
+func TestAnAdditionBesideAWaitingOwnCopyStaysUnread(t *testing.T) {
+	w := newWorld(t)
+	b := w.machine("beta", map[string]string{".claude/CLAUDE.md": "Beta.\n", ".codex/x": ""})
+	write(t, filepath.Join(b.Folder(), "instructions", "default.md"), "Added.\n")
+	b.sync()
+	change := b.changes()[ChangeID(b.MachineID(), "instructions/default.md")]
+	if change.Origin != "edit" || len(change.LiveOn) != 0 || !slices.Equal(change.Next, []string{b.targetOf("claude")}) {
+		t.Fatalf("the addition should be live nowhere with Claude Code's copy next, got %+v", change)
+	}
+	b.mustNotRead("Added.", ".claude/CLAUDE.md", ".codex/AGENTS.md")
 }

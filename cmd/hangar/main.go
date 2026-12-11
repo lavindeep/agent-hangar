@@ -950,7 +950,11 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 			if len(change.Next) > 1 {
 				waits = "have different versions. They show up"
 			}
-			fmt.Printf("      This is the copy in %s. %s %s here once you decide on this one.\n", targetNames(overview, change.LiveOn), targetNames(overview, change.Next), waits)
+			which := ""
+			if len(change.LiveOn) > 0 {
+				which = "This is the copy in " + targetNames(overview, change.LiveOn) + ". "
+			}
+			fmt.Printf("      %s%s %s here once you decide on this one.\n", which, targetNames(overview, change.Next), waits)
 		}
 		for _, check := range change.Checks {
 			if !check.OK {

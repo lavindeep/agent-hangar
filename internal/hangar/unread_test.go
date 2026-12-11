@@ -98,7 +98,7 @@ func TestAWaitingImportStaysUnreadWhenTheLibraryGetsItsName(t *testing.T) {
 	}
 	stale := false
 	for _, check := range change.Checks {
-		stale = stale || check.Name == "stale" && strings.Contains(check.Detail, "No tool on beta reads this one")
+		stale = stale || check.Name == "stale" && check.Detail == "The library has another version, which beta didn't have when this one was made. No tool on beta reads this one until you accept it. Accepting replaces the library's version with this one."
 	}
 	if !stale {
 		t.Errorf("the stale note should say beta's tools don't read the import, got %+v", change.Checks)
@@ -150,7 +150,7 @@ func TestKeepingTheWaitingImportAfterTheRaceIsRefusedForWhatItIs(t *testing.T) {
 	w := newWorld(t)
 	_, b, _ := w.race(t)
 	err := b.KeepLocal([]string{ChangeID(b.MachineID(), "skills/twin")}, nil)
-	if err == nil || !strings.Contains(err.Error(), "Accept it or discard it") {
+	if err == nil || !strings.HasSuffix(err.Error(), "Accept it or discard it.") {
 		t.Errorf("keeping an import should be refused as new, got %v", err)
 	}
 	b.mustNotRead("from B", twinPaths...)

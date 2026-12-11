@@ -31,20 +31,25 @@ else
 	rerun="curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && ${rerun}bash hangar-demo.sh"
 fi
 
-# Delete only an empty folder or a demo this script made, which has its d wrapper. A folder
-# that can't be read counts as not empty.
-if [ -e "$WORLD" ] && [ ! -f "$WORLD/d" ] && [ -n "$(ls -A "$WORLD" 2>/dev/null || echo unreadable)" ]; then
+# A demo this script made has a d wrapper whose second line names this folder. Only such a
+# folder, or an empty one, is deleted, and only its pids are stopped. A folder that can't be
+# read counts as not empty.
+made_here=false
+if [ "$(sed -n '2{p;q;}' "$WORLD/d" 2>/dev/null)" = "world=$(printf %q "$WORLD")" ]; then
+	made_here=true
+fi
+if [ -e "$WORLD" ] && ! $made_here && [ -n "$(ls -A "$WORLD" 2>/dev/null || echo unreadable)" ]; then
 	echo "$WORLD isn't empty and isn't a demo this script made, so pick another folder with HANGAR_DEMO_DIR or empty this one." >&2
 	exit 1
 fi
-if [ -f "$WORLD/pids" ]; then
+if $made_here && [ -f "$WORLD/pids" ]; then
 	xargs kill 2>/dev/null < "$WORLD/pids" || true
 fi
 rm -rf "$WORLD"
 mkdir -p "$WORLD"
-# Marks the folder as a demo at once, so a start that fails can run again. The wrapper below
-# replaces it.
-: > "$WORLD/d"
+# Marks the folder as a demo at once, with the wrapper's first two lines, so a start that fails
+# can run again. The full wrapper below replaces it.
+printf '#!/usr/bin/env bash\nworld=%q\n' "$WORLD" > "$WORLD/d"
 
 BIN=
 # The hangar built in this repository, only when the script runs from a clone of it.

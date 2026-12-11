@@ -703,8 +703,8 @@ func status(d *hangar.Hangar) error {
 			for _, item := range own {
 				switch {
 				case slices.ContainsFunc(overview.Changes, func(change api.Change) bool {
-					return change.Origin == "found" && change.Request == nil && change.Item == item &&
-						(slices.Contains(change.LiveOn, target.ID) || slices.Contains(change.Next, target.ID))
+					return change.Request == nil && change.Item == item &&
+						(change.Origin == "found" && slices.Contains(change.LiveOn, target.ID) || slices.Contains(change.Next, target.ID))
 				}):
 					waits = append(waits, item)
 				case slices.Contains(target.Kept, item):

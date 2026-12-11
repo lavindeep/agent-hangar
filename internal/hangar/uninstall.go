@@ -34,7 +34,7 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 			os.Remove(d.env.lockPath())
 		}
 	}()
-	l, err := d.uninstallLocal()
+	l, err := d.checkedLocal()
 	if err != nil {
 		return nil, err
 	}
@@ -165,19 +165,8 @@ func (d *Hangar) KeptFolder() string { return filepath.Join(d.env.Dir, "library-
 // CheckUninstall returns the error that would stop Uninstall before it changes anything,
 // so the command line can check before it stops the background program.
 func (d *Hangar) CheckUninstall() error {
-	_, err := d.uninstallLocal()
+	_, err := d.checkedLocal()
 	return err
-}
-
-// uninstallLocal reads local.json, which lists the tool folders the owner added. Without it
-// their links and hooks would be left behind.
-func (d *Hangar) uninstallLocal() (local, error) {
-	var l local
-	path := filepath.Join(d.env.Dir, "local.json")
-	if err := readJSON(path, &l); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return l, fmt.Errorf("couldn't read %s: %v. It lists the tool folders you added, so uninstall stopped before changing anything. Fix the file, then run hangar uninstall again", path, err)
-	}
-	return l, nil
 }
 
 func (d *Hangar) removeReports() error {
@@ -236,7 +225,7 @@ func (d *Hangar) removeIdentity(problems []string) error {
 	if len(problems) > 0 {
 		return nil
 	}
-	for _, name := range []string{"local.json", "state.json", "machine.json"} {
+	for _, name := range []string{"state.json", "local.json", "machine.json"} {
 		if err := os.Remove(filepath.Join(d.env.Dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

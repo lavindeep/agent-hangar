@@ -48,7 +48,7 @@ func (d *Hangar) states() []machineState {
 func (d *Hangar) Overview() api.Overview {
 	head := d.head()
 	lib, _ := d.accepted(head) // A malformed manifest leaves the review-mode defaults.
-	l := d.readLocal()
+	l, localErr := d.checkedLocal()
 	states := d.states()
 	out := api.Overview{
 		Self: d.id.ID, Repo: cleanURL(d.id.Repo), Mode: lib.Manifest.Mode, Head: short(head),
@@ -61,6 +61,9 @@ func (d *Hangar) Overview() api.Overview {
 			// Own stays missing in an older report, which names a tool's own files only by its waiting changes.
 			t.Skills, t.Agents, t.Kept = orEmpty(t.Skills), orEmpty(t.Agents), orEmpty(t.Kept)
 			targets = append(targets, t)
+		}
+		if localErr != nil && state.ID == d.id.ID {
+			state.Problems = append(state.Problems, localErr.Error())
 		}
 		state.Targets, state.Problems = targets, orEmpty(state.Problems)
 		states[index] = state

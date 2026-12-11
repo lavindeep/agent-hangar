@@ -34,7 +34,10 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 		return err
 	}
 	defer release()
-	l := d.loadLocal()
+	l, err := d.loadLocal()
+	if err != nil {
+		return err
+	}
 	err = d.publish(&l, func(base string) (string, error) {
 		lib, err := d.accepted(base)
 		if err != nil {
@@ -148,7 +151,10 @@ func (d *Hangar) Rollback(commit string) error {
 		return err
 	}
 	defer release()
-	l := d.loadLocal()
+	l, err := d.loadLocal()
+	if err != nil {
+		return err
+	}
 	err = d.publish(&l, func(base string) (string, error) {
 		full, err := d.rollbackTarget(commit)
 		if err != nil {

@@ -187,20 +187,43 @@ func writeJSON(path string, value any) error {
 	}
 }
 
-// loadLocal reads local.json for a sync or a decision. readLocal is for reading it only.
-func (d *Hangar) loadLocal() local {
-	l := d.readLocal()
+// A decision needs the record of the edits this machine saw before the last sync.
+func (d *Hangar) loadLocal() (local, error) {
+	l, err := d.checkedLocal()
+	if err != nil {
+		return local{}, err
+	}
 	d.recall(&l)
+	return l, nil
+}
+
+// Only the background checks can use an empty record when the file is unreadable.
+func (d *Hangar) readLocal() local {
+	l, _ := d.checkedLocal()
 	return l
 }
 
-func (d *Hangar) readLocal() local {
-	var l local
-	_ = readJSON(filepath.Join(d.env.Dir, "local.json"), &l)
+// The first sync writes local.json before state.json. Once a report exists, a missing
+// file could mean we'd forget an added tool folder and leave its links behind.
+func (d *Hangar) checkedLocal() (local, error) {
+	path := filepath.Join(d.env.Dir, "local.json")
+	var l *local
+	err := readJSON(path, &l)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, statErr := os.Stat(d.statePath()); errors.Is(statErr, fs.ErrNotExist) {
+			l, err = &local{}, nil
+		}
+	}
+	if err == nil && l == nil {
+		err = errors.New("expected a JSON object")
+	}
+	if err != nil {
+		return local{}, fmt.Errorf("couldn't read %s: %w. It lists the tool folders you added. Repair or restore the file, then try again", path, err)
+	}
 	if l.Seen == nil {
 		l.Seen = map[string]noticed{}
 	}
-	return l
+	return *l, nil
 }
 
 func (d *Hangar) saveLocal(l local) error {

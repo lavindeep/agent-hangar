@@ -302,7 +302,10 @@ func (d *Hangar) OfferAgain(machine, item string) error {
 	if machine != d.id.ID {
 		return d.sendRequest(machine, request{Action: "offer", Item: item, At: d.env.Now().UTC()})
 	}
-	l := d.loadLocal()
+	l, err := d.loadLocal()
+	if err != nil {
+		return err
+	}
 	if !d.offerHere(item, &l) {
 		return fmt.Errorf("%s isn't kept on this machine only", item)
 	}
@@ -324,7 +327,10 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 	if err := d.fetch(); err != nil {
 		return fmt.Errorf("couldn't reach the repository, so nothing was changed: %w", err)
 	}
-	l := d.loadLocal()
+	l, err := d.loadLocal()
+	if err != nil {
+		return err
+	}
 	for _, id := range ids {
 		machine, item, err := splitChangeID(id)
 		if err != nil {
@@ -463,8 +469,11 @@ type pick struct{ machine, item, version string }
 // selection goes in whole or not at all. Each is judged as the owner saw it: against the
 // library from before the selection, and against one survey of this machine.
 func (d *Hangar) accept(picks []pick, by Actor, separate bool) error {
-	l := d.loadLocal()
-	err := d.publish(&l, func(base string) (string, error) {
+	l, err := d.loadLocal()
+	if err != nil {
+		return err
+	}
+	err = d.publish(&l, func(base string) (string, error) {
 		var own *survey
 		head := base
 		withManifest := slices.ContainsFunc(picks, func(pk pick) bool { return pk.item == manifest.File })

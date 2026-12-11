@@ -114,3 +114,30 @@ func TestADiscardSentForAHeldLinkSkipsALinkPointedElsewhere(t *testing.T) {
 		t.Fatalf("the discard replaced the newer link: %q %v", target, err)
 	}
 }
+
+func TestAcceptTreatsBracketsInAFileNameLiterally(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	const first = "instructions/draft1.md"
+	const second = "instructions/draft[1].md"
+	write(t, a.libraryPath(first), "Original.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), first)}, nil))
+
+	write(t, a.libraryPath(second), "Ready.\n")
+	a.sync()
+	b := w.machine("beta", nil)
+	id := ChangeID(a.MachineID(), second)
+	diff, version, err := b.Offered(id)
+	b.must(err)
+	if len(diff.Files) != 1 || diff.Files[0].Path != second {
+		t.Errorf("only %s should appear in the diff, got %+v", second, diff.Files)
+	}
+	b.must(b.Accept([]string{id}, map[string]string{id: version}))
+	if got, _ := b.show("HEAD", first); string(got) != "Original.\n" {
+		t.Errorf("accepting %s changed %s to %q", second, first, got)
+	}
+	if got, _ := b.show("HEAD", second); string(got) != "Ready.\n" {
+		t.Errorf("the library got %q for %s", got, second)
+	}
+}

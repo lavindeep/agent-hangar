@@ -175,11 +175,11 @@ func (d *Hangar) inRepository(rel string) bool {
 // place.Ignored names, such as node_modules, is left out, and so is a folder that is a
 // repository of its own, which git can't add file by file.
 func (d *Hangar) untracked(c gitx.Cmd, paths ...string) ([]string, error) {
-	args := []string{"--literal-pathspecs", "ls-files", "-z", "--others", "--directory"}
+	args := []string{"ls-files", "-z", "--others", "--directory"}
 	// git names a folder of ignored files as one entry, so outside skills/ each file is
 	// listed on its own, with the owner's rules applied, as git status applies them.
 	if !slices.ContainsFunc(paths, func(p string) bool { return p == "skills" || strings.HasPrefix(p, "skills/") }) {
-		args = []string{"--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard"}
+		args = []string{"ls-files", "-z", "--others", "--exclude-standard"}
 	}
 	out, err := d.repo.Raw(c, append(append(args, "--"), paths...)...)
 	if err != nil {
@@ -523,10 +523,10 @@ func (ix *index) run(stdin []byte, args ...string) (string, error) {
 // addItem records item as it is in the clone. git add -A would leave out the files an ignore
 // rule hides, and fail when a rule hides the whole item.
 func (ix *index) addItem(item string) error {
-	if tracked, err := ix.run(nil, "--literal-pathspecs", "ls-files", "--", item); err != nil {
+	if tracked, err := ix.run(nil, "ls-files", "--", item); err != nil {
 		return err
 	} else if tracked != "" {
-		if _, err := ix.run(nil, "--literal-pathspecs", "add", "-u", "--", item); err != nil {
+		if _, err := ix.run(nil, "add", "-u", "--", item); err != nil {
 			return err
 		}
 	}
@@ -534,7 +534,7 @@ func (ix *index) addItem(item string) error {
 	if err != nil || len(files) == 0 {
 		return err
 	}
-	_, err = ix.run([]byte(strings.Join(files, "\x00")), "--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul")
+	_, err = ix.run([]byte(strings.Join(files, "\x00")), "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul")
 	return err
 }
 

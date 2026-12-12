@@ -304,7 +304,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			return
 		}
 		if at, seen := foundAt[item]; seen {
-			if place.SameContent(result.Found[at].Source, source) {
+			if place.SameContent(source, result.Found[at].Source) {
 				result.Found[at].Targets = append(result.Found[at].Targets, t.ID)
 			} else {
 				result.Found[at].Next = append(result.Found[at].Next, t.ID)
@@ -335,6 +335,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	}
 	// Two targets can read the same physical folder. Then they can't be given different things.
 	claimed := map[string]string{}
+	var queuedKeeps map[string]bool
 	link := func(t target, dest, item string) bool {
 		source := d.libraryPath(item)
 		key := dest
@@ -365,7 +366,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				if err := os.Remove(dest); err != nil {
 					problem("couldn't remove the link at %s to an unaccepted %s: %v.", d.placer.Show(dest), item, err)
 				}
-			case place.Same:
+			case place.Same, place.SameText:
 				own(item, t, dest)
 			}
 			return false
@@ -380,6 +381,22 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			problem("%s", message)
 			result.OwnerOnly = append(result.OwnerOnly, message)
 			return false
+		case place.Same, place.SameText:
+			// A Keep can arrive in the same fetch as a matching library copy.
+			// Let runRequests check the version before we link over it.
+			if l.Seen[item].Origin != "found" {
+				break
+			}
+			if queuedKeeps == nil {
+				queuedKeeps = map[string]bool{}
+				for _, req := range d.readRequests(d.id.ID) {
+					queuedKeeps[req.Item] = req.Action == "keep-local"
+				}
+			}
+			if !queuedKeeps[item] {
+				break
+			}
+			fallthrough
 		case place.Differs:
 			addFound(item, dest, true, t)
 			return false
@@ -593,7 +610,7 @@ func (d *Hangar) proposeInstructions(lib accepted, l local, t target, source str
 	if lib.Manifest.Instructions.Default == "" {
 		taken := false
 		for _, other := range already {
-			if other.Item == "instructions/default.md" && !place.SameContent(other.Source, source) {
+			if other.Item == "instructions/default.md" && !place.SameContent(source, other.Source) {
 				taken = true
 			}
 		}

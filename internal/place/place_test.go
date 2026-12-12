@@ -308,3 +308,55 @@ func TestFailedLinkCreationLeavesTheOwnersCopyInPlace(t *testing.T) {
 		t.Fatalf("the tool lost its instructions: %q", got)
 	}
 }
+
+func TestLinkOnlyTreatsLFAndCRLFAsEqualInText(t *testing.T) {
+	requireSymlinks(t)
+	p := placer(t)
+	source := filepath.Join(p.Library, "skills", "review")
+	dest := filepath.Join(p.Home, ".claude", "skills", "review")
+	write(t, filepath.Join(source, "SKILL.md"), "review\r\n")
+	write(t, filepath.Join(dest, "SKILL.md"), "review\n")
+	for _, pair := range [][2]string{
+		{"\x00\r\n", "\x00\n"}, {"\xff\r\n", "\xff\n"},
+		{"line\r", "line\n"}, {"line \r\n", "line\n"}, {"line\r\n", "line"},
+	} {
+		write(t, filepath.Join(source, "data.txt"), pair[0])
+		write(t, filepath.Join(dest, "data.txt"), pair[1])
+		if p.Inspect(dest, source) != Differs {
+			t.Errorf("a real difference in data should keep the skill separate: %q", pair)
+		}
+	}
+	write(t, filepath.Join(source, "data.txt"), "line\r\n")
+	write(t, filepath.Join(dest, "data.txt"), "line\n")
+	write(t, p.Backup, "unreadable backup")
+	if err := p.Link(dest, source); err == nil || IsLink(dest) || read(t, filepath.Join(dest, "data.txt")) != "line\n" {
+		t.Fatal("the original skill must stay in place if it can't be backed up")
+	}
+}
+
+func TestLineEndingsCountInBinaryAssetsAndExecutableSkills(t *testing.T) {
+	p := placer(t)
+	src, dst := filepath.Join(p.Library, "skill"), filepath.Join(p.Home, "skill")
+	const pgm = "P5\n3 1\n255\n"
+	write(t, filepath.Join(src, "grid.pgm"), pgm+"\n\r\n")
+	write(t, filepath.Join(dst, "grid.pgm"), pgm+"\r\n\n")
+	if SameContent(src, dst) {
+		t.Error("different pixels should never count as a text match")
+	}
+	lib := write(t, filepath.Join(src, "scripts", "run.sh"), "#!/bin/sh\r\n")
+	local := write(t, filepath.Join(dst, "scripts", "run.sh"), "#!/bin/sh\n")
+	if p.Inspect(local, lib) != Differs {
+		t.Error("a shell may read a carriage return as part of a command")
+	}
+	if runtime.GOOS != "windows" {
+		for dir, ending := range map[string]string{src: "\r\n", dst: "\n"} {
+			py := write(t, filepath.Join(dir, "scripts", "tool.py"), "#!/usr/bin/python3"+ending)
+			if err := os.Chmod(py, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if SameContent(filepath.Join(dst, "scripts", "tool.py"), filepath.Join(src, "scripts", "tool.py")) {
+			t.Error("a carriage return changes the interpreter a script needs")
+		}
+	}
+}

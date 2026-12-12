@@ -53,7 +53,9 @@ hangar init git@github.com:you/agent-hangar-library.git
 
 Copy the address from your private repository or the first line of `hangar status` on a configured machine.
 
-The machine receives everything in the library. When the machine already has its own version of a library file, Agent Hangar does not overwrite it. The dashboard shows the difference and you choose which version wins, or keep the machine's version on that machine only. When two tools on the machine have different versions, the change is about one of them and names the other, which shows up as its own change once you decide. For an instructions file, you can also add it to the library as a separate file that only that tool reads.
+The machine receives everything in the library. Matching copies become links. For common text files such as Markdown, YAML and Python, Windows line endings (CRLF) and Mac or Linux line endings (LF) count as a match. If the line endings differ, Agent Hangar saves the original in `backup.zip` before linking to the library's copy. Executable files on Mac and Linux, binary files and unknown file types must match byte for byte. A shell script with CRLF in the library also needs an exact match because those line endings can stop the script from running.
+
+When the machine has different content, Agent Hangar leaves it in place. The dashboard shows the difference and you choose which version wins, or keep the machine's version on that machine only. When two tools on the machine have different versions, the change is about one of them and names the other, which shows up as its own change once you decide. For an instructions file, you can also add it to the library as a separate file that only that tool reads.
 
 Run `hangar status` to check that each machine lists the tools you expect.
 

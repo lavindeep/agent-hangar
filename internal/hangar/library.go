@@ -264,17 +264,26 @@ func (d *Hangar) advance(to string, l *local) error {
 	// the same name from elsewhere, until the library takes this machine's. Accepting it
 	// then replaces that one instead of mixing the two.
 	taken := d.tookFrom(l, from, to)
-	edited, deleted, added := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	edited, deleted, whole := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	// kept holds the edits with content that stay, and the items they belong to.
 	kept, keptItems := map[string]bool{}, map[string]bool{}
 	for _, entry := range edits {
 		edited[entry.Path], deleted[entry.Path] = true, entry.Status == "deleted"
 		item := itemOf(entry.Path)
 		if first, known := l.Seen[item]; known && first.Base == "" && !taken[item] {
-			added[item] = true
+			whole[item] = true
 		}
-		if entry.Status != "deleted" && !slices.Contains(superseded, entry.Path) {
+		if slices.Contains(superseded, entry.Path) {
+			continue
+		}
+		// A skill removed here must stay gone until its deletion is decided. A new
+		// file from another machine would recreate the folder without SKILL.md.
+		if !deleted[entry.Path] {
 			kept[entry.Path], keptItems[item] = true, true
+		} else if entry.Path == item+"/SKILL.md" {
+			if _, err := os.Lstat(d.libraryPath(item)); errors.Is(err, fs.ErrNotExist) {
+				whole[item] = true
+			}
 		}
 	}
 	out, err := d.repo.Raw(gitx.Cmd{}, "diff", "--name-status", "-z", "--no-renames", from, to)
@@ -284,8 +293,8 @@ func (d *Hangar) advance(to string, l *local) error {
 	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
 	var checkout, remove []string
 	for _, path := range superseded {
-		// The library never took an item added here, so none of its files follow it.
-		if added[itemOf(path)] {
+		// Keep a local addition or deletion whole.
+		if whole[itemOf(path)] {
 			continue
 		}
 		// A superseded file that is now a folder goes, and the diff brings the folder's files.
@@ -301,7 +310,7 @@ func (d *Hangar) advance(to string, l *local) error {
 	for index := 0; index+1 < len(fields); index += 2 {
 		status, path := string(fields[index]), string(fields[index+1])
 		switch {
-		case edited[path] || added[itemOf(path)]:
+		case edited[path] || whole[itemOf(path)]:
 		case status == "D":
 			remove = append(remove, path)
 		default:

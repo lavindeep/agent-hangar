@@ -41,8 +41,14 @@ func checkDiscardChildren(p pendingItem, pending []pendingItem, selected func(st
 	return nil
 }
 
-// Check every staged entry and save every edit before resetting the first one.
 func (d *Hangar) discardHere(items []pendingItem, l *local) error {
+	return d.discardBatch(items, l, nil)
+}
+
+// Check every staged entry and save every edit before resetting the first one.
+// Forget completed requests even if a later checkout or hook fails. A new
+// save of the same bytes must not inherit the old discard.
+func (d *Hangar) discardBatch(items []pendingItem, l *local, retry map[string]bool) error {
 	var edits []pendingItem
 	selected := make(map[string]bool)
 	for _, p := range items {
@@ -55,7 +61,7 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 		}
 	}
 	if len(edits) == 0 {
-		return d.checkAndReplaceFound(items, l)
+		return d.checkAndReplaceFound(items, l, retry)
 	}
 	// A folder in place of a library file can be listed with its children.
 	// Check every version, but save and restore that tree only once.
@@ -110,11 +116,20 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 				}
 			}
 		}
-		if err := d.checkAndReplaceFound(items, l); err != nil {
+		if err := d.checkAndReplaceFound(items, l, retry); err != nil {
 			return err
 		}
 		for i, p := range edits {
-			if err := live.discardEdit(p, backups[i]); err != nil {
+			applied, err := live.discardEdit(p, backups[i])
+			if applied && len(retry) != 0 {
+				delete(retry, p.Item)
+				for path := range selected {
+					if strings.HasPrefix(path, p.Item+"/") {
+						delete(retry, path)
+					}
+				}
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -269,6 +284,9 @@ func (live *index) finishDiscard() error {
 // The next run checks the originals again before freeing them, just as it
 // does after advancing the library. One batch can leave several checkouts.
 func (d *Hangar) settleDiscards() error {
+	if err := d.placer.SettleReplacements(); err != nil {
+		return err
+	}
 	dir := d.libraryPath(".git/hangar-discarded")
 	records, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -330,8 +348,30 @@ func (r discardReset) checkParked(d *Hangar) (bool, error) {
 	var saved bool
 	for i, file := range r.Checkout.Files {
 		file.locations(filepath.Join(".git", r.Index+".files"), i)
-		_, statErr := root.Lstat(file.installed)
+		installed, statErr := root.Lstat(file.installed)
+		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+			return false, statErr
+		}
 		file.done = statErr == nil
+		// Restoring the first editor's draft can leave a second editor
+		// writing into the displaced checkout through an open handle.
+		if file.done && file.InstalledVersion != "" {
+			path := string(file.Path)
+			now, err := root.Lstat(filepath.FromSlash(path))
+			if err != nil || !os.SameFile(installed, now) {
+				name := filepath.Join(d.repo.Dir, file.installed)
+				version, err := place.SavedVersion(name)
+				if err != nil {
+					return false, err
+				}
+				if version != file.InstalledVersion {
+					if err := d.placer.SaveAs(name, "interrupted-edits/"+path); err != nil {
+						return false, err
+					}
+					saved = true
+				}
+			}
+		}
 		changed, err := d.checkOriginal(root, r.Checkout, file)
 		if err != nil {
 			return false, err
@@ -447,8 +487,8 @@ func (d *Hangar) checkDiscardVersions(items []pendingItem) error {
 }
 
 // Prepare all found copies and check the whole selection before changing any file.
-func (d *Hangar) checkAndReplaceFound(items []pendingItem, l *local) error {
-	var copies []*place.Replacement
+func (d *Hangar) checkAndReplaceFound(items []pendingItem, l *local, retry map[string]bool) error {
+	copies := make(map[string][]*place.Replacement)
 	for _, p := range items {
 		if p.Origin != "found" {
 			continue
@@ -464,7 +504,7 @@ func (d *Hangar) checkAndReplaceFound(items []pendingItem, l *local) error {
 				return err
 			}
 			defer r.Close()
-			copies = append(copies, r)
+			copies[p.Item] = append(copies[p.Item], r)
 			if dest != p.source && !place.SameContent(dest, p.source) {
 				return staleChange("%s changed. Look at it again, then decide", p.Item)
 			}
@@ -473,10 +513,16 @@ func (d *Hangar) checkAndReplaceFound(items []pendingItem, l *local) error {
 	if err := d.checkDiscardVersions(items); err != nil {
 		return err
 	}
-	for _, r := range copies {
-		if err := r.Apply(); err != nil {
-			return err
+	for _, p := range items {
+		if p.Origin != "found" {
+			continue
 		}
+		for _, r := range copies[p.Item] {
+			if err := r.Apply(); err != nil {
+				return err
+			}
+		}
+		delete(retry, p.Item)
 	}
 	return nil
 }
@@ -500,14 +546,14 @@ func (d *Hangar) saveEdit(p pendingItem) (place.SavedEdit, error) {
 }
 
 // Publish each reset separately so a later failure leaves earlier resets intact.
-func (live *index) discardEdit(p pendingItem, backup place.SavedEdit) error {
+func (live *index) discardEdit(p pendingItem, backup place.SavedEdit) (bool, error) {
 	data, err := place.ReadRegularFile(live.path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	ix := &index{d: live.d, path: live.path + ".discard-" + rand.Text()}
 	if err := createFile(ix.path, data, 0o600); err != nil {
-		return err
+		return false, err
 	}
 	defer func() {
 		if _, err := os.Lstat(live.d.libraryPath(".git/hangar-discard.json")); errors.Is(err, fs.ErrNotExist) {
@@ -516,10 +562,10 @@ func (live *index) discardEdit(p pendingItem, backup place.SavedEdit) error {
 	}()
 	// A post-index-change hook could stage unrelated edits in the index we publish.
 	if _, err := ix.run(nil, "-c", "core.hooksPath=/dev/null", "reset", "--quiet", "HEAD", "--", p.Item); err != nil {
-		return err
+		return false, err
 	}
 	if err := ix.restoreEdit(p, backup); err != nil {
-		return err
+		return false, err
 	}
 	// A post-checkout hook can fail after the files were installed. The
 	// reset still has to be published. Never publish the hook's own git add.
@@ -528,7 +574,7 @@ func (live *index) discardEdit(p pendingItem, backup place.SavedEdit) error {
 		head := ix.d.rev("HEAD")
 		_, err = hook.run(nil, "hook", "run", "--ignore-missing", "post-checkout", "--", head, head, "0")
 	}
-	return errors.Join(err, live.finishDiscard())
+	return true, errors.Join(err, live.finishDiscard())
 }
 
 func (ix *index) stage() string {
@@ -636,7 +682,11 @@ func (r *discardReset) prepare(ix *index, p pendingItem, backup place.SavedEdit)
 		}
 	}
 	for _, path := range paths {
-		r.Checkout.Files = append(r.Checkout.Files, moveFile{Path: []byte(path), Before: before[path]})
+		version, err := place.SavedVersion(filepath.Join(ix.stage(), "new", filepath.FromSlash(path)))
+		if err != nil {
+			return err
+		}
+		r.Checkout.Files = append(r.Checkout.Files, moveFile{Path: []byte(path), Before: before[path], InstalledVersion: version})
 	}
 	return nil
 }

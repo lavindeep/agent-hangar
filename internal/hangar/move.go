@@ -32,10 +32,11 @@ type move struct {
 }
 
 type moveFile struct {
-	Path    []byte // Git paths can contain bytes JSON strings would lose.
-	Before  string
-	Remove  bool
-	Members [][]byte `json:",omitempty"` // paths published together in a new skill folder
+	Path             []byte // Git paths can contain bytes JSON strings would lose.
+	Before           string
+	InstalledVersion string `json:",omitempty"`
+	Remove           bool
+	Members          [][]byte `json:",omitempty"` // paths published together in a new skill folder
 
 	staged    string // incoming Git checkout
 	parked    string // previous file held until the move finishes

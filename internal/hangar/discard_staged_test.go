@@ -607,3 +607,105 @@ func TestDiscardChecksTheOriginalAfterTheBatch(t *testing.T) {
 		t.Fatalf("earlier draft in backup = %q", got)
 	}
 }
+
+func TestDiscardKeepsSavesThroughBothOpenFiles(t *testing.T) {
+	a := newWorld(t).library()
+	const item = "instructions/default.md"
+	write(t, a.libraryPath(item), "Draft.\n")
+	root, err := os.OpenRoot(a.Folder())
+	a.must(err)
+	defer root.Close()
+	open := func() *os.File {
+		file, err := root.OpenFile(filepath.FromSlash(item), os.O_WRONLY|os.O_APPEND, 0)
+		a.must(err)
+		t.Cleanup(func() { file.Close() })
+		return file
+	}
+	first := open()
+	var second *os.File
+	a.must(a.withLockedIndex(func(live *index) error {
+		p := pendingItem{Item: item, InLibrary: true}
+		backup, err := a.saveEdit(p)
+		a.must(err)
+		data, err := os.ReadFile(live.path)
+		a.must(err)
+		ix := &index{d: a.Hangar, path: live.path + ".discard-editors"}
+		a.must(createFile(ix.path, data, 0600))
+		a.must(ix.restoreEdit(p, backup))
+		second = open()
+		_, err = first.WriteString("First save.\n")
+		a.must(err)
+		var stale *StaleChangeError
+		if err := live.finishDiscard(); !errors.As(err, &stale) {
+			t.Fatalf("expected a later edit, got %v", err)
+		}
+		return nil
+	}))
+	_, err = second.WriteString("Second save.\n")
+	a.must(err)
+	a.must(second.Close())
+	a.sync()
+	if got := a.read(".claude/CLAUDE.md"); got != "Draft.\nFirst save.\n" {
+		t.Fatalf("restored draft = %q", got)
+	}
+	if got := a.backupOf("interrupted-edits/" + item); got != "Be brief.\nSecond save.\n" {
+		t.Fatalf("other editor's save = %q", got)
+	}
+}
+
+func TestQueuedDiscardDoesNotReplayARestoredFile(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	const first, second = "instructions/default.md", "skills/review"
+	const draft = "My draft.\n"
+	write(t, a.libraryPath(first), draft)
+	write(t, a.libraryPath(second+"/SKILL.md"), skill+"Edit.\n")
+	a.sync()
+	b.sync()
+	b.must(b.Discard([]string{ChangeID(a.MachineID(), first), ChangeID(a.MachineID(), second)}, nil))
+	hook := a.libraryPath(".git/hooks/post-checkout")
+	write(t, hook, "#!/bin/sh\nexit 1\n")
+	a.must(os.Chmod(hook, 0755))
+	report := a.sync()
+	if len(report.Problems) == 0 || a.read(".claude/CLAUDE.md") != "Be brief.\n" {
+		t.Fatalf("expected the first checkout to finish before the hook failed: %+v", report)
+	}
+	if queue := a.readRequests(a.MachineID()); len(queue) != 1 || queue[0].Item != second {
+		t.Fatalf("only the second draft should wait: %+v", queue)
+	}
+	a.must(os.Remove(hook))
+	write(t, a.libraryPath(first), draft)
+	a.sync()
+	if a.read(".claude/CLAUDE.md") != draft || a.read(".claude/skills/review/SKILL.md") != skill {
+		t.Fatal("the retry should only discard the second draft")
+	}
+}
+
+func TestDiscardRechecksAFoundCopyBeforeRemovingIt(t *testing.T) {
+	w := newWorld(t)
+	w.library()
+	const dir, file = ".claude/skills/review", "SKILL.md"
+	const draft = skill + "Draft.\n"
+	b := w.machine("beta", map[string]string{dir + "/" + file: draft})
+	root, err := os.OpenRoot(b.path(dir))
+	b.must(err)
+	editor, err := root.OpenFile(file, os.O_WRONLY|os.O_APPEND, 0)
+	b.must(root.Close())
+	b.must(err)
+	defer editor.Close()
+	b.must(b.Discard([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+	_, err = editor.WriteString("New save.\n")
+	b.must(err)
+	b.must(editor.Close())
+	b.sync()
+	if got := b.backupOf(dir + " (2)/" + file); got != draft+"New save.\n" {
+		t.Fatalf("late save in backup = %q", got)
+	}
+	if !b.isLink(dir) || b.read(dir+"/"+file) != skill {
+		t.Fatal("the shared copy should stay linked")
+	}
+	if matches, err := filepath.Glob(b.path(".claude/skills/.hangar-replaced-*")); err != nil || len(matches) > 0 {
+		t.Fatalf("retained originals after sync = %v, %v", matches, err)
+	}
+}

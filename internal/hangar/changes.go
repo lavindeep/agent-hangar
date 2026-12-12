@@ -155,10 +155,10 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 			continue
 		}
 		resurvey = true
-		if err := d.discardHere(batch, l); err != nil {
-			for _, p := range batch {
-				retry[p.Item] = true
-			}
+		for _, p := range batch {
+			retry[p.Item] = true
+		}
+		if err := d.discardBatch(batch, l, retry); err != nil {
 			failed = append(failed, fmt.Sprintf("couldn't finish the discard requested by another machine: %v.", err))
 		}
 	}
@@ -293,10 +293,8 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 		return err
 	}
 	sends := map[string][]request{}
-	for _, check := range []bool{true, false} {
-		if err := d.decideEach(ids, action, versions, &l, sends, check); err != nil {
-			return failed(err)
-		}
+	if err := d.decideEach(ids, action, versions, &l, sends); err != nil {
+		return failed(err)
 	}
 	var newer []string
 	for _, machine := range slices.Sorted(maps.Keys(sends)) {
@@ -322,22 +320,27 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 	return staleChange("%s changed after you opened %s, so this decision wasn't sent for %s. The rest were decided", names, them, them)
 }
 
-// decideEach checks each change, and with check false decides each one on this machine. A
-// change on another machine goes into sends, for decide to send once every change passed.
-func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, sends map[string][]request, check bool) error {
-	var discards, pending []pendingItem
+// Check the selection against one survey per machine. No local file moves
+// until every item passes. Discard checks the bytes again after backup.
+func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, sends map[string][]request) error {
+	var here []pendingItem
+	var own *survey
+	var state machineState
 	for _, id := range ids {
 		machine, item, err := splitChangeID(id)
 		if err != nil {
 			return err
 		}
 		if machine != d.id.ID {
-			if !check {
-				continue
+			if state.ID != machine {
+				var known bool
+				state, known = d.readState(machine)
+				if !known || state.ID != machine {
+					return staleChange("couldn't read that machine's report. Run hangar sync, then review the changes again")
+				}
 			}
-			state, known := d.readState(machine)
 			p, waiting := findPending(state.Pending, item)
-			if !known || !waiting {
+			if !waiting {
 				return staleChange("%s is no longer waiting on that machine", item)
 			}
 			// An older Agent Hangar reports no version for a held change, and then the
@@ -370,46 +373,43 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 			sends[machine] = append(sends[machine], request{Action: action, Item: item, Version: p.Version})
 			continue
 		}
-		s, err := d.survey(l)
-		if err != nil {
-			return err
+		if own == nil {
+			s, err := d.survey(l)
+			if err != nil {
+				return err
+			}
+			own = &s
 		}
-		p, waiting := findPending(s.State.Pending, item)
+		p, waiting := findPending(own.State.Pending, item)
 		if !waiting {
 			return staleChange("%s is no longer waiting on this machine", item)
 		}
 		if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 			return staleChange("%s changed after you opened it. Look at it again, then decide", item)
 		}
-		switch {
-		case check:
-			err = decidable(p, action)
-		case action == "discard":
-			pending = s.State.Pending
-			discards = append(discards, p)
-			continue
-		default:
-			err = d.keepHere(p, l)
-		}
-		if err != nil {
+		if err := decidable(p, action); err != nil {
 			return err
 		}
-		if !check {
-			if err := d.saveLocal(*l); err != nil {
+		here = append(here, p)
+	}
+	if len(here) == 0 {
+		return nil
+	}
+	if action == "discard" {
+		if err := checkDiscardBatch(here, own.State.Pending); err != nil {
+			return err
+		}
+		if err := d.discardHere(here, l); err != nil {
+			return err
+		}
+	} else {
+		for _, p := range here {
+			if err := d.keepHere(p, l); err != nil {
 				return err
 			}
 		}
 	}
-	if len(discards) > 0 {
-		if err := checkDiscardBatch(discards, pending); err != nil {
-			return err
-		}
-		if err := d.discardHere(discards, l); err != nil {
-			return err
-		}
-		return d.saveLocal(*l)
-	}
-	return nil
+	return d.saveLocal(*l)
 }
 
 // Discard restores library edits and replaces a machine's own copies with the library's.

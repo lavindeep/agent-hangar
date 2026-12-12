@@ -161,7 +161,7 @@ func (p Placer) link(dest, source string, replace bool) error {
 type Replacement struct {
 	dest, source, next string
 	state              State
-	unchanged          func() bool
+	replace            func() error
 }
 
 // PrepareReplace prepares a differing copy without moving it. The caller must
@@ -188,7 +188,7 @@ func (p Placer) prepareLink(dest, source string, state State) (*Replacement, err
 			return nil, fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
 		}
 		if state == Differs {
-			r.unchanged = func() bool { return check.Matches(dest) }
+			r.replace = func() error { return p.replaceFound(dest, source, check) }
 		} else {
 			keepInstalled(dest, source)
 		}
@@ -200,12 +200,8 @@ func (r *Replacement) Close() { os.Remove(r.next) }
 
 func (r *Replacement) Apply() error {
 	dest, state := r.dest, r.state
-	if r.unchanged != nil && !r.unchanged() {
-		// Two tools can share the same physical folder.
-		if LinkTarget(dest) == r.source {
-			return nil
-		}
-		return fmt.Errorf("%s changed after it was backed up. Look at it again, then decide", dest)
+	if r.replace != nil {
+		return r.replace()
 	}
 	// Rename replaces a file directly. A folder must be out of the way first.
 	info, err := os.Lstat(dest)

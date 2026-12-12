@@ -105,3 +105,18 @@ func link(t *testing.T, target, path string) {
 		t.Skip("this account can't create symlinks")
 	}
 }
+
+func TestSetupBeforeOpeningATool(t *testing.T) {
+	home, status := pretendMachine(t)
+	text := status("init", "--no-service")
+	if !strings.Contains(text, "hangar sync") || !strings.Contains(text, "no tools") || strings.Contains(text, "matches the library") {
+		t.Errorf("setup should explain how to connect a tool:\n%s", text)
+	}
+	if text = status("changes"); strings.Contains(text, "matches the library") {
+		t.Errorf("an empty list shouldn't imply a tool is connected:\n%s", text)
+	}
+	put(t, filepath.Join(home, ".codex", "AGENTS.md"), "Keep it short.\n")
+	if text = status("sync"); !strings.Contains(text, "Codex") || !strings.Contains(text, "1 change waits") || strings.Contains(text, "no tools") {
+		t.Errorf("the next sync should find Codex and its instructions:\n%s", text)
+	}
+}

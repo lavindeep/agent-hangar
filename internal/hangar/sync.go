@@ -82,6 +82,7 @@ type Report struct {
 	OwnerOnly []string
 	// LeftAlone names the links to folders outside Agent Hangar that it doesn't touch.
 	LeftAlone []string
+	Targets   int
 	Waiting   int
 	Online    bool
 	// Recheck is when an edit that auto mode can't accept yet becomes old enough. Zero
@@ -160,7 +161,10 @@ func (d *Hangar) sync() (Report, error) {
 	if err := d.saveLocal(l); err != nil {
 		return Report{}, err
 	}
-	return Report{Problems: s.State.Problems, OwnerOnly: s.OwnerOnly, LeftAlone: s.State.LeftAlone, Waiting: len(s.State.Pending), Online: online, Recheck: recheck}, nil
+	return Report{
+		Problems: s.State.Problems, OwnerOnly: s.OwnerOnly, LeftAlone: s.State.LeftAlone,
+		Targets: len(s.State.Targets), Waiting: len(s.State.Pending), Online: online, Recheck: recheck,
+	}, nil
 }
 
 // notice records when each edited item was first seen and what its accepted version was.

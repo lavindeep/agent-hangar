@@ -109,14 +109,18 @@ func Install(home, exe string) (string, error) {
 		}
 		return "Agent Hangar now runs in the background and starts when you log in.", nil
 	case "windows":
-		// conhost --headless runs a console program with no window. A Run entry needs no
-		// administrator rights, unlike a logon task.
+		// At login, conhost --headless runs the console program with no window. A Run entry
+		// needs no administrator rights, unlike a logon task.
 		command := `conhost.exe --headless "` + exe + `" serve`
 		if err := run("reg", "add", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar", "/t", "REG_SZ", "/d", command, "/f"); err != nil {
 			return "", fmt.Errorf("couldn't add Agent Hangar to the programs that start at login: %w", err)
 		}
-		if err := exec.Command("conhost.exe", "--headless", exe, "serve").Start(); err != nil {
+		kept, err := startNow(exe)
+		if err != nil {
 			return "", fmt.Errorf("Agent Hangar will start at your next login, but couldn't be started now: %w", err)
+		}
+		if !kept {
+			return "Agent Hangar runs now, but the program that ran this command stops it when it closes. It starts again when you log in. To keep it running until then, run hangar service install in a terminal of your own.", nil
 		}
 		return "Agent Hangar now runs in the background and starts when you log in.", nil
 	}

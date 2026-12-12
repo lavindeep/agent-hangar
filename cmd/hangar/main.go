@@ -459,6 +459,9 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
+			if err := awaitDashboard(env, d); err != nil {
+				return fmt.Errorf("Agent Hangar starts when you log in, but isn't running now: %w", err)
+			}
 			fmt.Println(message)
 			return nil
 		}
@@ -538,6 +541,9 @@ func initMachine(env hangar.Env, args []string) error {
 		return nil
 	}
 	message, err := service.Install(env.Home, env.Exe)
+	if err == nil {
+		err = awaitDashboard(env, d)
+	}
 	if err != nil {
 		fmt.Println("Agent Hangar is set up, but isn't running in the background: " + err.Error())
 		return nil
@@ -1250,6 +1256,21 @@ func dashboardPort(env hangar.Env, d *hangar.Hangar) (int, error) {
 		}
 	}
 	return 0, fmt.Errorf("Agent Hangar isn't running on this machine at 127.0.0.1:%d. Start it with hangar serve in a terminal, or in the background with hangar service install", ports[len(ports)-1])
+}
+
+// awaitDashboard waits up to 10 seconds for the background program to answer, so setup says
+// it runs only when it does.
+func awaitDashboard(env hangar.Env, d *hangar.Hangar) error {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := dashboardPort(env, d); err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("nothing answers at 127.0.0.1:%d. To see why, run hangar serve in a terminal", loadConfig(env).Port)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 func open(env hangar.Env, d *hangar.Hangar) error {

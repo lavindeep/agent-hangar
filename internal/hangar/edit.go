@@ -18,7 +18,6 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/checks"
 	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
-	"github.com/lavindeep/agent-hangar/internal/place"
 	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
@@ -243,13 +242,19 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 		item = "skills/" + name
 		// A dropped folder arrives as "name/SKILL.md". Take the folder's own name off.
 		prefix := commonFolder(files)
+		paths := importPaths{}
 		for rel, content := range files {
-			rel = strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(rel)), "/")
+			rel = strings.TrimPrefix(path.Clean("/"+rel), "/")
 			rel = strings.TrimPrefix(rel, prefix)
-			// A drop leaves out what a link's import does, such as .git in any letter case, or a
-			// .gitignore, which would hide the skill's other files from review.
-			if _, ok := importPath(rel); !ok {
+			copyFile, err := paths.add(rel)
+			if err != nil {
+				return err
+			}
+			if !copyFile {
 				continue
+			}
+			if err := checkLFS(rel, content); err != nil {
+				return err
 			}
 			out[item+"/"+rel] = content
 		}
@@ -301,14 +306,12 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 
 // nameProblem says why name can't name a library item on every system, or returns "".
 func nameProblem(name string) string {
-	stem, _, _ := strings.Cut(strings.ToUpper(name), ".")
-	device := len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && stem[3] >= '0' && stem[3] <= '9'
 	switch {
 	case !safeName.MatchString(name):
 		return fmt.Sprintf("%q can't be a name. Use letters, digits, dots, dashes and underscores", name)
 	case strings.HasSuffix(name, "."):
 		return fmt.Sprintf("%q ends with a dot, which Windows drops from a name. Pick a name without one", name)
-	case device || stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL":
+	case windowsDevice.MatchString(name):
 		return fmt.Sprintf("%q is reserved on Windows. Pick another name", name)
 	}
 	return ""
@@ -379,7 +382,7 @@ func (d *Hangar) mustBeNew(item string) error {
 func commonFolder(files map[string][]byte) string {
 	first := ""
 	for rel := range files {
-		rel = strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(rel)), "/")
+		rel = strings.TrimPrefix(path.Clean("/"+rel), "/")
 		folder, _, nested := strings.Cut(rel, "/")
 		if !nested || (first != "" && folder != first) {
 			return ""
@@ -450,35 +453,53 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		prefix = folder + "/"
 	}
 	type blob struct {
-		local, oid string
+		rel, oid   string
 		executable bool
 	}
 	var files []blob
+	var ids []string
 	var inside []string
-	skillBlob, total := "", 0
+	paths := importPaths{{"", foldImportName(sourceFile)}: sourceFile}
+	var pathErr error
+	hasSkill, total := false, 0
 	for _, record := range bytes.Split(listing, []byte{0}) {
 		meta, file, found := strings.Cut(string(record), "\t")
 		fields := strings.Fields(meta)
 		rel, under := strings.CutPrefix(file, prefix)
-		// Only plain files are copied. A link could point anywhere on this machine.
-		if !found || !under || len(fields) != 4 || (fields[0] != "100644" && fields[0] != "100755") {
+		if !found || !under || len(fields) != 4 {
 			continue
 		}
-		if rel != "SKILL.md" && path.Base(rel) == "SKILL.md" {
-			inside = append(inside, prefix+path.Dir(rel))
+		// A link could point anywhere on this machine. A submodule needs a separate repository.
+		mode := fields[0]
+		if mode != "100644" && mode != "100755" && mode != "160000" {
+			continue
 		}
-		local, copied := importPath(rel)
+		if mode != "160000" && path.Base(rel) == "SKILL.md" {
+			if rel == "SKILL.md" {
+				hasSkill = true
+			} else {
+				inside = append(inside, prefix+path.Dir(rel))
+			}
+		}
+		// A link to a collection should still suggest the individual skills below it.
+		if pathErr != nil {
+			continue
+		}
+		var copied bool
+		copied, pathErr = paths.add(rel)
 		if !copied {
+			continue
+		}
+		if mode == "160000" {
+			pathErr = fmt.Errorf("%q is a Git submodule. Drop a copy of the skill folder with the submodule's files in it", rel)
 			continue
 		}
 		size, _ := strconv.Atoi(fields[3])
 		total += size
-		files = append(files, blob{local: local, oid: fields[2], executable: fields[0] == "100755"})
-		if rel == "SKILL.md" {
-			skillBlob = fields[2]
-		}
+		ids = append(ids, fields[2])
+		files = append(files, blob{rel: rel, oid: fields[2], executable: mode == "100755"})
 	}
-	if skillBlob == "" {
+	if !hasSkill {
 		switch {
 		case len(inside) == 1:
 			return "", fmt.Errorf("there is no SKILL.md at that link. The one below it is in %s. Import %s instead", inside[0], linkTo(repoURL, tree != "", commit, inside[0]))
@@ -489,12 +510,25 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		}
 		return "", errors.New("there is no SKILL.md at that link or in any folder under it, so it holds no skill. Paste a link to the folder that holds the skill's SKILL.md")
 	}
+	if pathErr != nil {
+		return "", pathErr
+	}
 	if total > scanLimit {
 		return "", fmt.Errorf("that skill holds more than %d MiB of files, the most Agent Hangar copies", scanLimit>>20)
 	}
-	skillFile, err := src.Raw(gitx.Cmd{}, "cat-file", "blob", skillBlob)
-	if err != nil {
-		return "", fmt.Errorf("couldn't read %s: %w", repoURL, err)
+	contents := src.Blobs(ids)
+	var skillFile []byte
+	for _, file := range files {
+		content, ok := contents[file.oid]
+		if !ok {
+			return "", fmt.Errorf("couldn't read %s from %s", file.rel, repoURL)
+		}
+		if err := checkLFS(file.rel, content); err != nil {
+			return "", err
+		}
+		if file.rel == "SKILL.md" {
+			skillFile = content
+		}
 	}
 	name := path.Base(folder)
 	if folder == "" || nameProblem(name) != "" {
@@ -535,20 +569,16 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		if err != nil {
 			break
 		}
-		var content []byte
-		if content, err = src.Raw(gitx.Cmd{}, "cat-file", "blob", file.oid); err != nil {
-			break
-		}
 		mode := os.FileMode(0o644)
 		if file.executable {
 			mode = 0o755
 		}
-		target := filepath.Join(dest, file.local)
+		target := filepath.Join(dest, filepath.FromSlash(file.rel))
 		if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-			err = createFile(target, content, mode)
+			err = createFile(target, contents[file.oid], mode)
 		}
 		if errors.Is(err, fs.ErrExist) {
-			err = fmt.Errorf("%s names a file the import already wrote, as names that differ only in letter case do on this computer. Ask the skill's author to rename it", file.local)
+			err = fmt.Errorf("%s names a file the import already wrote, as names that differ only in letter case do on this computer. Ask the skill's author to rename it", file.rel)
 		}
 	}
 	if err != nil {
@@ -583,23 +613,6 @@ func createFile(path string, content []byte, mode os.FileMode) error {
 		os.Remove(path)
 	}
 	return err
-}
-
-// importPath turns a path inside an imported skill into one to write, or reports false for
-// a file that is left out. The skill's ignore rules would hide files, the source record
-// among them, from review. Windows drops a trailing dot or space, so such a name could
-// stand for one of these.
-func importPath(rel string) (string, bool) {
-	local, err := filepath.Localize(rel)
-	if err != nil || strings.EqualFold(rel, sourceFile) {
-		return "", false
-	}
-	for _, part := range strings.Split(rel, "/") {
-		if strings.TrimRight(part, ". ") != part || place.Ignored(part) || strings.EqualFold(part, ".git") || strings.EqualFold(part, ".gitignore") {
-			return "", false
-		}
-	}
-	return local, true
 }
 
 func within(target, root string) bool {

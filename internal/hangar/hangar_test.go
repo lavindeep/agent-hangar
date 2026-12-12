@@ -470,6 +470,10 @@ func TestSomethingThatLooksLikeASecretNeverLeavesTheMachine(t *testing.T) {
 
 	// A file too large for the first look is still read before anything is uploaded.
 	write(t, a.path(".claude/skills/review/SKILL.md"), skill)
+	// Empty files and duplicate blob IDs ahead of it share the same Git batch.
+	for _, name := range []string{"a.txt", "b.txt"} {
+		write(t, a.path(".claude/skills/review/"+name), "")
+	}
 	padding := strings.Repeat(strings.Repeat("x", 99)+"\n", 3<<20/100)
 	write(t, a.path(".claude/skills/review/notes.txt"), padding+"token: "+key+"\n")
 	a.sync()

@@ -1240,37 +1240,40 @@ func dashboardPort(env hangar.Env, d *hangar.Hangar) (int, error) {
 			ports = append([]int{served}, ports...)
 		}
 	}
-	client := http.Client{
-		Timeout:       2 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 	for _, port := range ports {
-		var self api.Self
-		response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/self", port))
-		if err == nil {
-			err = json.NewDecoder(response.Body).Decode(&self)
-			response.Body.Close()
-		}
-		if err == nil && response.StatusCode == http.StatusOK && self.Self == d.MachineID() {
+		if answers(port, d.MachineID()) {
 			return port, nil
 		}
 	}
 	return 0, fmt.Errorf("Agent Hangar isn't running on this machine at 127.0.0.1:%d. Start it with hangar serve in a terminal, or in the background with hangar service install", ports[len(ports)-1])
 }
 
-// awaitDashboard waits up to 20 seconds for the background program to answer, so setup says
-// it runs only when it does.
-func awaitDashboard(env hangar.Env, d *hangar.Hangar) error {
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if _, err := dashboardPort(env, d); err == nil {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("nothing answers at 127.0.0.1:%d. To see why, run hangar serve in a terminal", loadConfig(env).Port)
-		}
-		time.Sleep(250 * time.Millisecond)
+// answers reports whether Agent Hangar for the machine with this ID answers on the port.
+func answers(port int, id string) bool {
+	client := http.Client{
+		Timeout:       2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/self", port))
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	var self api.Self
+	return response.StatusCode == http.StatusOK && json.NewDecoder(response.Body).Decode(&self) == nil && self.Self == id
+}
+
+// awaitDashboard waits up to 20 seconds for the background program to answer, so setup says
+// it runs only when it does. It serves on the configured port, so a hangar serve --port
+// running elsewhere in a terminal doesn't count.
+func awaitDashboard(env hangar.Env, d *hangar.Hangar) error {
+	port := loadConfig(env).Port
+	for deadline := time.Now().Add(20 * time.Second); !answers(port, d.MachineID()); time.Sleep(250 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("nothing answers at 127.0.0.1:%d. To see why, run hangar serve in a terminal", port)
+		}
+	}
+	return nil
 }
 
 func open(env hangar.Env, d *hangar.Hangar) error {

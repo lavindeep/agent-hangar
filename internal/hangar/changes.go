@@ -1,20 +1,18 @@
 package hangar
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
-	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
-	"github.com/lavindeep/agent-hangar/internal/place"
 )
 
 // ChangeID names a waiting change: the machine it is on and the library item it touches.
@@ -34,6 +32,7 @@ type request struct {
 	Item    string    `json:"item"`
 	Version string    `json:"version"`
 	At      time.Time `json:"at"`
+	Batch   string    `json:"batch,omitempty"`
 }
 
 func (d *Hangar) readRequests(machine string) []request {
@@ -46,91 +45,129 @@ func (d *Hangar) readRequests(machine string) []request {
 	return list
 }
 
-// errNewer means a machine reported a newer version of a change while its decision was sent.
-var errNewer = errors.New("a newer version was reported")
-
-// sendRequest adds a decision to another machine's list. The push succeeds only when the
-// list is still the one that was read, so two dashboards can't drop each other's entries.
-// A decision on a version the machine no longer reports isn't sent. That machine would skip
-// it, and it could replace a newer decision from another dashboard.
-func (d *Hangar) sendRequest(machine string, add request) error {
+// Send the whole selection for this machine in one push so it can't start
+// discarding before the rest arrive. On each retry, leave any decision on
+// a newer version alone and tell the caller which items we skipped.
+func (d *Hangar) sendRequests(machine string, add ...request) ([]string, error) {
 	ref := requestsRef(machine)
+	at := d.env.Now().UTC()
+	var batch string
+	if len(add) > 0 && add[0].Action == "discard" {
+		batch = rand.Text()
+	}
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := d.fetch(); err != nil {
-			return fmt.Errorf("couldn't reach the repository, so the decision wasn't sent: %w", err)
+			return nil, fmt.Errorf("couldn't reach the repository, so the decision wasn't sent: %w", err)
 		}
-		if add.Version != "" {
-			state, _ := d.readState(machine)
-			if p, waiting := findPending(state.Pending, add.Item); !waiting || p.Version != add.Version {
-				return errNewer
+		state, _ := d.readState(machine)
+		var newer []string
+		var ready []request
+		replaced := make(map[string]bool)
+		for _, req := range add {
+			if req.Version != "" {
+				if p, waiting := findPending(state.Pending, req.Item); !waiting || p.Version != req.Version {
+					newer = append(newer, req.Item+" on "+state.Name)
+					continue
+				}
 			}
+			req.At, req.Batch = at, batch
+			ready = append(ready, req)
+			replaced[req.Item] = true
+		}
+		if len(ready) == 0 {
+			return newer, nil
 		}
 		old := d.rev(ref)
-		var list []request
-		for _, existing := range d.readRequests(machine) {
-			if existing.Item != add.Item {
-				list = append(list, existing)
-			}
-		}
-		list = append(list, add)
-		content, _ := json.MarshalIndent(list, "", "  ")
-		commit, err := d.fileCommit("requests.json", content)
-		if err != nil {
-			return err
-		}
-		if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err == nil {
-			_, err = d.repo.Run("update-ref", ref, commit)
-			return err
+		list := slices.DeleteFunc(d.readRequests(machine), func(r request) bool { return replaced[r.Item] })
+		if sent, err := d.pushRequests(ref, old, append(list, ready...)); sent || err != nil {
+			return newer, err
 		}
 	}
-	return errors.New("couldn't send the decision because the repository kept changing. Try again")
+	return nil, errors.New("couldn't send the decision because the repository kept changing. Try again")
 }
 
-// runRequests carries out decisions other machines sent to this one. A decision applies
-// only to the exact content it was made on. It reports whether anything changed here, and
-// a sentence for each decision it couldn't carry out. Those stay queued for the next sync.
-func (d *Hangar) runRequests(l *local, s survey) (ran bool, failed []string) {
+// A failed lease leaves the newer queue for the next fetch.
+func (d *Hangar) pushRequests(ref, old string, list []request) (bool, error) {
+	var commit string
+	if len(list) > 0 {
+		content, _ := json.MarshalIndent(list, "", "  ")
+		var err error
+		commit, err = d.fileCommit("requests.json", content)
+		if err != nil {
+			return false, err
+		}
+	}
+	if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err != nil {
+		return false, nil
+	}
+	if commit == "" {
+		_, err := d.repo.Run("update-ref", "-d", ref)
+		return true, err
+	}
+	_, err := d.repo.Run("update-ref", ref, commit)
+	return true, err
+}
+
+// runRequests applies decisions only to the versions they name. A failed
+// discard can leave some files restored and others edited, so survey again.
+func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string) {
 	ref := requestsRef(d.id.ID)
 	old := d.rev(ref)
 	if old == "" {
 		return false, nil
 	}
-	for _, req := range d.readRequests(d.id.ID) {
+	list := d.readRequests(d.id.ID)
+	retry := make(map[string]bool)
+	var batches [][]pendingItem
+	batchIndex := make(map[string]int)
+	for _, req := range list {
 		if req.Action == "offer" {
-			ran = d.offerHere(req.Item, l) || ran
+			resurvey = d.offerHere(req.Item, l) || resurvey
 			continue
 		}
-		for _, p := range s.State.Pending {
-			if p.Item != req.Item || p.Version != req.Version {
-				continue
+		p, waiting := findPending(s.State.Pending, req.Item)
+		if !waiting || p.Version != req.Version || decidable(p, req.Action) != nil {
+			continue
+		}
+		switch req.Action {
+		case "discard":
+			// Without a batch ID we cannot tell which requests were sent together.
+			i, known := batchIndex[req.Batch]
+			if !known || req.Batch == "" {
+				i = len(batches)
+				batchIndex[req.Batch] = i
+				batches = append(batches, nil)
 			}
-			// A decision this machine can never carry out goes with the rest of the list.
-			if decidable(p, req.Action) != nil {
-				continue
-			}
-			var err error
-			switch req.Action {
-			case "discard":
-				err = d.discardHere(p, l)
-			case "keep-local":
-				err = d.keepHere(p, l)
-			}
-			if err != nil {
+			batches[i] = append(batches[i], p)
+		case "keep-local":
+			if err := d.keepHere(p, l); err != nil {
+				retry[p.Item] = true
 				failed = append(failed, fmt.Sprintf("couldn't carry out the decision on %s that was made on another machine: %v.", p.Item, err))
+			} else {
+				resurvey = true
 			}
-			ran = ran || err == nil
 		}
 	}
-	if len(failed) > 0 {
-		return ran, failed
+	for _, batch := range batches {
+		// An incomplete selection needs a new decision. Leave the drafts open.
+		if err := checkDiscardBatch(batch, s.State.Pending); err != nil {
+			failed = append(failed, fmt.Sprintf("another machine requested an incomplete discard: %v.", err))
+			continue
+		}
+		resurvey = true
+		for _, p := range batch {
+			retry[p.Item] = true
+		}
+		if err := d.discardBatch(batch, l, retry); err != nil {
+			failed = append(failed, fmt.Sprintf("couldn't finish the discard requested by another machine: %v.", err))
+		}
 	}
-	// Whatever didn't match was made on content that has since changed, so it is dropped
-	// too. If another machine added a decision meanwhile, the lease fails and the list
-	// stays for the next sync.
-	if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", ":"+ref); err == nil {
-		_, _ = d.repo.Run("update-ref", "-d", ref)
+	// A completed decision must not run again if the same draft reappears.
+	if len(retry) == 0 || len(retry) < len(list) {
+		remaining := slices.DeleteFunc(list, func(r request) bool { return !retry[r.Item] })
+		_, _ = d.pushRequests(ref, old, remaining)
 	}
-	return ran, nil
+	return resurvey, failed
 }
 
 // destinations lists where item sits in this machine's targets.
@@ -167,116 +204,6 @@ func decidable(p pendingItem, action string) error {
 	return nil
 }
 
-// discardHere undoes a waiting change on this machine. An edit goes back to the accepted
-// version. A file the machine had of its own gives way to the library's. Either way the
-// content that is removed is saved to the backup first.
-func (d *Hangar) discardHere(p pendingItem, l *local) error {
-	if err := decidable(p, "discard"); err != nil {
-		return err
-	}
-	if p.Origin == "found" {
-		dests := d.destinations(p.Item, *l)
-		for _, id := range p.LiveOn {
-			if dest, known := dests[id]; known {
-				if err := d.placer.Replace(dest, d.libraryPath(p.Item)); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	path := d.libraryPath(p.Item)
-	inLibrary := d.rev(d.head()+":"+p.Item) != ""
-	// A link whose target is gone is still there to back up. An item the library keeps
-	// leaves its clutter, such as a skill's node_modules, on disk, so the backup skips it.
-	if _, err := os.Lstat(path); err == nil {
-		save := d.placer.SaveAs
-		if inLibrary && !d.foldersOverFiles(p.Item) {
-			save = d.placer.SaveOwnFiles
-		}
-		if err := save(path, "discarded-edits/"+p.Item); err != nil {
-			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
-		}
-	}
-	// The index goes back too, so a file staged with git add doesn't stay behind.
-	if _, err := d.repo.Run("reset", "--quiet", "HEAD", "--", p.Item); err != nil {
-		return err
-	}
-	if inLibrary {
-		if _, err := d.repo.Run("checkout", "--quiet", "HEAD", "--", p.Item); err != nil {
-			return err
-		}
-	}
-	// A skill the library doesn't have goes whole, with what git leaves such as a .venv, so
-	// it can be imported again. It is saved above.
-	if strings.HasPrefix(p.Item, "skills/") && !inLibrary {
-		if err := d.removeSkill(p.Item); err != nil {
-			return fmt.Errorf("%s is saved in the backup, but some of its folder is still there (%w). Discard it again, or delete %s, before you import it again", p.Item, err, path)
-		}
-	} else {
-		// git clean leaves the files an ignore rule hides, such as a source record. They go
-		// too, so the item matches the library.
-		ignored, err := d.untracked(gitx.Cmd{}, p.Item)
-		if err != nil {
-			return err
-		}
-		for _, file := range ignored {
-			if err := os.Remove(d.libraryPath(file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it before you import the skill again", p.Item, file, err)
-			}
-		}
-		// Clutter stays even when an owner's ignore rule exposes it, because it isn't in the
-		// backup. Without the trailing slash, a rule also covers a link by that name.
-		args := []string{"clean", "-fdq"}
-		for _, rule := range strings.Fields(excludes) {
-			args = append(args, "-e", strings.TrimSuffix(rule, "/"))
-		}
-		if _, err := d.repo.Run(append(args, "--", p.Item)...); err != nil {
-			return err
-		}
-		// Git keeps no folders, so the empty ones left in the item go here, deepest first.
-		var folders []string
-		filepath.WalkDir(path, func(full string, file fs.DirEntry, err error) error {
-			if err == nil && file.IsDir() {
-				if _, repo := os.Lstat(filepath.Join(full, ".git")); place.Ignored(file.Name()) || repo == nil {
-					return filepath.SkipDir
-				}
-				folders = append(folders, full)
-			}
-			return nil
-		})
-		for i := len(folders) - 1; i >= 0; i-- {
-			os.Remove(folders[i]) // only when empty
-		}
-	}
-	edits, err := d.localEdits()
-	if err != nil {
-		return err
-	}
-	for _, entry := range edits {
-		// Clutter stayed on purpose and is never a change.
-		if itemOf(entry.Path) == p.Item && !hasIgnoredPart(entry.Path) {
-			return fmt.Errorf("%s still differs from the library after the discard. It is saved in the backup", entry.Path)
-		}
-	}
-	return nil
-}
-
-// foldersOverFiles reports whether a path the library tracks under item is a folder here.
-// Putting the library's file back removes that folder with its clutter.
-func (d *Hangar) foldersOverFiles(item string) bool {
-	out, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", item)
-	if err != nil {
-		return true
-	}
-	for _, path := range strings.Split(string(out), "\x00") {
-		if info, err := os.Lstat(d.libraryPath(path)); path != "" && err == nil && info.IsDir() {
-			return true
-		}
-	}
-	return false
-}
-
 // keepHere stops offering a file this machine has of its own. It stays where it is.
 func (d *Hangar) keepHere(p pendingItem, l *local) error {
 	if err := decidable(p, "keep-local"); err != nil {
@@ -309,7 +236,8 @@ func (d *Hangar) OfferAgain(machine, item string) error {
 	}
 	defer release()
 	if machine != d.id.ID {
-		return d.sendRequest(machine, request{Action: "offer", Item: item, At: d.env.Now().UTC()})
+		_, err := d.sendRequests(machine, request{Action: "offer", Item: item})
+		return err
 	}
 	l, err := d.loadLocal()
 	if err != nil {
@@ -352,26 +280,29 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 	}
 	// The command line can name one change twice, by its number and by its path.
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
-	sends := map[string]request{}
-	for _, check := range []bool{true, false} {
-		if err := d.decideEach(ids, action, versions, &l, sends, check); err != nil {
+	// Refresh the list without running other queued decisions or auto mode.
+	// Keep the original error even if we can't save the new report.
+	failed := func(err error) error {
+		here := func(id string) bool { return strings.HasPrefix(id, d.id.ID+":") }
+		if action != "discard" || !slices.ContainsFunc(ids, here) {
 			return err
 		}
+		if s, surveyErr := d.survey(&l); surveyErr == nil {
+			_ = d.saveSurvey(&l, s)
+		}
+		return err
+	}
+	sends := map[string][]request{}
+	if err := d.decideEach(ids, action, versions, &l, sends); err != nil {
+		return failed(err)
 	}
 	var newer []string
-	for _, id := range ids {
-		send, remote := sends[id]
-		if !remote {
-			continue
+	for _, machine := range slices.Sorted(maps.Keys(sends)) {
+		skipped, err := d.sendRequests(machine, sends[machine]...)
+		if err != nil {
+			return failed(err)
 		}
-		machine, _, _ := splitChangeID(id)
-		send.At = d.env.Now().UTC()
-		if err := d.sendRequest(machine, send); errors.Is(err, errNewer) {
-			state, _ := d.readState(machine)
-			newer = append(newer, send.Item+" on "+state.Name)
-		} else if err != nil {
-			return err
-		}
+		newer = append(newer, skipped...)
 	}
 	if _, err := d.sync(); err != nil {
 		return err
@@ -389,21 +320,27 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 	return staleChange("%s changed after you opened %s, so this decision wasn't sent for %s. The rest were decided", names, them, them)
 }
 
-// decideEach checks each change, and with check false decides each one on this machine. A
-// change on another machine goes into sends, for decide to send once every change passed.
-func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, sends map[string]request, check bool) error {
+// Check the selection against one survey per machine. No local file moves
+// until every item passes. Discard checks the bytes again after backup.
+func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, sends map[string][]request) error {
+	var here []pendingItem
+	var own *survey
+	var state machineState
 	for _, id := range ids {
 		machine, item, err := splitChangeID(id)
 		if err != nil {
 			return err
 		}
 		if machine != d.id.ID {
-			if !check {
-				continue
+			if state.ID != machine {
+				var known bool
+				state, known = d.readState(machine)
+				if !known || state.ID != machine {
+					return staleChange("couldn't read that machine's report. Run hangar sync, then review the changes again")
+				}
 			}
-			state, known := d.readState(machine)
 			p, waiting := findPending(state.Pending, item)
-			if !known || !waiting {
+			if !waiting {
 				return staleChange("%s is no longer waiting on that machine", item)
 			}
 			// An older Agent Hangar reports no version for a held change, and then the
@@ -424,41 +361,58 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 			if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 				return staleChange("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
 			}
-			sends[id] = request{Action: action, Item: item, Version: p.Version}
+			if action == "discard" {
+				selected := func(child string) bool {
+					_, ok := slices.BinarySearch(ids, ChangeID(machine, child))
+					return ok
+				}
+				if err := checkDiscardChildren(p, state.Pending, selected); err != nil {
+					return err
+				}
+			}
+			sends[machine] = append(sends[machine], request{Action: action, Item: item, Version: p.Version})
 			continue
 		}
-		s, err := d.survey(l)
-		if err != nil {
-			return err
+		if own == nil {
+			s, err := d.survey(l)
+			if err != nil {
+				return err
+			}
+			own = &s
 		}
-		p, waiting := findPending(s.State.Pending, item)
+		p, waiting := findPending(own.State.Pending, item)
 		if !waiting {
 			return staleChange("%s is no longer waiting on this machine", item)
 		}
 		if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 			return staleChange("%s changed after you opened it. Look at it again, then decide", item)
 		}
-		switch {
-		case check:
-			err = decidable(p, action)
-		case action == "discard":
-			err = d.discardHere(p, l)
-		default:
-			err = d.keepHere(p, l)
-		}
-		if err != nil {
+		if err := decidable(p, action); err != nil {
 			return err
 		}
-		if !check {
-			if err := d.saveLocal(*l); err != nil {
+		here = append(here, p)
+	}
+	if len(here) == 0 {
+		return nil
+	}
+	if action == "discard" {
+		if err := checkDiscardBatch(here, own.State.Pending); err != nil {
+			return err
+		}
+		if err := d.discardHere(here, l); err != nil {
+			return err
+		}
+	} else {
+		for _, p := range here {
+			if err := d.keepHere(p, l); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return d.saveLocal(*l)
 }
 
-// Discard undoes waiting changes. See discardHere for what that means for each kind.
+// Discard restores library edits and replaces a machine's own copies with the library's.
 func (d *Hangar) Discard(ids []string, versions map[string]string) error {
 	return d.decide(ids, "discard", versions)
 }

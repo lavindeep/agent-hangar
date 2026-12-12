@@ -52,6 +52,9 @@ func (d *Hangar) UninstallWith(unreachable bool, before func() error, cleanup fu
 	}
 	// An editor may have saved through a parked original while the service
 	// stopped. Recheck it and retire the journal before copying any links.
+	if err := d.settleDiscards(); err != nil {
+		return nil, fmt.Errorf("couldn't check the previous discard: %w", err)
+	}
 	if err := d.settleCheckout(&l, true); err != nil {
 		return nil, fmt.Errorf("couldn't finish the previous sync: %w", err)
 	}
@@ -152,7 +155,7 @@ func (d *Hangar) uninstall(l local, unreachable bool) ([]string, error) {
 	// The backup sees only the files on disk. A stash, or a version staged with git add, can
 	// hold more, so the clone is kept whole unless git confirms there is neither.
 	_, stashErr := d.repo.Run("rev-parse", "--verify", "--quiet", "refs/stash")
-	_, stagedErr := d.repo.Run("diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none")
+	_, stagedErr := d.stagedDiff("--quiet")
 	if gitx.Code(stashErr) != 1 || stagedErr != nil {
 		return keep()
 	}

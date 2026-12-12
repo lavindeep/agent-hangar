@@ -1,6 +1,35 @@
 package gitx
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestOnlyExplicitIndexesOverrideTheLibraryIndex(t *testing.T) {
+	repo := Repo{Dir: t.TempDir()}
+	if _, err := repo.Run("init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(repo.Dir, "other")
+	t.Setenv("GIT_INDEX_FILE", other)
+	private := filepath.Join(repo.Dir, "private")
+	if _, err := repo.Run("read-tree", "--empty"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := Cmd{Env: []string{"GIT_INDEX_FILE=" + private}}
+	if _, err := repo.RunWith(cmd, "read-tree", "--empty"); err != nil {
+		t.Fatal(err)
+	}
+	for _, index := range []string{filepath.Join(repo.Dir, ".git", "index"), private} {
+		if _, err := os.Stat(index); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(other); !os.IsNotExist(err) {
+		t.Fatalf("unexpected index at %s: %v", other, err)
+	}
+}
 
 func TestSummaryNamesTheCause(t *testing.T) {
 	const advice = "fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n"

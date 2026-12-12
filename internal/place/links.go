@@ -7,6 +7,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 )
 
@@ -147,20 +149,59 @@ func (p Placer) link(dest, source string, replace bool) error {
 		return symlink(source, dest)
 	}
 
-	// The disk or the account may not allow links. Make the link before moving
-	// anything the tool reads, on the same disk as the copy it will replace.
-	next := filepath.Join(dir, ".hangar-"+rand.Text())
-	if err := symlink(source, next); err != nil {
+	r, err := p.prepareLink(dest, source, state)
+	if err != nil {
 		return err
 	}
-	defer os.Remove(next)
+	defer r.Close()
+	return r.Apply()
+}
+
+// Replacement holds a temporary link until every copy in a discard has a backup.
+type Replacement struct {
+	dest, source, next string
+	state              State
+	replace            func() error
+}
+
+// PrepareReplace prepares a differing copy without moving it. The caller must
+// close the replacement even if another copy can't be backed up.
+func (p Placer) PrepareReplace(dest, source string) (*Replacement, error) {
+	if p.Inspect(dest, source) != Differs {
+		return nil, fmt.Errorf("%s changed. Look at it again, then decide", p.Show(dest))
+	}
+	return p.prepareLink(dest, source, Differs)
+}
+
+func (p Placer) prepareLink(dest, source string, state State) (*Replacement, error) {
+	// The disk or the account may not allow links. Make the link before moving
+	// anything the tool reads, on the same disk as the copy it will replace.
+	next := filepath.Join(filepath.Dir(dest), ".hangar-"+rand.Text())
+	if err := symlink(source, next); err != nil {
+		return nil, err
+	}
+	r := &Replacement{dest: dest, source: source, next: next, state: state}
 	if state == Differs || state == SameText || state == Same && holdsUncounted(dest) {
-		if err := p.Save(dest); err != nil {
-			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
+		check, err := p.SaveEdit(dest, p.backupName(dest), nil)
+		if err != nil {
+			r.Close()
+			return nil, fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
 		}
-		if state != Differs {
+		if state == Differs {
+			r.replace = func() error { return p.replaceFound(dest, source, check) }
+		} else {
 			keepInstalled(dest, source)
 		}
+	}
+	return r, nil
+}
+
+func (r *Replacement) Close() { os.Remove(r.next) }
+
+func (r *Replacement) Apply() error {
+	dest, state := r.dest, r.state
+	if r.replace != nil {
+		return r.replace()
 	}
 	// Rename replaces a file directly. A folder must be out of the way first.
 	info, err := os.Lstat(dest)
@@ -177,7 +218,7 @@ func (p Placer) link(dest, source string, replace bool) error {
 			return err
 		}
 	}
-	return os.Rename(next, dest)
+	return os.Rename(r.next, dest)
 }
 
 func symlink(source, dest string) error {
@@ -353,45 +394,46 @@ func numbered(name string, number int) string {
 }
 
 // freeName returns name, or name with the first number that no saved entry uses.
-func freeName(name string, saved []string) string {
+func freeName(name string, saved []*zip.File) string {
 	for number := 1; ; number++ {
 		candidate := numbered(name, number)
-		if !slices.ContainsFunc(saved, func(entry string) bool {
-			return entry == candidate || strings.HasPrefix(entry, candidate+"/")
+		if !slices.ContainsFunc(saved, func(entry *zip.File) bool {
+			return entry.Name == candidate || strings.HasPrefix(entry.Name, candidate+"/")
 		}) {
 			return candidate
 		}
 	}
 }
 
-// holdsCopy reports whether files already hold the bytes of the file at source under name or
-// one of the numbered names freeName gives. A failed write saves the same file before every
-// try, and one copy is enough. Folders and links are always saved again.
-func holdsCopy(files []*zip.File, source, name string) bool {
-	info, err := os.Lstat(source)
-	if err != nil || !info.Mode().IsRegular() {
-		return false
-	}
-	data, err := os.ReadFile(source)
-	if err != nil {
-		return false
-	}
-	byName := map[string]*zip.File{}
-	for _, item := range files {
-		byName[item.Name] = item
+// A retry needs no new copy when a numbered backup already holds the same files.
+func holdsCopy(files []*zip.File, name string, want []savedEntry) bool {
+	dir, _ := path.Split(name)
+	groups := map[string][]*zip.File{}
+	for _, file := range files {
+		if rel, ok := strings.CutPrefix(file.Name, dir); ok {
+			base, _, _ := strings.Cut(rel, "/")
+			groups[dir+base] = append(groups[dir+base], file)
+		}
 	}
 	for number := 1; ; number++ {
-		item, found := byName[numbered(name, number)]
+		base := numbered(name, number)
+		group, found := groups[base]
 		if !found {
 			return false
 		}
-		reader, err := item.Open()
-		if err != nil {
-			continue
-		}
-		saved, err := io.ReadAll(reader)
-		reader.Close()
-		if err == nil && bytes.Equal(saved, data) {
+		if slices.EqualFunc(group, want, func(item *zip.File, file savedEntry) bool {
+			if item.Name != base+file.suffix || item.Mode() != file.mode {
+				return false
+			}
+			reader, err := item.Open()
+			if err != nil {
+				return false
+			}
+			defer reader.Close()
+			sum := sha256.New()
+			_, err = io.Copy(sum, reader)
+			return err == nil && bytes.Equal(sum.Sum(nil), file.sum[:])
+		}) {
 			return true
 		}
 	}
@@ -453,7 +495,7 @@ func Ignored(name string) bool {
 
 // Save copies a file or folder into the backup archive. A path in the home folder is saved
 // by its path from there, and any other path by its whole path under outside-home/. Every
-// copy stays: a later copy of the same path gets a number, such as "CLAUDE (2).md". Inside a
+// distinct copy stays. Later copies get a number, such as "CLAUDE (2).md". Inside a
 // zip, a saved instructions file or skill can't load as instructions. The archive is private
 // to this user.
 func (p Placer) Save(path string) error { return p.SaveAs(path, p.backupName(path)) }
@@ -472,13 +514,124 @@ func (p Placer) backupName(path string) string {
 }
 
 // SaveAs is Save with the name the copy gets inside the archive.
-func (p Placer) SaveAs(path, name string) error { return p.saveAs(path, name, false) }
+func (p Placer) SaveAs(path, name string) error {
+	_, err := p.SaveEdit(path, name, nil)
+	return err
+}
 
-// SaveOwnFiles is SaveAs without the clutter Ignored names below path, such as a skill's
-// node_modules, apart from .git. The caller must leave that clutter where it is.
-func (p Placer) SaveOwnFiles(path, name string) error { return p.saveAs(path, name, true) }
+type savedEntry struct {
+	suffix string
+	mode   fs.FileMode
+	sum    [sha256.Size]byte
+}
 
-func (p Placer) saveAs(path, name string, ownFiles bool) error {
+// SavedFile holds a copy from memory. Suffix is empty for a single file or starts
+// with a slash for a file inside a folder.
+type SavedFile struct {
+	Suffix string
+	Mode   fs.FileMode
+	Data   []byte
+}
+
+func fileEntries(files []SavedFile) []savedEntry {
+	entries := make([]savedEntry, len(files))
+	for i, file := range files {
+		entries[i] = savedEntry{file.Suffix, file.Mode, sha256.Sum256(file.Data)}
+	}
+	return entries
+}
+
+// HasFiles checks the staged copy again after an interrupted discard.
+func (p Placer) HasFiles(name string, files []SavedFile) bool {
+	archive, err := zip.OpenReader(p.Backup)
+	if err != nil {
+		return false
+	}
+	defer archive.Close()
+	return holdsCopy(archive.File, name, fileEntries(files))
+}
+
+// SaveFiles keeps the files under one numbered name, like SaveAs for a folder.
+func (p Placer) SaveFiles(name string, files []SavedFile) error {
+	return p.saveArchive(name, func(old []*zip.File) bool {
+		return holdsCopy(old, name, fileEntries(files))
+	}, func(writer *zip.Writer, name string) error {
+		for _, file := range files {
+			header := &zip.FileHeader{Name: name + file.Suffix, Method: zip.Deflate}
+			header.SetMode(file.Mode)
+			entry, err := writer.CreateHeader(header)
+			if err != nil {
+				return err
+			}
+			if _, err := entry.Write(file.Data); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// SavedEdit lists exactly the files that reached the archive, including
+// ignored files when discarding a whole new skill. An empty record means
+// the item was already deleted.
+type SavedEdit struct {
+	entries []savedEntry
+	skip    func(string) bool
+}
+
+func (b SavedEdit) Matches(path string) bool {
+	if len(b.entries) == 0 {
+		_, err := os.Lstat(path)
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	current, err := readTree(path, b.skip, nil, "")
+	return err == nil && slices.Equal(b.entries, current)
+}
+
+// Files yields the backed-up paths and exact versions. A directory has
+// no content version and can only be removed while empty.
+func (b SavedEdit) Files(yield func(string, string) bool) {
+	for _, entry := range b.entries {
+		if !yield(strings.TrimSuffix(entry.suffix, "/"), entry.version()) {
+			return
+		}
+	}
+}
+
+func (e savedEntry) version() string {
+	if e.mode.IsDir() {
+		return ""
+	}
+	return fmt.Sprintf("%o %x", uint32(e.mode), e.sum)
+}
+
+// SavedVersion verifies the original after it has been moved aside.
+func SavedVersion(path string) (string, error) {
+	entries, err := readTree(path, nil, nil, "")
+	if err != nil {
+		return "", err
+	}
+	if len(entries) != 1 || entries[0].mode.IsDir() {
+		return "", fmt.Errorf("the backed up file at %s became a folder", path)
+	}
+	return entries[0].version(), nil
+}
+
+func (p Placer) SaveEdit(path, name string, skip func(string) bool) (SavedEdit, error) {
+	var saved []savedEntry
+	err := p.saveArchive(name, func(old []*zip.File) bool {
+		var err error
+		saved, err = readTree(path, skip, nil, "")
+		return err == nil && holdsCopy(old, name, saved)
+	}, func(writer *zip.Writer, name string) error {
+		var err error
+		saved, err = readTree(path, skip, writer, name)
+		return err
+	})
+	return SavedEdit{entries: saved, skip: skip}, err
+}
+
+func (p Placer) saveArchive(name string, savedAlready func([]*zip.File) bool, add func(*zip.Writer, string) error) error {
 	old, err := zip.OpenReader(p.Backup)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("the existing backup at %s can't be read: %w", p.Show(p.Backup), err)
@@ -490,8 +643,12 @@ func (p Placer) saveAs(path, name string, ownFiles bool) error {
 		}
 	}
 	defer closeOld()
-	if old != nil && holdsCopy(old.File, path, name) {
-		return nil
+	dest := name
+	if old != nil {
+		dest = freeName(name, old.File)
+		if dest != name && savedAlready(old.File) {
+			return nil
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(p.Backup), 0o700); err != nil {
 		return err
@@ -508,62 +665,15 @@ func (p Placer) saveAs(path, name string, ownFiles bool) error {
 		out.Close()
 		return err
 	}
-	var saved []string
 	if old != nil {
 		for _, item := range old.File {
-			saved = append(saved, item.Name)
 			if err := writer.Copy(item); err != nil {
 				return fail(err)
 			}
 		}
 	}
 	closeOld()
-	name = freeName(name, saved)
-	add := func(file, inside string, info fs.FileInfo) error {
-		header, err := zip.FileInfoHeader(info)
-		if err != nil {
-			return err
-		}
-		header.Name, header.Method = inside, zip.Deflate
-		entry, err := writer.CreateHeader(header)
-		if err != nil {
-			return err
-		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			target, err := os.Readlink(file)
-			if err != nil {
-				return err
-			}
-			_, err = io.WriteString(entry, target)
-			return err
-		}
-		data, err := os.ReadFile(file)
-		if err != nil {
-			return err
-		}
-		_, err = entry.Write(data)
-		return err
-	}
-	err = filepath.Walk(path, func(file string, info fs.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if ownFiles && file != path && info.Name() != ".git" && Ignored(info.Name()) {
-			if info.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		inside := name
-		if rel, _ := filepath.Rel(path, file); rel != "." {
-			inside = name + "/" + filepath.ToSlash(rel)
-		}
-		if info.IsDir() {
-			_, err := writer.Create(inside + "/")
-			return err
-		}
-		return add(file, inside, info)
-	})
+	err = add(writer, dest)
 	if err != nil {
 		return fail(err)
 	}
@@ -575,6 +685,90 @@ func (p Placer) saveAs(path, name string, ownFiles bool) error {
 		return err
 	}
 	return os.Rename(partial, p.Backup)
+}
+
+// Keep one digest per entry so a batch needn't keep whole skills in memory.
+func readTree(path string, skip func(string) bool, writer *zip.Writer, name string) ([]savedEntry, error) {
+	var entries []savedEntry
+	err := filepath.Walk(path, func(file string, info fs.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if skip != nil && file != path && skip(file) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		suffix := ""
+		if rel, _ := filepath.Rel(path, file); rel != "." {
+			suffix = "/" + filepath.ToSlash(rel)
+		}
+		var data []byte
+		switch {
+		case info.IsDir():
+			suffix += "/"
+		case info.Mode()&fs.ModeSymlink != 0:
+			var target string
+			target, err = os.Readlink(file)
+			data = []byte(target)
+		default:
+			data, err = readRegularFile(file, info)
+		}
+		if err != nil {
+			return err
+		}
+		entries = append(entries, savedEntry{suffix, info.Mode(), sha256.Sum256(data)})
+		if writer == nil {
+			return nil
+		}
+		header, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		header.Name, header.Method = name+suffix, zip.Deflate
+		entry, err := writer.CreateHeader(header)
+		if err != nil || info.IsDir() {
+			return err
+		}
+		_, err = entry.Write(data)
+		return err
+	})
+	return entries, err
+}
+
+// ReadRegularFile rejects links and special files without waiting on a pipe.
+func ReadRegularFile(file string) ([]byte, error) {
+	info, err := os.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	return readRegularFile(file, info)
+}
+
+func readRegularFile(file string, info fs.FileInfo) ([]byte, error) {
+	if !info.Mode().IsRegular() {
+		kind := "special file"
+		if info.Mode()&fs.ModeNamedPipe != 0 {
+			kind = "named pipe"
+		}
+		return nil, fmt.Errorf("%s is a %s. Move it out of the folder and try again", file, kind)
+	}
+	// A pipe can replace the file after Lstat. Open without waiting for a writer,
+	// then check the open file before reading any bytes.
+	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, fmt.Errorf("%s changed while it was being opened. Try again", file)
+	}
+	return io.ReadAll(f)
 }
 
 // Unlink turns a link into a real copy of what it points at, so the path keeps working once
@@ -618,7 +812,7 @@ func copyTree(from, to string) error {
 			}
 			return os.Symlink(link, dest)
 		}
-		data, err := os.ReadFile(file)
+		data, err := readRegularFile(file, info)
 		if err != nil {
 			return err
 		}

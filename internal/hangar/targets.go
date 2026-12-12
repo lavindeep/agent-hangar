@@ -565,7 +565,7 @@ func (d *Hangar) unread(l local) (map[string][]string, error) {
 		}
 		checked[item] = true
 		imported := false
-		if record, err := os.ReadFile(filepath.Join(d.libraryPath(item), sourceFile)); err == nil && strings.HasPrefix(item, "skills/") {
+		if record, err := place.ReadRegularFile(filepath.Join(d.libraryPath(item), sourceFile)); err == nil && strings.HasPrefix(item, "skills/") {
 			accepted, _ := d.show(head, item+"/"+sourceFile)
 			imported = !bytes.Equal(record, accepted)
 		}

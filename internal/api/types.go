@@ -16,6 +16,12 @@ type Overview struct {
 	History   []HistoryEntry `json:"history"`
 }
 
+// LinkImport identifies the skill even when a sync finds several new skills at once.
+type LinkImport struct {
+	Overview
+	ImportedSkill string `json:"importedSkill"`
+}
+
 type Machine struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
@@ -25,7 +31,6 @@ type Machine struct {
 	Head     string    `json:"head"`
 	Behind   bool      `json:"behind"`
 	Version  string    `json:"version"`
-	Tag      int       `json:"tag"`
 	Targets  []Target  `json:"targets"`
 	Problems []string  `json:"problems"`
 	// Kept lists library paths of files this machine keeps to itself.
@@ -45,6 +50,8 @@ type Target struct {
 	Instructions *string  `json:"instructions"`
 	Skills       []string `json:"skills"`
 	Agents       []string `json:"agents"`
+	// BlockedDirs lists "skills" or "agents" where Hangar can't place new links.
+	BlockedDirs []string `json:"blockedDirs,omitempty"`
 	// Own lists library paths of the items this target reads a copy of its own of: one that
 	// waits for a decision, one kept on this machine, or one that matches what the library has.
 	// Null in a report from an older version. Kept lists those this machine keeps.
@@ -73,13 +80,24 @@ type Change struct {
 	LiveOn    []string     `json:"liveOn"`
 	// Next lists the targets on the same machine that hold other versions of the item.
 	// Each comes back as a change of its own once this one is decided.
-	Next    []string `json:"next"`
-	Reaches []string `json:"reaches"`
-	Request *string  `json:"request"`
+	Next []string `json:"next"`
+	// Reaches names other machines. LocalTargets names additional tools on the
+	// originating machine, excluding those already reading this copy.
+	Reaches      []string `json:"reaches"`
+	LocalTargets []string `json:"localTargets"`
+	Request      *string  `json:"request"`
 	// Version identifies the content this change holds right now and the library's copy it
 	// is compared with. Sending it back with a decision makes sure the decision lands on
 	// what the owner looked at. Its first part is "deleted" when the machine removed the item.
 	Version string `json:"version"`
+	// Comparison groups matching local copies for display. Never use it for a decision.
+	Comparison string `json:"comparison,omitempty"`
+	// Incomplete means the uploaded copy omits files needed to compare local copies.
+	Incomplete bool `json:"incomplete,omitempty"`
+	// Unverified means an older report could not confirm that the folder was complete.
+	Unverified bool `json:"unverified,omitempty"`
+	// Unassigned lists tools that would lose their own copy without getting the library's.
+	Unassigned []string `json:"unassigned,omitempty"`
 }
 
 type Check struct {
@@ -142,13 +160,25 @@ type HistoryEntry struct {
 	Machine    *string   `json:"machine"`
 	Items      []string  `json:"items"`
 	Kind       string    `json:"kind"`
+	RollbackOf string    `json:"rollbackOf,omitempty"`
 	RolledBack bool      `json:"rolledBack"`
 	// First is the commit that started the library. It can't be rolled back.
 	First bool `json:"first"`
 }
 
 type Diff struct {
-	Files []DiffFile `json:"files"`
+	Instructions    *RuleChange  `json:"instructions,omitempty"`
+	AdditionalRules []RuleChange `json:"additionalRules,omitempty"`
+	Files           []DiffFile   `json:"files"`
+}
+
+// RuleChange describes one explicit rule. A nil file means the rule was absent.
+type RuleChange struct {
+	Target string  `json:"target"`
+	Before *string `json:"before"`
+	After  *string `json:"after"`
+	// The file a target inherited on the side without an explicit rule. Empty means no file.
+	Inherited *string `json:"inherited,omitempty"`
 }
 
 type DiffFile struct {
@@ -174,4 +204,19 @@ type Error struct {
 // to do on Windows. The dashboard doesn't use it.
 type Self struct {
 	Self string `json:"self"`
+}
+
+// Dashboard describes the serving machine only. It never includes pairing credentials.
+type Dashboard struct {
+	LibraryDir string         `json:"libraryDir"`
+	Backup     string         `json:"backup"`
+	BackedUpAt *time.Time     `json:"backedUpAt"`
+	Shared     bool           `json:"shared"`
+	Devices    []PairedDevice `json:"devices"`
+}
+
+type PairedDevice struct {
+	Current bool      `json:"current"`
+	Name    string    `json:"name"`
+	Paired  time.Time `json:"paired"`
 }

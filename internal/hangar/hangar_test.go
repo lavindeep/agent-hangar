@@ -454,6 +454,10 @@ func TestSomethingThatLooksLikeASecretNeverLeavesTheMachine(t *testing.T) {
 	}
 	mustNotBeUploaded := func() {
 		t.Helper()
+		detail := firstFailure(pendingItem{Checks: a.changes()[id].Checks})
+		if !strings.Contains(detail, "Remove the possible secret on "+a.Name()) || strings.Contains(detail, key) {
+			t.Errorf("the warning must name the machine without showing the key")
+		}
 		refs := run(t, w.remote, "git", "for-each-ref", "--format=%(refname)")
 		for _, ref := range strings.Fields(refs) {
 			if out, _ := exec.Command("git", "-C", w.remote, "grep", "-c", key, ref).CombinedOutput(); strings.TrimSpace(string(out)) != "" {

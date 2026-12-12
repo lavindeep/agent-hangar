@@ -14,8 +14,8 @@ const buttonLooks = {
 };
 
 const buttonSizes = {
-  sm: "h-8 gap-1.5 rounded-md px-2.5 text-sm",
-  md: "h-9 gap-2 rounded-md px-3.5 max-sm:h-10",
+  sm: "h-8 gap-1.5 rounded-md px-2.5 text-sm max-lg:min-h-11",
+  md: "h-9 gap-2 rounded-md px-3.5 max-lg:min-h-11",
 };
 
 /**
@@ -114,7 +114,7 @@ export function IconButton({
           if (!disabled) onClick?.(event);
         }}
         className={cx(
-          "inline-grid size-8 shrink-0 place-items-center rounded-md text-muted transition-colors duration-150 max-lg:size-10",
+          "inline-grid size-8 shrink-0 place-items-center rounded-md text-muted transition-colors duration-150 max-lg:size-11",
           disabled ? "cursor-not-allowed opacity-45" : "hover:bg-hover hover:text-fg focus-visible:text-fg",
           className,
         )}
@@ -128,7 +128,7 @@ export function IconButton({
 }
 
 export const fieldLook =
-  "h-9 rounded-md border border-line-strong bg-raised px-3 text-fg shadow-(--shadow-card) transition-colors placeholder:text-faint hover:border-faint/60 max-sm:h-10";
+  "h-9 rounded-md border border-line-strong bg-raised px-3 text-fg shadow-(--shadow-card) transition-colors placeholder:text-faint hover:border-faint/60 max-lg:min-h-11";
 
 /** "3 hours ago", with the exact time on hover, unless a `plain` one sits in a control whose tip gives it. */
 export function Ago({ at, short, plain, className }: { at: string; short?: boolean; plain?: boolean; className?: string }) {
@@ -258,7 +258,11 @@ export function Dialog({
   useEffect(() => {
     opener.current ??= document.activeElement;
     const dialog = ref.current;
-    if (dialog && !dialog.open) dialog.showModal();
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+      // Keep a second Enter from choosing the first option in a decision dialog.
+      dialog.querySelector("h2")?.focus({ preventScroll: true });
+    }
     // Closing by a button unmounts the dialog, so focus goes back to what opened it by hand.
     return () => {
       const back = opener.current;
@@ -280,7 +284,7 @@ export function Dialog({
       )}
     >
       <div className="flex max-h-[calc(100dvh-2rem)] flex-col">
-        <h2 id={titleId} className="px-5 pt-5 text-lg font-semibold [overflow-wrap:anywhere]">
+        <h2 id={titleId} tabIndex={-1} className="px-5 pt-5 outline-none text-lg font-semibold [overflow-wrap:anywhere]">
           {title}
         </h2>
         {children}
@@ -488,24 +492,26 @@ export function Confirm({
   onCancel: () => void;
   children: ReactNode;
 }) {
-  const { busy } = useHangar();
+  const { busy, offline } = useHangar();
   const bodyId = useId();
   // Another action, such as a check, may be running; only this dialog's own keeps it open.
   const [sent, setSent] = useState(false);
   const sending = busy && sent;
   return (
     <Dialog title={title} onClose={onCancel} locked={sending} describedBy={bodyId}>
-      <div id={bodyId} className="space-y-3 px-5 pt-2 text-muted [overflow-wrap:anywhere]">
+      <div id={bodyId} className="space-y-3 overflow-y-auto px-5 pt-2 text-muted [overflow-wrap:anywhere]">
         {children}
+        {offline && <p role="alert" className="text-warn">Wait for Hangar to reconnect before confirming.</p>}
       </div>
-      <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-line bg-bg/50 px-5 py-3.5">
+      <div className="mt-5 flex shrink-0 flex-wrap items-stretch justify-end gap-2 border-t border-line px-5 py-3.5 max-[360px]:[&>button]:flex-auto">
         {/* Once sent, the action can't be called back, so Cancel waits for it. */}
-        <Button disabled={sending} onClick={onCancel}>
+        <Button className="h-auto! min-h-11" disabled={sending} onClick={onCancel}>
           Cancel
         </Button>
         <Button
           look="primary"
-          disabled={busy}
+          className="h-auto! min-h-9 max-w-full py-2 whitespace-normal! [overflow-wrap:anywhere]"
+          disabled={busy || offline}
           onClick={() => {
             setSent(true);
             onConfirm();

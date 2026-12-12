@@ -2,6 +2,7 @@ package hangar
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -156,7 +157,17 @@ func (d *Hangar) Overview() api.Overview {
 // ReadOverview lets the CLI distinguish an empty list from a Git read failure.
 // The dashboard can still show the saved machine reports while Git is down.
 func (d *Hangar) ReadOverview() (api.Overview, error) {
-	head, headErr := d.readHead()
+	return d.overviewAt("", nil)
+}
+
+// Before a decision, use the just-fetched library and the current local
+// files. The history and file browser aren't needed to recheck recipients.
+func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
+	review := head != ""
+	var headErr error
+	if !review {
+		head, headErr = d.readHead()
+	}
 	lib, acceptedErr := d.accepted(head)
 	l, localErr := d.checkedLocal()
 	states, queue, reportErr := d.states()
@@ -164,11 +175,26 @@ func (d *Hangar) ReadOverview() (api.Overview, error) {
 		Self: d.id.ID, Repo: cleanURL(d.id.Repo), Mode: lib.Manifest.Mode, Head: short(head),
 		CheckedAt: l.CheckedAt, Machines: []api.Machine{}, Changes: []api.Change{},
 	}
+	// Older reports can borrow a comparison digest from an exact copy of the same item.
+	comparisons := map[string]string{}
+	copies := map[string]int{}
+	skipped := map[string]string{}
 	for index, state := range states {
+		if own != nil && state.ID == d.id.ID {
+			state = own.State
+		}
+		for _, p := range state.Pending {
+			if p.Origin == "found" && !p.Held && !p.Incomplete {
+				copies[p.Item]++
+			}
+			if !p.Held && !p.Incomplete && p.Comparison != "" {
+				comparisons[p.Item+"@"+p.Version] = p.Comparison
+			}
+		}
 		// A report written by another version may leave lists out. The dashboard expects lists.
 		targets := []api.Target{}
 		for _, t := range state.Targets {
-			// Own stays missing in an older report, which names a tool's own files only by its waiting changes.
+			// A missing Own distinguishes older reports from tools with no local copies.
 			t.Skills, t.Agents, t.Kept = orEmpty(t.Skills), orEmpty(t.Agents), orEmpty(t.Kept)
 			targets = append(targets, t)
 		}
@@ -179,12 +205,16 @@ func (d *Hangar) ReadOverview() (api.Overview, error) {
 		states[index] = state
 		out.Machines = append(out.Machines, api.Machine{
 			ID: state.ID, Name: state.Name, OS: state.OS, Self: state.ID == d.id.ID, SeenAt: state.SeenAt,
-			Head: short(state.Head), Behind: state.Head != head, Version: state.Hangar, Tag: index % 6,
+			Head: short(state.Head), Behind: state.Head != head, Version: state.Hangar,
 			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept), Offered: offered(state, queue[state.ID]),
 			LeftAlone: orEmpty(state.LeftAlone),
 		})
 	}
-	origin, originErr := d.repo.Run("rev-parse", "--verify", originRef+"^{commit}")
+	origin := head
+	var originErr error
+	if !review {
+		origin, originErr = d.repo.Run("rev-parse", "--verify", originRef+"^{commit}")
+	}
 	if originErr != nil {
 		originErr = fmt.Errorf("couldn't read %s: %w. Run hangar sync to refresh it", originRef, originErr)
 	}
@@ -200,25 +230,46 @@ func (d *Hangar) ReadOverview() (api.Overview, error) {
 		for _, req := range queue[state.ID] {
 			requests[req.Item+"@"+req.Version] = req.Action
 		}
-		_, took, err := d.readTaken(state.ID, state.Head, origin)
+		took, err := d.readTaken(state.ID, state.Head, origin)
 		if err != nil {
 			reportErr = errors.Join(reportErr, err)
 		}
 		for _, p := range state.Pending {
-			// A report can be a minute old, or older when its machine is off. A change the
-			// library holds, or took since that report, no longer waits.
 			current := versions[p.Item]
-			if !p.Held && originErr == nil && (current == p.Version || (current == "" && p.Version == "deleted") || took[p.Item+"@"+p.Version]) {
-				continue
+			offer := p.Item + "@" + p.Version
+			legacy := p.Origin == "found" && !p.Held && !p.Incomplete && p.Comparison == ""
+			unverified := legacy && strings.HasPrefix(p.Item, "skills/")
+			if legacy && copies[p.Item] > 1 {
+				if _, known := comparisons[offer]; !known {
+					source := pendingRef(state.ID)
+					if state.ID == d.id.ID {
+						source = state.Snapshot
+					}
+					comparisons[offer] = d.snapshotComparison(source, p)
+				}
+				p.Comparison = comparisons[offer]
 			}
 			if originErr == nil {
 				p.InLibrary = current != ""
+				// A snapshot that skipped local entries can match the library even
+				// though the machine still has its own copy after sync.
+				if !p.Held && !p.Incomplete && !unverified && requests[offer] == "" {
+					if current == p.Version || (current == "" && p.Version == "deleted") || took.offers[offer] {
+						continue
+					}
+					// The machine will link a text match at its next sync, unless
+					// it has an explicit request to carry out first.
+					if p.Origin == "found" && p.Comparison != "" && took.comparisons[p.Item+"@"+current] == p.Comparison {
+						continue
+					}
+				}
 			}
 			kind, name := kindOf(p.Item)
 			change := api.Change{
 				ID: ChangeID(state.ID, p.Item), Machine: state.ID, Item: p.Item, Kind: kind, Name: name,
 				Origin: p.Origin, InLibrary: p.InLibrary, Files: p.Files, Since: p.Since, Held: p.Held,
-				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Next: orEmpty(p.Next), Version: offerVersion(p.Version, current),
+				Checks: append([]api.Check{}, p.Checks...), LiveOn: orEmpty(p.LiveOn), Next: orEmpty(p.Next),
+				Version: offerVersion(p.Version, current), Comparison: p.Comparison, Incomplete: p.Incomplete, Unverified: unverified,
 			}
 			if change.Files == nil {
 				change.Files = []api.FileChange{}
@@ -235,12 +286,26 @@ func (d *Hangar) ReadOverview() (api.Overview, error) {
 				}
 				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false, Detail: detail})
 			}
-			if action, sent := requests[p.Item+"@"+p.Version]; sent {
+			if action, sent := requests[offer]; sent {
 				change.Request = &action
 			}
-			change.Reaches = reaches(states, state.ID, p, kind, name, lib.Manifest)
+			if p.Skipped != "" {
+				skipped[change.ID] = p.Skipped
+			}
 			out.Changes = append(out.Changes, change)
 		}
+	}
+	previewDelivery(&out, lib.Manifest)
+	for i := range out.Changes {
+		c := &out.Changes[i]
+		// Keep the file versions first for diffs and matching copies. A
+		// decision also names the tools and machines the owner reviewed.
+		data, _ := json.Marshal([]any{c.Origin, c.LiveOn, c.Next, c.Reaches, c.LocalTargets, c.Unassigned,
+			c.Held, c.Stale, c.Request, c.Incomplete, c.Unverified, skipped[c.ID]})
+		c.Version += fmt.Sprintf(":%x", sha256.Sum256(data))
+	}
+	if review {
+		return out, errors.Join(reportErr, acceptedErr, localErr)
 	}
 	var libraryErr, historyErr error
 	out.Library, libraryErr = d.library(head, lib, states)
@@ -251,44 +316,117 @@ func (d *Hangar) ReadOverview() (api.Overview, error) {
 	return out, errors.Join(reportErr, originErr, acceptedErr, libraryErr, historyErr)
 }
 
-// reaches lists the other machines that get a change once it is accepted. An item already
-// in the library goes where the library sends it, whether or not a machine has synced since.
-func reaches(states []machineState, from string, p pendingItem, kind, name string, m manifest.Manifest) []string {
-	out := []string{}
-	for _, state := range states {
-		if state.ID == from {
-			continue
+// A machine's own file blocks only the tool reading it. An edit in its
+// library clone blocks updates for every tool there, but not link removal.
+func previewDelivery(out *api.Overview, m manifest.Manifest) {
+	pending := make(map[string]*api.Change, len(out.Changes))
+	for i := range out.Changes {
+		c := &out.Changes[i]
+		pending[c.ID] = c
+	}
+	for i := range out.Changes {
+		c := &out.Changes[i]
+		c.Reaches, c.LocalTargets, c.Unassigned = []string{}, []string{}, nil
+		deleting := strings.HasPrefix(c.Version, "deleted:")
+		linked := c.Kind != "settings" && c.Kind != "manifest"
+		reads := func(t api.Target) bool {
+			switch c.Kind {
+			case "instructions":
+				return t.Instructions != nil && *t.Instructions == c.Name
+			case "skill":
+				return slices.Contains(t.Skills, c.Name)
+			case "agent":
+				return slices.Contains(t.Agents, c.Name)
+			}
+			return false
 		}
-		gets := false
-		for _, t := range state.Targets {
-			ref := manifest.Target{ID: t.ID, Machine: state.ID, Tool: tools.Tool(t.Tool)}
-			switch {
-			case kind == "manifest":
-				gets = true
-			case kind == "settings":
-				// applySettings reads only these two names, each in its own tool.
-				gets = gets || (name == "claude.json" && t.Tool == string(tools.Claude)) || (name == "codex.toml" && t.Tool == string(tools.Codex))
-			case !p.InLibrary && kind == "instructions":
-				// With no default yet, a found default.md becomes everyone's. Any other stays
-				// with the targets it was found on until the owner assigns it.
-				gets = gets || (p.Origin == "found" && m.Instructions.Default == "" && name == "default.md")
-			case !p.InLibrary:
-				// New to the library, so it goes wherever its kind can go.
-				gets = gets || kind != "agent" || t.Tool == string(tools.Claude)
-			case kind == "instructions":
-				file, _ := m.InstructionsFor(ref)
-				gets = gets || file == name
-			case kind == "skill":
-				gets = gets || manifest.Matches(m.Skills[name].Only, ref)
-			case kind == "agent":
-				gets = gets || (t.Tool == string(tools.Claude) && manifest.Matches(m.Agents[name].Only, ref))
+		for _, machine := range out.Machines {
+			here := machine.ID == c.Machine
+			if here && c.Origin == "found" && c.InLibrary {
+				for _, t := range machine.Targets {
+					if slices.Contains(c.LiveOn, t.ID) && !reads(t) && !receives(*c, machine.ID, t, m) {
+						c.Unassigned = append(c.Unassigned, t.ID)
+					}
+				}
+			}
+			if c.Held || c.Request != nil {
+				continue
+			}
+			if here && deleting {
+				continue
+			}
+			if deleting && linked {
+				if slices.ContainsFunc(machine.Targets, reads) {
+					c.Reaches = append(c.Reaches, machine.ID)
+				}
+				continue
+			}
+			other := pending[ChangeID(machine.ID, c.Item)]
+			if !here && other != nil && other.Origin == "edit" && (other.Held || other.Version != c.Version) {
+				continue
+			}
+			for _, t := range machine.Targets {
+				if here && slices.Contains(c.LiveOn, t.ID) {
+					continue
+				}
+				// An existing link can reach the library outside the assignment rules.
+				reader := reads(t)
+				if !reader && !receives(*c, machine.ID, t, m) {
+					continue
+				}
+				if !reader && linked {
+					blocks := func(item string) bool {
+						return item == c.Item || (c.Kind == "instructions" && strings.HasPrefix(item, "instructions/"))
+					}
+					own := slices.ContainsFunc(t.Own, blocks)
+					if t.Own == nil {
+						// Older reports don't say which tool keeps the file.
+						if slices.ContainsFunc(machine.Kept, blocks) {
+							continue
+						}
+						own = other != nil && other.Origin == "found" && (slices.Contains(other.LiveOn, t.ID) || slices.Contains(other.Next, t.ID))
+					}
+					if own {
+						if other == nil || other.Held || other.Incomplete || other.Unverified || other.Request != nil || !slices.Contains(other.LiveOn, t.ID) {
+							continue
+						}
+						if other.Version != c.Version && (c.Comparison == "" || c.Comparison != other.Comparison) {
+							continue
+						}
+					}
+				}
+				if here {
+					c.LocalTargets = append(c.LocalTargets, t.ID)
+				} else {
+					c.Reaches = append(c.Reaches, machine.ID)
+					break
+				}
 			}
 		}
-		if gets {
-			out = append(out, state.ID)
-		}
 	}
-	return out
+}
+
+// Preview the assignment after acceptance, including rules made before a
+// file was removed and tools that haven't synced yet.
+func receives(c api.Change, machine string, t api.Target, m manifest.Manifest) bool {
+	ref := manifest.Target{ID: t.ID, Machine: machine, Tool: tools.Tool(t.Tool)}
+	switch c.Kind {
+	case "manifest":
+		return machine != c.Machine
+	case "settings":
+		return c.Name == "claude.json" && ref.Tool == tools.Claude || c.Name == "codex.toml" && ref.Tool == tools.Codex
+	case "instructions":
+		if !c.InLibrary && c.Origin == "found" && m.Instructions.Default == "" && c.Name == "default.md" {
+			m.Instructions.Default = c.Name
+		}
+		file, _ := m.InstructionsFor(ref)
+		return file == c.Name
+	case "skill":
+		return !slices.Contains(t.BlockedDirs, "skills") && manifest.Matches(m.Skills[c.Name].Only, ref)
+	case "agent":
+		return ref.Tool == tools.Claude && !slices.Contains(t.BlockedDirs, "agents") && manifest.Matches(m.Agents[c.Name].Only, ref)
+	}
+	return false
 }
 
 // cleanURL removes what could be a secret from an address. An ssh address keeps its user name,
@@ -463,8 +601,9 @@ func (d *Hangar) history(head string) ([]api.HistoryEntry, error) {
 		}
 		// Newer commits come first, so a rollback that was itself rolled back is known by
 		// now, and the change it undid is in effect again.
-		if target := strings.TrimSpace(fields[6]); target != "" && !rolledBack[fields[0]] {
-			rolledBack[target] = true
+		entry.RollbackOf = strings.TrimSpace(fields[6])
+		if entry.RollbackOf != "" && !rolledBack[entry.Commit] {
+			rolledBack[entry.RollbackOf] = true
 		}
 		seen := map[string]bool{}
 		for _, path := range strings.Split(strings.TrimSpace(fields[8]), "\n") {
@@ -490,7 +629,7 @@ func offerVersion(offered, library string) string { return offered + ":" + libra
 // refuses when the change holds another, so the diff shown always matches what a decision sends.
 func (d *Hangar) ChangeDiff(id, version string) (api.Diff, error) {
 	diff, current, err := d.Offered(id)
-	if err == nil && version != "" && version != current {
+	if err == nil && version != "" && version != current && !strings.HasPrefix(version, current+":") {
 		return api.Diff{}, errors.New("this change moved on since it was listed. It shows again after the next sync")
 	}
 	return diff, err
@@ -548,7 +687,99 @@ func (d *Hangar) HistoryDiff(commit string) (api.Diff, error) {
 	if parent == "" {
 		parent = "4b825dc642cb6eb9a060e54bf8d69288fbee4904" // git's empty tree
 	}
-	return d.diff(parent, full, "")
+	diff, err := d.diff(parent, full, "")
+	if err == nil && len(diff.Files) == 1 && diff.Files[0].Path == manifest.File {
+		from, to := parent+":"+manifest.File, full+":"+manifest.File
+		files, err := d.repo.Blobs([]string{from, to})
+		if err != nil {
+			return diff, err
+		}
+		if rules := changedRules(files[from], files[to]); len(rules) > 0 {
+			diff.Instructions, diff.AdditionalRules = &rules[0], rules[1:]
+		}
+	}
+	return diff, err
+}
+
+// Read both versions. A patch may leave out the section heading that identifies a rule.
+func changedRules(from, to []byte) []api.RuleChange {
+	before, err := manifest.Parse(from)
+	if err != nil {
+		return nil
+	}
+	after, err := manifest.Parse(to)
+	if err != nil {
+		return nil
+	}
+
+	// The dashboard substitutes the rule summary for the manifest diff.
+	// Do so only when these rules explain every byte that would change.
+	onlyRules := before
+	onlyRules.Instructions = after.Instructions
+	if !bytes.Equal(before.Encode(), from) || !bytes.Equal(onlyRules.Encode(), to) {
+		return nil
+	}
+
+	var changes []api.RuleChange
+	add := func(key, a, b string) {
+		if a == b {
+			return
+		}
+		change := api.RuleChange{Target: key}
+		if a != "" {
+			change.Before = &a
+		}
+		if b != "" {
+			change.After = &b
+		}
+		if id, ok := strings.CutPrefix(key, "target:"); ok && (a == "" || b == "") {
+			inherited := before
+			if b == "" {
+				inherited = after
+			}
+			change.Inherited = inheritedInstructions(inherited, id)
+		}
+		changes = append(changes, change)
+	}
+
+	addScope := func(prefix string, old, next map[string]string) {
+		keys := map[string]bool{}
+		for key := range old {
+			keys[key] = true
+		}
+		for key := range next {
+			keys[key] = true
+		}
+		for _, key := range sortedKeys(keys) {
+			add(prefix+key, old[key], next[key])
+		}
+	}
+
+	// Show the broad rule before any exceptions saved with it.
+	a, b := before.Instructions, after.Instructions
+	add("default", a.Default, b.Default)
+	addScope("tool:", a.Tool, b.Tool)
+	addScope("machine:", a.Machine, b.Machine)
+	addScope("target:", a.Target, b.Target)
+	return changes
+}
+
+// Standard and extra installs use machine/tool and machine/tool.slug, even after a
+// machine stops reporting. Resolve against the manifest at the time of the change.
+func inheritedInstructions(m manifest.Manifest, id string) *string {
+	machine, install, ok := strings.Cut(id, "/")
+	tool, name, extra := strings.Cut(install, ".")
+	if !ok || machine == "" || (extra && (name == "" || slug(name) != name)) {
+		return nil
+	}
+	if _, known := tools.For(tools.Tool(tool)); !known {
+		return nil
+	}
+	file, err := m.InstructionsFor(manifest.Target{ID: id, Machine: machine, Tool: tools.Tool(tool)})
+	if err != nil {
+		return nil
+	}
+	return &file
 }
 
 func (d *Hangar) diff(from, to, path string) (api.Diff, error) {
@@ -613,4 +844,17 @@ func (d *Hangar) File(path string) (api.FileContent, error) {
 		return api.FileContent{Path: path, Binary: true}, nil
 	}
 	return api.FileContent{Path: path, Content: string(data)}, nil
+}
+
+// DashboardFiles describes local storage without opening the backup or publishing its path.
+func (d *Hangar) DashboardFiles() (api.Dashboard, error) {
+	info := api.Dashboard{LibraryDir: d.placer.Show(d.repo.Dir), Backup: d.placer.Show(d.placer.Backup), Devices: []api.PairedDevice{}}
+	file, err := os.Stat(d.placer.Backup)
+	if err == nil {
+		at := file.ModTime()
+		info.BackedUpAt = &at
+	} else if !os.IsNotExist(err) {
+		return api.Dashboard{}, fmt.Errorf("couldn't check the backup: %w", err)
+	}
+	return info, nil
 }

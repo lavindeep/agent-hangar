@@ -7,6 +7,7 @@ import { href } from "./lib/hangar";
 import "./index.css";
 
 // The bare address shows Changes; naming it keeps Back and same-page links exact.
+history.scrollRestoration = "manual";
 if (!location.hash) history.replaceState(null, "", href("changes"));
 
 const root = document.getElementById("root");

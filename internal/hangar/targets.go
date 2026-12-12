@@ -177,6 +177,7 @@ type placement struct {
 	Instructions string
 	Skills       []string
 	Agents       []string
+	BlockedDirs  []string
 	// Own lists the items this target reads a copy of its own of, not the library's. Kept lists
 	// those this machine keeps.
 	Own  []string
@@ -281,7 +282,9 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	readsLibrary := func(t target, placed *[]string, root, file string) bool {
 		name, found := fromLibrary(root, file)
 		if found && readable(file) {
-			count(t, placed, root+"/"+name, strings.TrimSuffix(name, ".md"))
+			item := root + "/" + name
+			_, limitName := kindOf(item)
+			count(t, placed, item, limitName)
 		}
 		return found
 	}
@@ -438,7 +441,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			}
 		} else if d.placer.Owns(dest) {
 			os.Remove(dest)
-		} else if ownFile(dest, dest) && !blank(dest) {
+		} else if ownFile(dest, dest) {
 			if name, found := fromLibrary("instructions", dest); found {
 				p.Instructions = name // a link of the owner's into the library
 			}
@@ -448,8 +451,9 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				named = resolved
 			}
 			item := d.proposeInstructions(lib, l, t, named, result.Found)
-			if err != nil {
-				own(item, t, dest) // which file this tool gets is the owner's to settle first
+			// A blank file still blocks delivery, but has nothing to offer.
+			if err != nil || blank(dest) {
+				own(item, t, dest)
 			} else {
 				addFound(item, dest, false, t)
 			}
@@ -471,6 +475,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				continue
 			}
 			if blocked := d.placer.ForeignParent(t.Dir, filepath.Join(group.dir, "x")); blocked != "" {
+				p.BlockedDirs = append(p.BlockedDirs, group.root)
 				problem("%s links to %s, so Agent Hangar won't write into it.", d.placer.Show(blocked), place.LinkTarget(blocked))
 				// The tool still reads what is in there.
 				entries, _ := os.ReadDir(group.dir)
@@ -491,14 +496,15 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			}
 			wanted := map[string]bool{}
 			for _, name := range sortedKeys(group.names) {
-				limitName := strings.TrimSuffix(name, ".md")
+				item := group.root + "/" + name
+				_, limitName := kindOf(item)
 				if !manifest.Matches(group.limits[limitName].Only, ref) {
 					continue
 				}
 				wanted[name] = true
 				dest := filepath.Join(group.dir, name)
-				if link(t, dest, group.root+"/"+name) {
-					count(t, group.placed, group.root+"/"+name, limitName)
+				if link(t, dest, item) {
+					count(t, group.placed, item, limitName)
 				} else if group.isFolder {
 					readsLibrary(t, group.placed, group.root, filepath.Join(dest, "SKILL.md"))
 				} else {

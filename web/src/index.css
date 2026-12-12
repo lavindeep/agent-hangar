@@ -2,14 +2,9 @@
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 
-/*
-  Tokens. Neutral greys like the coding tools this sits beside, one blue for focus and
-  selection, and three status colours: green in step, amber waits for you, red failed.
-  Diff lines keep their own green and red washes. Machine colours are paint: the same in
-  light and dark.
-*/
-/* Tall enough (576px) to pin the sidebar's ends and scroll only its machines list. */
-@custom-variant tall (@media (height >= 36rem));
+/* Neutral controls leave colour for status, warnings and diffs. */
+/* Tall enough (600px) to pin the sidebar's ends and scroll only its machines list. */
+@custom-variant tall (@media (height >= 37.5rem));
 
 @theme static {
   --color-*: initial;
@@ -18,15 +13,15 @@
   --color-raised: #ffffff;
   --color-segment: #ffffff;
   --color-segment-ring: var(--color-line);
-  --color-hover: rgb(24 24 27 / 0.045);
-  --color-selected: rgb(24 24 27 / 0.07);
+  --color-hover: rgb(24 24 27 / 0.028);
+  --color-selected: rgb(24 24 27 / 0.112);
   --color-line: #e4e4e8;
   --color-line-strong: #d1d1d6;
   --color-fg: #18181b;
+  --color-accent: var(--color-fg);
+  --color-accent-wash: var(--color-selected);
   --color-muted: #55555e;
   --color-faint: #67676f;
-  --color-accent: #2f6fe0;
-  --color-accent-wash: rgb(47 111 224 / 0.1);
   --color-ok: #137333;
   --color-ok-wash: rgb(19 115 51 / 0.1);
   --color-warn: #a34b08;
@@ -40,26 +35,22 @@
   --color-del: #b42318;
   --color-del-wash: #fdecea;
   --color-del-strong: #f9cfca;
-  --color-tag-0: #5b95e8;
-  --color-tag-1: #ee7d33;
-  --color-tag-2: #45ad72;
-  --color-tag-3: #e3699c;
-  --color-tag-4: #9683ea;
-  --color-tag-5: #2cafb8;
-
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, Menlo, Consolas, monospace;
 
-  --text-xs: 0.75rem;
+  --text-xs: 0.78125rem;
   --text-xs--line-height: 1rem;
-  --text-sm: 0.8125rem;
+  --text-sm: 0.875rem;
   --text-sm--line-height: 1.25rem;
-  --text-base: 0.875rem;
-  --text-base--line-height: 1.375rem;
-  --text-lg: 1rem;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.4375rem;
+  --text-lg: 1.0625rem;
   --text-lg--line-height: 1.5rem;
   --text-xl: 1.25rem;
   --text-xl--line-height: 1.75rem;
+
+  --text-caption: 0.8125rem;
+  --text-caption--line-height: 1.25rem;
 
   --radius-md: 0.5rem;
   --radius-lg: 0.75rem;
@@ -71,44 +62,56 @@
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: #0e0f11;
-    --color-panel: #131417;
-    --color-raised: #1a1b1f;
-    --color-segment: rgb(255 255 255 / 0.11);
-    --color-segment-ring: rgb(255 255 255 / 0.06);
-    --color-hover: rgb(255 255 255 / 0.045);
-    --color-selected: rgb(255 255 255 / 0.075);
-    --color-line: #232429;
-    --color-line-strong: #31333a;
-    --color-fg: #ececef;
-    --color-muted: #a3a3ad;
-    --color-faint: #8b8b95;
-    --color-accent: #6e9bff;
-    --color-accent-wash: rgb(110 155 255 / 0.14);
-    --color-ok: #4ade80;
-    --color-ok-wash: rgb(74 222 128 / 0.1);
-    --color-warn: #fbbf24;
-    --color-warn-wash: rgb(251 191 36 / 0.12);
-    --color-warn-wash-strong: rgb(251 191 36 / 0.2);
-    --color-bad: #f87171;
-    --color-bad-wash: rgb(248 113 113 / 0.12);
-    --color-add: #7ee2a0;
-    --color-add-wash: rgb(46 160 67 / 0.14);
-    --color-add-strong: rgb(46 160 67 / 0.32);
-    --color-del: #ffa198;
-    --color-del-wash: rgb(248 81 73 / 0.13);
-    --color-del-strong: rgb(248 81 73 / 0.3);
-    --shadow-card: 0 0 0 rgb(0 0 0 / 0);
-    --shadow-pop: 0 16px 40px -8px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.06);
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: #0e0f11;
+  --color-panel: #131417;
+  --color-raised: #1a1b1f;
+  --color-segment: rgb(255 255 255 / 0.13);
+  --color-segment-ring: rgb(255 255 255 / 0.06);
+  --color-hover: rgb(255 255 255 / 0.035);
+  --color-selected: rgb(255 255 255 / 0.11);
+  --color-line: #232429;
+  --color-line-strong: #31333a;
+  --color-fg: #ececef;
+  --color-muted: #a3a3ad;
+  --color-faint: #8b8b95;
+  --color-ok: #4ade80;
+  --color-ok-wash: rgb(74 222 128 / 0.1);
+  --color-warn: #fbbf24;
+  --color-warn-wash: rgb(251 191 36 / 0.12);
+  --color-warn-wash-strong: rgb(251 191 36 / 0.2);
+  --color-bad: #f87171;
+  --color-bad-wash: rgb(248 113 113 / 0.12);
+  --color-add: #7ee2a0;
+  --color-add-wash: rgb(46 160 67 / 0.14);
+  --color-add-strong: rgb(46 160 67 / 0.32);
+  --color-del: #ffa198;
+  --color-del-wash: rgb(248 81 73 / 0.13);
+  --color-del-strong: rgb(248 81 73 / 0.3);
+  --shadow-card: 0 0 0 rgb(0 0 0 / 0);
+  --shadow-pop: 0 16px 40px -8px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.06);
 }
 
 @layer base {
   :root {
-    color-scheme: light dark;
+    color-scheme: light;
+    --nav-room: 0px;
     accent-color: var(--color-accent);
+  }
+
+  :root[data-large] {
+    --text-xs: 0.875rem;
+    --text-xs--line-height: 1.25rem;
+    --text-caption: 0.9375rem;
+    --text-sm: 1rem;
+    --text-sm--line-height: 1.5rem;
+    --text-base: 1.0625rem;
+    --text-base--line-height: 1.625rem;
+    --text-lg: 1.1875rem;
+    --text-lg--line-height: 1.75rem;
+    --text-xl: 1.375rem;
+    --text-xl--line-height: 1.875rem;
   }
 
   /* The canvas too: a scrolling panel's rounded corners can leave canvas pixels unpainted. */
@@ -130,6 +133,62 @@
   :focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;
+  }
+
+  :is(input:not([type="checkbox"],[type="radio"]), select, textarea):focus-visible {
+    border-color: var(--color-muted);
+    outline: 1px solid var(--color-muted);
+    outline-offset: -1px;
+  }
+
+  /* The open row has a fill. Tab underlines a link without drawing a box around the row. */
+  a:focus-visible {
+    outline: none;
+  }
+
+  a:focus-visible:not(:has([data-link-name])),
+  a:focus-visible [data-link-name] {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+  }
+
+  .change-check {
+    width: 1rem;
+    height: 1rem;
+    flex-shrink: 0;
+    accent-color: var(--color-fg);
+    cursor: pointer;
+  }
+
+  .change-check:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  @media (forced-colors: none) {
+    .change-check {
+      appearance: none;
+      border: 1.5px solid var(--color-faint);
+      border-radius: 4px;
+    }
+    .change-check:is(:checked, :indeterminate) {
+      background-color: var(--color-fg);
+      border-color: transparent;
+    }
+    .change-check:checked::after, .change-check:indeterminate::after {
+      content: "";
+      display: block;
+      width: 0.55rem;
+      margin: 0.36rem auto 0;
+      border-bottom: 2px solid var(--color-panel);
+    }
+    .change-check:checked::after {
+      height: 0.32rem;
+      margin-top: 0.18rem;
+      border-left: 2px solid var(--color-panel);
+      transform: rotate(-45deg);
+    }
   }
 
   ::selection {
@@ -157,16 +216,19 @@
     scrolls; from lg up the panel does, so the room goes on whichever scrolls.
   */
   html {
-    scroll-padding-bottom: max(var(--toast-room, 0px), var(--selection-room, 0px));
-  }
-
-  /* From lg up the list scrolls on its own, under the bar of selected changes. */
-  [data-list] {
-    scroll-padding-bottom: var(--selection-room, 0px);
+    scroll-padding-bottom: max(var(--toast-room, 0px), calc(var(--nav-room) + var(--selection-room, 0px)));
   }
 
   /* Below lg the sticky phone bar covers the top 56px, so focus scrolls clear of it. */
   @media (width < 64rem) {
+    html:has([data-bar]) {
+      --nav-room: calc(3.875rem + env(safe-area-inset-bottom));
+    }
+
+    input:not([type="checkbox"], [type="radio"]), select, textarea {
+      font-size: max(1rem, var(--text-base)) !important;
+    }
+
     html {
       scroll-padding-top: 4.5rem;
       scrollbar-width: thin;
@@ -174,7 +236,7 @@
     }
 
     body {
-      padding-bottom: var(--toast-pad, 0px);
+      padding-bottom: max(0px, calc(var(--toast-pad, 0px) - var(--nav-room)));
     }
 
     /* The offline strip can join the bar while scrolling, so its room is kept from the start. */
@@ -183,8 +245,7 @@
     }
   }
 
-  /* The page holds still under the open phone menu or any other modal dialog. */
-  html:has(dialog[data-drawer][open], dialog:modal) {
+  html:has(dialog:modal) {
     overflow: hidden;
   }
 
@@ -275,112 +336,11 @@
     }
   }
 
-  /* Only what moves is captured; the rest of the page stays live under the overlay, which passes a
-     click made meanwhile to it. A page change moves the panel and its rows; the sidebar slide moves
-     the sidebar and holds the brand and the toggle still above it. */
-  html {
-    view-transition-name: none;
-  }
-
-  html:not(:active-view-transition-type(sidebar)) :is(aside, aside *, [data-bar] *),
-  html:active-view-transition-type(sidebar) :is(main, main [data-row]) {
-    view-transition-name: none !important;
-  }
-
-  ::view-transition {
-    pointer-events: none;
-  }
-
-  /* Below lg the page scrolls under the sticky bar, so a snapshot mustn't paint over it. */
-  @media (width < 64rem) {
-    ::view-transition {
-      clip-path: inset(57px 0 0 0);
-    }
-  }
-
-  /* The sidebar slides out over the panel and back in beside it. */
-  html:active-view-transition-type(sidebar)::view-transition-group(sidebar) {
-    z-index: 1;
-    animation: none;
-  }
-
-  html:active-view-transition-type(sidebar)::view-transition-old(sidebar) {
-    animation: 160ms ease-in both slide-out;
-  }
-
-  html:active-view-transition-type(sidebar)::view-transition-new(sidebar) {
-    animation: 200ms var(--ease-out) both slide-in;
-  }
-
-  /* An edge and a soft shadow, so the moving sheet reads as one, even in dark where it nearly
-     matches the panel. */
-  html:active-view-transition-type(sidebar)::view-transition-old(sidebar),
-  html:active-view-transition-type(sidebar)::view-transition-new(sidebar) {
-    box-shadow:
-      1px 0 0 var(--color-line-strong),
-      16px 0 32px -16px rgb(0 0 0 / 0.14);
-  }
-
-  @media (prefers-color-scheme: dark) {
-    html:active-view-transition-type(sidebar)::view-transition-old(sidebar),
-    html:active-view-transition-type(sidebar)::view-transition-new(sidebar) {
-      box-shadow:
-        1px 0 0 var(--color-line-strong),
-        16px 0 32px -16px rgb(0 0 0 / 0.35);
-    }
-  }
-
-  @keyframes slide-out {
-    to {
-      translate: -100% 0;
-    }
-  }
-
-  @keyframes slide-in {
-    from {
-      translate: -100% 0;
-    }
-  }
-
-  /* The brand and the toggle are in the same place in both layouts, so they stay put on top. */
-  html:active-view-transition-type(sidebar)::view-transition-group(brand),
-  html:active-view-transition-type(sidebar)::view-transition-group(toggle) {
-    z-index: 2;
-    animation: none;
-  }
-
-  html:active-view-transition-type(sidebar)::view-transition-new(brand),
-  html:active-view-transition-type(sidebar)::view-transition-new(toggle) {
-    animation: none;
-  }
-
-  html:active-view-transition-type(sidebar)::view-transition-old(brand),
-  html:active-view-transition-type(sidebar)::view-transition-old(toggle) {
-    display: none;
-  }
-
-  /* An open toast holds still while the page changes under it. */
-  ::view-transition-old(toast) {
-    display: none;
-  }
-
-  ::view-transition-new(toast) {
-    animation: none;
-  }
-
-  ::view-transition-group(*) {
-    animation-duration: 220ms;
-    animation-timing-function: var(--ease-out);
-  }
-
   @media (prefers-reduced-motion: reduce) {
     *,
     ::before,
     ::after,
-    ::backdrop,
-    ::view-transition-group(*),
-    ::view-transition-old(*),
-    ::view-transition-new(*) {
+    ::backdrop {
       transition-duration: 0s !important;
       animation-duration: 0s !important;
       scroll-behavior: auto !important;
@@ -422,103 +382,13 @@
     }
   }
 
-  /* A table on a wide screen. On a phone each row stacks, with the column name beside each value. */
-  .rows {
-    width: 100%;
-    border-collapse: collapse;
-    text-align: left;
-  }
-
-  .rows th {
-    padding: 0.5rem 1rem 0.5rem 0;
-    border-bottom: 1px solid var(--color-line);
-    color: var(--color-faint);
-    font-size: var(--text-xs);
-    font-weight: 500;
-  }
-
-  .rows td {
-    padding: 0.625rem 1rem 0.625rem 0;
-    border-bottom: 1px solid var(--color-line);
-    vertical-align: top;
-  }
-
-  .rows :is(th, td):first-child {
-    padding-left: 1rem;
-  }
-
-  .rows :is(th, td):last-child {
-    padding-right: 1rem;
-  }
-
-  .rows tbody tr:last-child td {
-    border-bottom: 0;
-  }
-
-  .rows tbody tr {
-    transition: background-color 150ms var(--ease-out);
-  }
-
-  .rows tbody tr:hover {
-    background: var(--color-hover);
-  }
-
-  @media (width >= 48rem) {
-    .rows {
-      table-layout: fixed;
-    }
-  }
-
-  @media (width < 48rem) {
-    .rows thead {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }
-
-    .rows tr {
-      display: block;
-      padding: 0.625rem 1rem;
-      border-bottom: 1px solid var(--color-line);
-    }
-
-    .rows tbody tr:last-child {
-      border-bottom: 0;
-    }
-
-    .rows td,
-    .rows :is(th, td):first-child,
-    .rows :is(th, td):last-child {
-      display: grid;
-      grid-template-columns: 6.5rem minmax(0, 1fr);
-      gap: 0.125rem 0.75rem;
-      padding: 0.1875rem 0;
-      border: 0;
-    }
-
-    .rows td::before {
-      content: attr(data-label);
-      color: var(--color-faint);
-      font-size: var(--text-sm);
-    }
-
-    .rows td[data-label] > * {
-      grid-column: 2;
-    }
-
-    .rows td:not([data-label]) {
-      display: block;
-    }
-
-    .rows td:not([data-label])::before {
-      content: none;
-    }
-  }
 }
 
 /* Dims a control that waits on another action, only once the wait is long enough to see. */
 @utility dim-late {
   animation: dim 150ms 300ms both;
+}
+
+input[type="search"]::-webkit-search-cancel-button {
+  filter: grayscale(1);
 }

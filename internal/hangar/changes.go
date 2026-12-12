@@ -2,6 +2,8 @@ package hangar
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +35,7 @@ type request struct {
 	Version string    `json:"version"`
 	At      time.Time `json:"at"`
 	Batch   string    `json:"batch,omitempty"`
+	Review  string    `json:"review,omitempty"`
 }
 
 func (d *Hangar) readRequests(machine string) []request {
@@ -43,6 +46,33 @@ func (d *Hangar) readRequests(machine string) []request {
 	var list []request
 	_ = json.Unmarshal(data, &list)
 	return list
+}
+
+// A found file can be replaced or removed, depending on the rule. A
+// queued discard must still have the same tools, local entries and library
+// replacement when the machine comes back online.
+func (d *Hangar) discardReview(head string, p pendingItem) (string, error) {
+	if p.Origin != "found" {
+		return "", nil
+	}
+	versions, err := d.repo.Run("ls-tree", "-z", head, "--", p.Item, manifest.File)
+	if err != nil {
+		return "", err
+	}
+	data, _ := json.Marshal([]any{versions, p.LiveOn, p.Next, p.Incomplete, p.Skipped})
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+func (d *Hangar) requestMatches(head string, req request, p pendingItem) (bool, error) {
+	if req.Version != p.Version {
+		return false, nil
+	}
+	if req.Review == "" {
+		// An older request could not have included the omitted local files.
+		return req.Action != "discard" || !p.Incomplete, nil
+	}
+	review, err := d.discardReview(head, p)
+	return review == req.Review, err
 }
 
 // Send the whole selection for this machine in one push so it can't start
@@ -65,7 +95,12 @@ func (d *Hangar) sendRequests(machine string, add ...request) ([]string, error) 
 		replaced := make(map[string]bool)
 		for _, req := range add {
 			if req.Version != "" {
-				if p, waiting := findPending(state.Pending, req.Item); !waiting || p.Version != req.Version {
+				p, waiting := findPending(state.Pending, req.Item)
+				match, err := d.requestMatches(originRef, req, p)
+				if err != nil {
+					return nil, err
+				}
+				if !waiting || !match {
 					newer = append(newer, req.Item+" on "+state.Name)
 					continue
 				}
@@ -126,7 +161,15 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 			continue
 		}
 		p, waiting := findPending(s.State.Pending, req.Item)
-		if !waiting || p.Version != req.Version || decidable(p, req.Action) != nil {
+		if !waiting || decidable(p, req.Action) != nil {
+			continue
+		}
+		match, err := d.requestMatches(s.State.Head, req, p)
+		if err != nil {
+			// No discards have run yet. Keep the queue intact for the next sync.
+			return resurvey, append(failed, fmt.Sprintf("couldn't check the replacement for %s: %v", p.Item, err))
+		}
+		if !match {
 			continue
 		}
 		switch req.Action {
@@ -292,8 +335,19 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 		}
 		return err
 	}
+	var own *survey
+	if action == "discard" && len(versions) != 0 {
+		base, err := d.repo.Run("rev-parse", "--verify", originRef+"^{commit}")
+		if err != nil {
+			return err
+		}
+		own, err = d.checkReview(&l, base, versions)
+		if err != nil {
+			return failed(err)
+		}
+	}
 	sends := map[string][]request{}
-	if err := d.decideEach(ids, action, versions, &l, sends); err != nil {
+	if err := d.decideEach(ids, action, versions, &l, sends, own); err != nil {
 		return failed(err)
 	}
 	var newer []string
@@ -322,9 +376,8 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 
 // Check the selection against one survey per machine. No local file moves
 // until every item passes. Discard checks the bytes again after backup.
-func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, sends map[string][]request) error {
+func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, sends map[string][]request, own *survey) error {
 	var here []pendingItem
-	var own *survey
 	var state machineState
 	for _, id := range ids {
 		machine, item, err := splitChangeID(id)
@@ -361,6 +414,7 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 			if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 				return staleChange("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
 			}
+			req := request{Action: action, Item: item, Version: p.Version}
 			if action == "discard" {
 				selected := func(child string) bool {
 					_, ok := slices.BinarySearch(ids, ChangeID(machine, child))
@@ -369,8 +423,12 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 				if err := checkDiscardChildren(p, state.Pending, selected); err != nil {
 					return err
 				}
+				req.Review, err = d.discardReview(originRef, p)
+				if err != nil {
+					return err
+				}
 			}
-			sends[machine] = append(sends[machine], request{Action: action, Item: item, Version: p.Version})
+			sends[machine] = append(sends[machine], req)
 			continue
 		}
 		if own == nil {
@@ -443,17 +501,73 @@ const (
 // back alone. versions, when given, maps a change id to the version the owner looked at,
 // and a change whose content or library copy moved on since then is refused.
 func (d *Hangar) Accept(ids []string, versions map[string]string) error {
-	return d.acceptAll(ids, versions, false)
+	return d.acceptAll(ids, versions, false, "")
 }
 
 // AcceptSeparate takes an instructions file a machine has of its own, where the library
 // assigns that tool a different one, and adds it to the library under its own name for
 // the tools it was found on. The library's file and every other machine stay as they are.
 func (d *Hangar) AcceptSeparate(ids []string, versions map[string]string) error {
-	return d.acceptAll(ids, versions, true)
+	return d.acceptAll(ids, versions, true, "")
 }
 
-func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bool) error {
+// Rebuild the preview after fetching the latest reports. A change in
+// recipients matters even when neither the files nor the rules changed.
+func (d *Hangar) checkReview(l *local, base string, versions map[string]string) (*survey, error) {
+	var own *survey
+	for id := range versions {
+		if strings.HasPrefix(id, d.id.ID+":") {
+			s, err := d.survey(l)
+			if err != nil {
+				return nil, err
+			}
+			own = &s
+			break
+		}
+	}
+	page, err := d.overviewAt(base, own)
+	if err != nil {
+		return nil, err
+	}
+	matched := 0
+	for _, c := range page.Changes {
+		expected, ok := versions[c.ID]
+		if !ok {
+			continue
+		}
+		if c.Version != expected {
+			name := c.Machine
+			for _, m := range page.Machines {
+				if m.ID == c.Machine {
+					name = m.Name
+					break
+				}
+			}
+			return nil, staleChange("%s or its recipients changed on %s after you opened it. Look at it again, then decide", c.Item, name)
+		}
+		matched++
+	}
+	if matched != len(versions) {
+		return nil, staleChange("the files or the tools that use them changed. Refresh and review the changes again")
+	}
+	return own, nil
+}
+
+// AcceptAt ties a reviewed selection to the sharing rules that produced
+// its preview. Recheck on every push attempt, even when the files match.
+func (d *Hangar) AcceptAt(head string, ids []string, versions map[string]string, separate bool) error {
+	if !fullCommit.MatchString(head) {
+		return staleChange("refresh the dashboard and check who gets these files before accepting")
+	}
+	for _, id := range ids {
+		if versions[id] == "" {
+			return staleChange("refresh the changes and review the latest files before accepting")
+		}
+	}
+	return d.acceptAll(ids, versions, separate, head)
+}
+
+func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bool, reviewed string) error {
 	release, err := d.lock()
 	if err != nil {
 		return err
@@ -475,7 +589,7 @@ func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bo
 		seen[id], items[item] = true, true
 		picks = append(picks, pick{machine, item, versions[id]})
 	}
-	if err := d.accept(picks, Owner, separate); err != nil {
+	if err := d.accept(picks, Owner, separate, reviewed); err != nil {
 		return err
 	}
 	_, err = d.sync()
@@ -488,13 +602,29 @@ type pick struct{ machine, item, version string }
 // accept commits each pick on top of the one before and pushes them together, so a
 // selection goes in whole or not at all. Each is judged as the owner saw it: against the
 // library from before the selection, and against one survey of this machine.
-func (d *Hangar) accept(picks []pick, by Actor, separate bool) error {
+func (d *Hangar) accept(picks []pick, by Actor, separate bool, reviewed string) error {
 	l, err := d.loadLocal()
 	if err != nil {
 		return err
 	}
 	err = d.publish(&l, func(base string) (string, error) {
+		if reviewed != "" && reviewed != base {
+			if _, err := d.repo.Run("diff", "--quiet", "--no-ext-diff", "--no-textconv", reviewed, base, "--", manifest.File); err != nil {
+				return "", staleChange("the library settings changed. Nothing was accepted. Refresh and check who gets each file")
+			}
+		}
 		var own *survey
+		if reviewed != "" {
+			versions := make(map[string]string, len(picks))
+			for _, pk := range picks {
+				versions[ChangeID(pk.machine, pk.item)] = pk.version
+			}
+			var err error
+			own, err = d.checkReview(&l, base, versions)
+			if err != nil {
+				return "", err
+			}
+		}
 		head := base
 		withManifest := slices.ContainsFunc(picks, func(pk pick) bool { return pk.item == manifest.File })
 		for _, pk := range picks {
@@ -524,7 +654,8 @@ func (d *Hangar) accept(picks []pick, by Actor, separate bool) error {
 // owner saw, and against own, this machine's survey, which it takes on first use.
 func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, by Actor, separate, withManifest bool) (string, error) {
 	machine, item, version := pk.machine, pk.item, pk.version
-	offered, library, _ := strings.Cut(version, ":")
+	offered, rest, _ := strings.Cut(version, ":")
+	library, _, _ := strings.Cut(rest, ":")
 	var p pendingItem
 	var source, from string
 	var targets []api.Target
@@ -540,7 +671,7 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 		p, waiting = findPending((*own).State.Pending, item)
 		source, from, targets = (*own).Snapshot, d.id.Name, (*own).State.Targets
 		// The library took this offer after this machine last moved, maybe to roll it back.
-		if _, took := d.taken(machine, d.head(), base); took[item+"@"+p.Version] {
+		if d.taken(machine, d.head(), base).offers[item+"@"+p.Version] {
 			waiting = false
 		}
 	} else {
@@ -548,7 +679,7 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 		p, waiting = findPending(state.Pending, item)
 		source, from, targets = d.rev(pendingRef(machine)), state.Name, state.Targets
 		// The library took this offer after the machine last reported.
-		if _, took := d.taken(machine, state.Head, base); took[item+"@"+p.Version] {
+		if d.taken(machine, state.Head, base).offers[item+"@"+p.Version] {
 			waiting = false
 		}
 	}
@@ -602,8 +733,17 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 	if by == Auto {
 		who.Name = "Agent Hangar (auto)"
 	}
+	// Older reports didn't include a digest. Preserve the same comparison
+	// after acceptance so another machine's CRLF copy stays matched.
+	if p.Origin == "found" && p.Comparison == "" && !p.Incomplete {
+		p.Comparison = d.snapshotComparison(source, p)
+	}
+	if key, err := hex.DecodeString(p.Comparison); err != nil || len(key) != 32 {
+		p.Comparison = ""
+	}
 	text := message(subject, map[string]string{
 		"Kind": "accept", "Machine": machine, "Item": item, "By": string(by), "Took": item + "@" + p.Version,
+		"Comparison": p.Comparison,
 	})
 	return d.commitOn(head, text, who, func(ix *index) error {
 		if err := ix.copyItem(source, item); err != nil {
@@ -706,7 +846,7 @@ func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time, err err
 			continue
 		}
 		// Bound to the accepted version the edit was made on, so a newer one is never replaced.
-		if err := d.accept([]pick{{d.id.ID, p.Item, offerVersion(p.Version, p.Base)}}, Auto, false); err == nil {
+		if err := d.accept([]pick{{d.id.ID, p.Item, offerVersion(p.Version, p.Base)}}, Auto, false, ""); err == nil {
 			accepted = true
 		} else if errors.Is(err, errApplying) {
 			return accepted, recheck, err

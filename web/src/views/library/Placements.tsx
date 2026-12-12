@@ -1,193 +1,218 @@
-import { Globe, Link2, SlidersHorizontal } from "lucide-react";
-import { Fragment, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { MachineSearch } from "../../components/MachineStatus";
 import { tools } from "../../api/client";
-import type { Selector, Skill, Tool } from "../../api/types";
-import { Button, Chip } from "../../components/ui";
-import { href, useHangar } from "../../lib/hangar";
-import { futureInstalls, goesTo, places, toolNames } from "../../lib/words";
-import { Lines, fileLink } from "./parts";
+import type { Selector, Tool } from "../../api/types";
+import { Button, cx } from "../../components/ui";
+import { href, useHangar, useMedia } from "../../lib/hangar";
+import { filterReports, list, plural, toolNames, type Index, type TargetRef } from "../../lib/words";
+import { destinations, inlineLink, placement, readers as names, revealForm, sharingLimit, type Placed } from "./parts";
 
-/** What skills and subagents share: a name, where it is limited to, and who has it. */
-interface Placed {
-  name: string;
-  only: Selector[] | null;
-  recipients: string[];
-  description?: string;
-  source?: Skill["source"];
-}
-
-type Kind = "skill" | "agent";
-
-const filePath = (kind: Kind, name: string) =>
-  kind === "skill" ? `skills/${name}/SKILL.md` : `agents/${name}.md`;
-
-export function Placements({ kind, items, empty }: { kind: Kind; items: Placed[]; empty: string }) {
+export function Placement({ item }: { item: Placed }) {
   const hangar = useHangar();
-  const [editing, setEditing] = useState<string | null>(null);
-  if (items.length === 0) return <p className="max-w-[70ch] px-4 py-4 text-muted sm:px-5">{empty}</p>;
+  const [editing, setEditing] = useState<boolean | null>(null);
+  const { path, copies, local, actual, expected, missing } = placement(item, hangar);
+  const same = expected.length === actual.size && !missing.length;
+
+  function copyHint({ target, machine }: TargetRef) {
+    if (target.kept.includes(path)) {
+      return machine.offered.includes(path)
+        ? " It returns to Changes at the next sync."
+        : <> Choose <span className="font-medium text-fg">Review again</span> on that machine's page.</>;
+    }
+    const change = hangar.overview.changes.find((each) =>
+      each.machine === machine.id && each.item === path && each.origin === "found",
+    );
+    if (change?.next.includes(target.id)) return " This copy will appear in Changes after you decide on the current one.";
+    if (change?.liveOn.includes(target.id)) {
+      return <> See this copy in <a href={href("changes", change.id)} className={inlineLink}>Changes</a>.</>;
+    }
+    return null;
+  }
+
   return (
-    <table className="rows">
-      <thead>
-        <tr>
-          <th scope="col" className="w-[36%]">Name</th>
-          <th scope="col" className="w-[24%]">Goes to</th>
-          <th scope="col" className="w-[22%]">Has it now</th>
-          <th scope="col" className="w-[13rem]">
-            <span className="sr-only">Change</span>
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        {items.map((item) => (
-          <Fragment key={item.name}>
-            <tr>
-              <td>
-                <a href={href("library", filePath(kind, item.name))} className={fileLink}>
-                  {item.name}
-                </a>
-                {item.description && <span className="mt-0.5 block text-sm text-muted">{item.description}</span>}
-                {item.source && (
-                  <span className="mt-1 flex items-start gap-1.5 text-xs text-faint [overflow-wrap:anywhere]">
-                    <Link2 aria-hidden="true" className="mt-px size-3.5 shrink-0" />
-                    <span>
-                      {item.source.url.replace(/^https?:\/\//, "")} at{" "}
-                      <span className="font-mono">{item.source.commit}</span>
-                    </span>
-                  </span>
-                )}
-              </td>
-              <td data-label="Goes to">
-                <span>
-                  {item.only ? (
-                    goesTo(item.only, hangar)
-                  ) : (
-                    <Chip icon={Globe}>Everywhere</Chip>
-                  )}
-                </span>
-              </td>
-              <td data-label="Has it now">
-                {/* "Everywhere" that every tool already has needs no second list of places. */}
-                {!item.only && item.recipients.length === hangar.targets.size ? (
-                  <span className="text-muted">All of them</span>
-                ) : (
-                  <Lines of={places(item.recipients, hangar)} />
-                )}
-              </td>
-              <td className="md:text-right">
-                <Button
-                  look="ghost"
-                  size="sm"
-                  icon={SlidersHorizontal}
-                  aria-expanded={editing === item.name}
-                  onClick={() => setEditing(editing === item.name ? null : item.name)}
-                  className="aria-expanded:bg-selected aria-expanded:text-fg max-md:mt-1.5 max-md:-ml-2.5 md:-my-1.5"
-                >
-                  Change where it goes
-                </Button>
-              </td>
-            </tr>
-            {editing === item.name && (
-              <tr>
-                <td colSpan={4} className="bg-bg/60 px-4! sm:px-5!">
-                  <LimitEditor kind={kind} item={item} onClose={() => setEditing(null)} />
-                </td>
-              </tr>
-            )}
-          </Fragment>
-        ))}
-      </tbody>
-    </table>
+    <section className="border-y border-line py-2 sm:py-3">
+      <div className={cx("-my-2 flex min-h-11 items-center justify-between gap-3", editing && "max-sm:sr-only")}>
+        <h2 className="font-semibold">Shared with</h2>
+        {!editing && <Button autoFocus={editing === false} look="secondary" onClick={() => setEditing(true)}>Change sharing</Button>}
+      </div>
+      {!editing && (
+        <p className="text-muted">
+          {sharingLimit(item, hangar) || (item.kind === "agent" ? "Claude Code on every machine" : "Every tool on every machine")}
+        </p>
+      )}
+      {!editing && (!same || !expected.length) && (
+        <div className="mt-3">
+          <h3 className="font-medium">Using the library copy now</h3>
+          <p className="text-muted">{names([...actual], hangar)}</p>
+        </div>
+      )}
+      {copies.map((copy) => (
+        <p key={copy.target.id} className="mt-2 text-sm text-muted">
+          {copy.target.name} uses its own copy on <a href={href("machines", copy.machine.id)} className={inlineLink}>{copy.machine.name}</a>.
+          {copyHint(copy)}
+        </p>
+      ))}
+      {editing && <LimitEditor item={item} local={local} onClose={() => setEditing(false)} />}
+    </section>
   );
 }
 
-/** Tick the places an item may go, or send it everywhere again. */
-function LimitEditor({ kind, item, onClose }: { kind: Kind; item: Placed; onClose: () => void }) {
+function scope(ids: string[], index: Index, afterSave?: { only: Selector[] | null; limit: number }) {
+  if (!ids.length) return "No tools yet";
+  const groups = Map.groupBy(ids, (id) => index.targets.get(id)?.machine);
+  const count = plural(ids.length, "tool");
+  if (groups.size <= 2) {
+    const names = [...groups].map(([machine, group]) => {
+      if (!machine) return list(group);
+      if (afterSave && group.length === machine.targets.length && (!afterSave.only || afterSave.only.includes(`machine:${machine.id}`))) {
+        return `all tools on ${machine.name}`;
+      }
+      const tools = group.map((id) => index.targets.get(id)?.target.name ?? id);
+      return `${list(tools)} on ${machine.name}`;
+    }).join(" · ");
+    if (!afterSave || names.length <= afterSave.limit) return names;
+    const machines = list([...groups.keys()].map((machine) => machine?.name ?? ""));
+    const summary = `${count} on ${machines}`;
+    if (!groups.has(undefined) && summary.length <= afterSave.limit) return summary;
+  }
+  return `${count} on ${plural(groups.size, "machine")}`;
+}
+
+function LimitEditor({ item, local, onClose }: { item: Placed; local: Set<string>; onClose: () => void }) {
   const hangar = useHangar();
-  const { act, busy, overview, targets } = hangar;
-  const [picked, setPicked] = useState<ReadonlySet<Selector>>(() => new Set(item.only));
-  // Only Claude Code reads subagents.
-  const readers: readonly Tool[] = kind === "agent" ? ["claude"] : tools;
+  const { act, busy, offline, overview, reports, targets } = hangar;
+  const compact = useMedia("(width < 40rem)");
+  const [head] = useState(overview.history[0]?.commit);
+  const [everywhere, setEverywhere] = useState(!item.only);
+  const [picked, setPicked] = useState(() => new Set(item.only));
+  const [search, setSearch] = useState("");
+  const readers: readonly Tool[] = item.kind === "agent" ? ["claude"] : tools;
+  const editor = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    revealForm(editor.current);
+  }, [everywhere]);
 
-  const toggle = (selector: Selector) =>
-    setPicked((last) => {
-      const next = new Set(last);
+  if (!head || head !== overview.history[0]?.commit) {
+    return (
+      <div role="alert" className="mt-3 flex flex-wrap items-center gap-2">
+        <p>The library changed. Reopen this form to review the latest choices.</p>
+        <Button onClick={onClose}>Close</Button>
+      </div>
+    );
+  }
+
+  function check(selector: Selector, label: string, where: string, inherited = false, own = false) {
+    const toggle = () => {
+      const next = new Set(picked);
       if (!next.delete(selector)) next.add(selector);
-      return next;
-    });
+      setPicked(next);
+    };
+    return (
+      <label key={selector} className={cx("inline-flex min-h-11 min-w-0 items-center gap-2 text-sm lg:min-h-9",
+        inherited ? "text-muted" : "cursor-pointer")}>
+        <input type="checkbox" className="change-check scroll-mb-44 sm:scroll-mb-28" aria-label={own ? `${where}, local copy` : where}
+          checked={inherited || picked.has(selector)} disabled={inherited || busy} onChange={toggle} />
+        {label}
+        {own && <span className="text-muted">Local copy</span>}
+      </label>
+    );
+  }
 
-  const groups = [
-    {
-      legend: "One tool, on every machine",
-      options: readers.map((tool) => ({ selector: `tool:${tool}`, label: toolNames[tool] })),
-    },
-    {
-      legend: kind === "agent" ? "Claude Code on one machine" : "Every tool on one machine",
-      options: overview.machines
-        .filter((machine) => kind !== "agent" || machine.targets.some((target) => target.tool === "claude"))
-        .map(({ id, name }) => ({ selector: `machine:${id}`, label: name })),
-    },
-    {
-      legend: "One tool on one machine",
-      options: [...targets.values()].filter(({ target }) => readers.includes(target.tool)).map(({ target, machine }) => ({
-        selector: `target:${target.id}`,
-        label: `${target.name} on ${machine.name}`,
-      })),
-    },
-  ];
-
-  // A subagent's old limit to a place Claude Code isn't, such as Codex, is dropped on save.
-  const offered = new Set(groups.flatMap((group) => group.options.map(({ selector }) => selector)));
-  const only = [...picked].filter((selector) => kind !== "agent" || offered.has(selector));
-  const later = futureInstalls(only, hangar);
-  const save = (next: Selector[] | null) =>
+  const known = new Set([
+    ...readers.map((tool) => `tool:${tool}`),
+    ...reports.map(({ machine }) => `machine:${machine.id}`),
+    ...[...targets.values()].filter(({ target }) => readers.includes(target.tool)).map(({ target }) => `target:${target.id}`),
+  ]);
+  const other = (item.only ?? []).filter((id) => !known.has(id));
+  const only = everywhere ? null : [...picked];
+  const changed = only ? only.length > 0 && (!item.only || only.length !== item.only.length || item.only.some((id) => !picked.has(id))) : !!item.only;
+  const matches = new Set(destinations(item, hangar, only));
+  const recipients = [...matches].filter((id) => !local.has(id));
+  const exceptions = [...local].filter((id) => matches.has(id));
+  const localMachines = new Set(exceptions.map((id) => targets.get(id)?.machine));
+  const localMachine = localMachines.size === 1 ? [...localMachines][0] : undefined;
+  const losing = item.recipients.filter((id) => !matches.has(id) && !local.has(id));
+  const stops = changed && losing.length ? scope(losing, hangar) : "";
+  const rows = filterReports(reports, search);
+  const chosen = !only || !!only.length;
+  const save = () =>
     act(
-      (api) => api.assignOnly({ kind, name: item.name, only: next }),
-      () =>
-        next
-          ? <>Limited. <strong>{item.name}</strong> now goes {goesTo(next, hangar).replace("Only", "only")}.</>
-          : kind === "agent"
-            ? <>Sent everywhere. Claude Code on every machine gets <strong>{item.name}</strong>.</>
-            : <>Sent everywhere. Every tool on every machine gets <strong>{item.name}</strong>.</>,
+      (api) => api.assignOnly({ head, kind: item.kind, name: item.name, only }),
+      () => `Saved. Machines update ${item.name} at the next sync.`,
     ).then((saved) => saved && onClose());
 
   return (
-    <div className="py-2">
-      <p className="max-w-[70ch]">
-        Tick the places {item.name} may go. It goes to anything that matches at least one tick.
-      </p>
-      <div className="mt-3 grid gap-x-8 gap-y-4 md:grid-cols-3">
-        {groups.map((group) => (
-          <fieldset key={group.legend}>
-            <legend className="mb-1 text-xs font-medium text-muted">{group.legend}</legend>
-            {group.options.map(({ selector, label }) => (
-              <label key={selector} className="-mx-1.5 flex min-h-10 items-center gap-2.5 rounded-md px-1.5 transition-colors hover:bg-hover sm:min-h-8">
-                <input
-                  type="checkbox"
-                  checked={picked.has(selector)}
-                  onChange={() => toggle(selector)}
-                  className="size-4 rounded accent-accent"
-                />
-                {label}
-              </label>
-            ))}
-          </fieldset>
+    <div ref={editor} className="sm:mt-2">
+      <fieldset className="flex flex-wrap gap-x-3 sm:gap-x-5" disabled={busy}>
+        <legend className="sr-only">Who gets {item.name}?</legend>
+        {[true, false].map((all) => (
+          <label key={String(all)} className="inline-flex min-h-11 items-center gap-2 font-medium">
+            <input autoFocus={everywhere === all} type="radio" className="size-4 accent-fg" name="reach" checked={everywhere === all} onChange={() => setEverywhere(all)} />
+            {all ? (item.kind === "agent" ? "All Claude Code installs" : "Everywhere") : "Choose where"}
+          </label>
         ))}
-      </div>
-      {only.length > 0 && (
-        <p className="mt-3 max-w-[70ch] text-sm text-muted">
-          {kind === "agent" ? later.replace("A tool you add to", "Another Claude Code install you add to") : later}
-        </p>
+      </fieldset>
+      {!everywhere && (
+        <>
+          <p className="mb-1.5 text-sm text-muted">
+            {item.kind === "agent"
+              ? "Select a machine to include future Claude Code installs."
+              : "Select a machine for all its tools, including new ones. Dimmed checks come from a selected machine or tool."}
+          </p>
+          {(reports.length > 7 || search) && <MachineSearch value={search} onChange={setSearch} />}
+          <div className="divide-y divide-line border-t border-line">
+            {(item.kind === "skill" || item.only?.includes("tool:claude")) && (
+              <div className="grid gap-x-5 sm:grid-cols-[minmax(11rem,28%)_1fr] sm:items-center sm:py-1">
+                <span className="pt-1 text-sm font-medium sm:pt-0">On every machine</span>
+                <div className="flex flex-wrap gap-x-3 sm:gap-x-5">
+                  {readers.map((tool) => check(`tool:${tool}`, toolNames[tool], `${toolNames[tool]} on every machine`))}
+                </div>
+              </div>
+            )}
+            {rows.map(({ machine }) => {
+              const id = `machine:${machine.id}`;
+              const all = picked.has(id);
+              return (
+                <div key={id} className="grid gap-x-5 sm:grid-cols-[minmax(11rem,28%)_1fr] sm:items-center sm:py-1">
+                  <div className="font-medium">{check(id, machine.name, `All ${item.kind === "agent" ? "Claude Code installs" : "tools"} on ${machine.name}`)}</div>
+                  <div className="flex flex-wrap gap-x-3 max-sm:pl-3 sm:gap-x-5">
+                    {machine.targets.filter((target) => readers.includes(target.tool)).map((target) =>
+                      check(`target:${target.id}`, target.name, `${target.name} on ${machine.name}`, all || picked.has(`tool:${target.tool}`), local.has(target.id)),
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {!rows.length && <p role="status" className="py-3 text-sm text-muted">No matching machines.</p>}
+            {!!other.length && (
+              <div className="flex flex-wrap items-center gap-x-5 py-1">
+                <span className="text-sm font-medium">No longer listed</span>
+                {other.map((id) => check(id, id, id))}
+              </div>
+            )}
+          </div>
+        </>
       )}
-      <div className="mt-4 flex flex-wrap gap-2">
-        <Button look="primary" disabled={busy || only.length === 0} onClick={() => void save(only)}>
-          Limit to these
-        </Button>
-        <Button disabled={busy || item.only === null} onClick={() => void save(null)}>
-          Send everywhere
-        </Button>
-        <Button look="ghost" onClick={onClose}>
-          Cancel
-        </Button>
+      <div data-action-bar className={cx("bottom-(--nav-room) z-10 -mx-4 grid gap-1 border-t border-line-strong bg-bg px-4 py-1 sm:mx-0 sm:gap-4 sm:py-3",
+        !everywhere && stops.length <= 108 && "tall:sticky",
+        stops.length > 55 || exceptions.length ? "sm:grid-cols-[1fr_auto] sm:items-center" : "min-[375px]:grid-cols-[1fr_auto] min-[375px]:items-center")}>
+        <div aria-live="polite" className="min-w-0 text-sm text-muted max-sm:leading-5">
+          {!chosen ? <p>Choose a machine or tool.</p> : (
+            <>
+              <p><span className="mr-1 font-medium text-fg">After save</span>{" "}{scope(recipients, hangar, { only, limit: compact ? 18 : 60 })}</p>
+              {exceptions.length > 0 && (localMachine ? (
+                <p>{plural(exceptions.length, "local copy stays", "local copies stay")} on{" "}
+                  <a className={cx(inlineLink, "inline-block max-w-[16ch] truncate align-bottom")} href={href("machines", localMachine.id)}>{localMachine.name}</a>.
+                </p>
+              ) : <p>{plural(exceptions.length, "tool keeps its own copy", "tools keep their own copies")}.</p>)}
+              {stops && <p className="font-medium text-warn">Sharing stops for {stops}.</p>}
+            </>
+          )}
+        </div>
+        <div className="flex justify-end gap-2 max-sm:[&>button]:px-2!">
+          <Button disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button look="primary" disabled={busy || offline || !changed} onClick={() => void save()}>Save</Button>
+        </div>
       </div>
     </div>
   );

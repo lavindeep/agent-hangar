@@ -4,14 +4,11 @@ import {
   CircleAlert,
   CircleCheck,
   Clock,
-  Copy,
   Eye,
   History as HistoryIcon,
   Inbox,
-  KeyRound,
   Library as LibraryIcon,
-  LoaderCircle,
-  Menu,
+  Settings as SettingsIcon,
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
@@ -22,13 +19,13 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import { createPortal } from "react-dom";
-import { createContext, type CSSProperties, Fragment, type MouseEvent, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Command, CopyChip } from "./components/Command";
+import { createContext, memo, type CSSProperties, type MouseEvent, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type Api, unpaired, unreachable } from "./api/client";
-import type { Change, Machine, Mode, Overview } from "./api/types";
-import { copyKey, isSidebarKey, sidebarKey, sidebarShortcut } from "./components/icons";
-import { fin, Tag } from "./components/Tag";
-import { Ago, Button, Confirm, Direction, IconButton, WithTip, cx, fieldLook, useTip } from "./components/ui";
+import type { Change, Machine, Overview } from "./api/types";
+import { isSidebarKey, sidebarKey, sidebarShortcut } from "./components/icons";
+import { MachineSearch, MachineStatus } from "./components/MachineStatus";
+import { Ago, Button, Direction, IconButton, WithTip, cx, fieldLook, useTip } from "./components/ui";
 import {
   HangarContext,
   errorText,
@@ -37,26 +34,27 @@ import {
   noteFollow,
   tabs,
   tookMoveOn,
-  transition,
   useHangar,
-  useMedia,
   useNow,
+  useMedia,
   useOverview,
   useRoute,
   type Hangar,
   type Tab,
 } from "./lib/hangar";
-import { ago, isAway, kindNames, list, machineState, plural, type TargetRef } from "./lib/words";
+import { isAway, kindNames, list, filterReports, machineReports, type Report, plural, staleCheckMs, type TargetRef } from "./lib/words";
 import { Changes } from "./views/Changes";
 import { History } from "./views/History";
 import { Library } from "./views/Library";
 import { Machines } from "./views/Machines";
+import { Settings } from "./views/Settings";
 
 const tabNames: Record<Tab, string> = {
   changes: "Changes",
   machines: "Machines",
   library: "Library",
   history: "History",
+  settings: "Settings",
 };
 
 const tabIcons: Record<Tab, LucideIcon> = {
@@ -64,6 +62,7 @@ const tabIcons: Record<Tab, LucideIcon> = {
   machines: Monitor,
   library: LibraryIcon,
   history: HistoryIcon,
+  settings: SettingsIcon,
 };
 
 interface Notice {
@@ -91,6 +90,7 @@ export function App({ api }: { api: Api }) {
   const { overview, error, apply, refresh, during } = useOverview(api);
   const route = useRoute();
   const now = useNow();
+  const desktop = useMedia("(width >= 64rem)");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const noticeNow = useRef(notice);
@@ -105,22 +105,34 @@ export function App({ api }: { api: Api }) {
     setSpoken(tabNames[route.tab]);
   }, [route.tab]);
 
-  // A new view, a newly opened change or entry, and a list returned to all start at the top.
-  // A picked machine scrolls its own card into view, and a library file opens and closes over the page.
-  const shownView = useRef(route);
+  // Returning to a list restores the scroll position and the link that opened the detail.
+  const shownView = useRef<typeof route | null>(null);
+  const listTop = useRef(0);
+  const available = !!overview && error !== unpaired;
   useLayoutEffect(() => {
+    if (!available) return;
     const before = shownView.current;
     shownView.current = route;
-    const opened = route.item !== null && route.item !== before.item && (route.tab === "changes" || route.tab === "history");
-    const backToList = route.item === null && before.item !== null && route.tab !== "library";
-    const machinePicked = route.tab === "machines" && route.item !== null;
-    if (!machinePicked && (route.tab !== before.tab || opened || backToList)) {
-      document.querySelector("main")?.scrollTo(0, 0);
-      window.scrollTo(0, 0);
+    const main = document.querySelector("main");
+    const wide = matchMedia("(width >= 64rem)").matches;
+    const same = before?.tab === route.tab && before.scope === route.scope;
+    const back = same && !route.item && before?.item;
+    const top = back ? listTop.current : 0;
+    main?.scrollTo(0, wide ? top : 0);
+    window.scrollTo(0, wide ? 0 : top);
+    if (!same) {
+      listTop.current = 0;
+      if (!wide || !route.item) document.querySelector("[data-list]")?.scrollTo(0, 0);
     }
-    // A list keeps its place while its items open, and starts at the top in a view just arrived at.
-    if (route.tab !== before.tab) document.querySelector("[data-list]")?.scrollTo(0, 0);
-  }, [route]);
+    if (back && (!wide || !document.querySelector("[data-list]"))) {
+      const link = main?.querySelector<HTMLAnchorElement>(`a[href="${href(route.tab, back, route.scope)}"]`);
+      link?.focus({ preventScroll: true });
+    }
+    if (route.item) return;
+    const remember = () => { listTop.current = (main?.scrollTop ?? 0) + window.scrollY; };
+    window.addEventListener("scroll", remember, true);
+    return () => window.removeEventListener("scroll", remember, true);
+  }, [route.tab, route.item, route.scope, available]);
 
   // Following a link to the page already shown changes nothing in the address, so it is taken as a
   // request for that page's top.
@@ -129,7 +141,7 @@ export function App({ api }: { api: Api }) {
       const link = event.target instanceof Element ? event.target.closest("a[href^='#/']") : null;
       if (!link || event.defaultPrevented || isNewTabClick(event) || link.getAttribute("href") !== location.hash) return;
       document.querySelector("main")?.scrollTo({ top: 0 });
-      document.querySelector("[data-list]")?.scrollTo({ top: 0 });
+      if (!link.closest("[data-row]")) document.querySelector("[data-list]")?.scrollTo({ top: 0 });
       window.scrollTo({ top: 0 });
     };
     document.addEventListener("click", onClick);
@@ -148,12 +160,8 @@ export function App({ api }: { api: Api }) {
   }, [route.item]);
 
   const act = useCallback<Hangar["act"]>(
-    async (run, done, options) => {
-      // An action started in the phone menu reports back on the page, so the menu makes way after.
-      // The menu is modal, so an action that starts while it is open was started in it. Focus can't
-      // tell: Safari doesn't focus a button that is clicked.
-      const fromDrawer = document.querySelector("dialog[data-drawer][open]");
-      let keepMenu = false;
+    async (run, done) => {
+      if (error || busy) return false;
       // Emptying the live region first lets a repeated message be announced again.
       setNotice(null);
       setSpoken("");
@@ -161,18 +169,15 @@ export function App({ api }: { api: Api }) {
       setBusy(true);
       try {
         const next = await during(run(api));
-        apply(next, options?.still);
+        apply(next);
         const result = done(next);
-        const quiet = result !== null && typeof result === "object" && "quiet" in result;
-        // A quiet result is shown and announced by the control that asked, so the menu stays open.
-        // If the owner closed the menu while it ran, the result has nowhere to show but a notice.
-        const unseen = fromDrawer instanceof HTMLDialogElement && !fromDrawer.open;
-        if (quiet && !unseen) keepMenu = true;
-        else if (result !== null && typeof result === "object" && "findings" in result) {
+        if (result !== null && typeof result === "object" && "quiet" in result) {
+          setSpoken(result.quiet);
+        } else if (result !== null && typeof result === "object" && "findings" in result) {
           setNotice({ tone: "done", text: result.findings, id: performance.now(), findings: true });
           setSpoken(result.spoken);
         } else {
-          const text = quiet ? result.quiet : result;
+          const text = result;
           setNotice({ tone: "done", text, id: performance.now() });
           setSpoken(text);
         }
@@ -182,17 +187,10 @@ export function App({ api }: { api: Api }) {
         setNotice({ tone: "error", text, id: performance.now(), unanswered: text === unreachable || undefined });
         return false;
       } finally {
-        const drawer = fromDrawer instanceof HTMLDialogElement && fromDrawer.open && !keepMenu ? fromDrawer : null;
-        if (drawer) {
-          // A confirm dialog opened from the menu is modal, which would keep the menu button inert.
-          for (const inner of drawer.querySelectorAll("dialog[open]")) (inner as HTMLDialogElement).close();
-          drawer.close();
-          document.querySelector<HTMLElement>("[data-menu-button]")?.focus();
-        }
         setBusy(false);
       }
     },
-    [api, apply],
+    [api, apply, during, busy, error],
   );
 
   // Only the notice that asked goes, so one that left as a newer one arrived can't take it along.
@@ -211,8 +209,7 @@ export function App({ api }: { api: Api }) {
   const toggleSidebar = useCallback((hide: boolean) => {
     hadFocus.current = document.activeElement;
     reading.current = readingLine();
-    // The panel grows or shrinks into place instead of jumping.
-    transition(() => setSidebarHidden(hide), "sidebar");
+    setSidebarHidden(hide);
     try {
       localStorage.setItem("hangar.sidebar", hide ? "hidden" : "shown");
     } catch {
@@ -262,7 +259,7 @@ export function App({ api }: { api: Api }) {
     return () => observer.disconnect();
   }, [error]);
   useEffect(() => {
-    document.title = error === unpaired ? "Pair this device · Agent Hangar" : down ? "Can't reach · Agent Hangar" : `${tabNames[route.tab]} · Agent Hangar`;
+    document.title = error === unpaired ? "Pair this browser · Agent Hangar" : down ? "Can't reach · Agent Hangar" : `${tabNames[route.tab]} · Agent Hangar`;
   }, [route.tab, down, error]);
 
   // When the program answers again after an error, say so, and pick up focus the down page dropped.
@@ -294,9 +291,11 @@ export function App({ api }: { api: Api }) {
     </p>
   );
 
+  const index = useMemo(() => overview && indexOf(overview), [overview]);
+  const reports = useMemo(() => overview ? machineReports(overview, now) : [], [overview, now]);
   const hangar = useMemo(
-    () => overview && { api, overview, now, busy, act, ...indexOf(overview) },
-    [api, overview, now, busy, act],
+    () => overview && index && { api, overview, now, busy, offline: !!error, reconnect: refresh, act, reports, ...index },
+    [api, overview, now, busy, error, refresh, act, reports, index],
   );
 
   // A device that isn't paired, or was unpaired while this page was open, sees nothing else.
@@ -325,10 +324,11 @@ export function App({ api }: { api: Api }) {
   }
 
   const view = {
-    changes: <Changes selected={route.item} />,
-    machines: <Machines focused={route.item} />,
+    changes: <Changes key={route.scope} selected={route.item} scope={route.scope} />,
+    machines: <Machines focused={route.item} showCheckedAt={!desktop || sidebarHidden} />,
     library: <Library viewing={route.item} />,
     history: <History selected={route.item} />,
+    settings: <Settings />,
   }[route.tab];
 
   return (
@@ -355,21 +355,21 @@ export function App({ api }: { api: Api }) {
           <div
             className={cx(
               "min-h-dvh lg:grid lg:h-dvh lg:overflow-hidden",
-              sidebarHidden ? "lg:grid-cols-[minmax(0,1fr)]" : "lg:grid-cols-[14rem_minmax(0,1fr)] xl:grid-cols-[15.5rem_minmax(0,1fr)]",
+              sidebarHidden ? "lg:grid-cols-[minmax(0,1fr)]" : "lg:grid-cols-[15.5rem_minmax(0,1fr)] xl:grid-cols-[17rem_minmax(0,1fr)]",
             )}
           >
-            {!sidebarHidden && (
-              <aside className="h-dvh bg-bg [view-transition-name:sidebar] max-lg:hidden">
+            {desktop && !sidebarHidden && (
+              <aside className="h-dvh bg-bg max-lg:hidden">
                 <Sidebar current={route.tab} item={route.item} onHide={() => toggleSidebar(true)} />
               </aside>
             )}
-            <div className="flex min-h-dvh min-w-0 flex-col lg:h-dvh lg:min-h-0">
-              <MobileBar
+            <div className="flex min-h-dvh min-w-0 flex-col pb-(--nav-room) lg:h-dvh lg:min-h-0">
+              {(!desktop || sidebarHidden) && <MobileBar
                 current={route.tab}
                 item={route.item}
                 sidebarHidden={sidebarHidden}
                 onShowSidebar={() => toggleSidebar(false)}
-              />
+              />}
               {error && bannerGone && (
                 <p
                   aria-hidden="true"
@@ -382,35 +382,35 @@ export function App({ api }: { api: Api }) {
                 </p>
               )}
               {error && (
-                <p
+                <div
                   role="alert"
                   data-offline
                   className={cx(
-                    "mx-2 mt-2 flex items-start gap-x-2.5 rounded-lg border border-warn/25 bg-warn-wash px-3.5 py-2.5 leading-5 max-lg:mb-2 md:min-h-10 md:items-center md:px-4 md:py-1.5 lg:mx-0 lg:mr-2 lg:rounded-xl",
-                    // One line on the brand's line, so the panel starts where it does with the bar.
-                    sidebarHidden ? "lg:mb-2 lg:ml-2" : "lg:mt-4",
-                    // Its last rows would peek out under the strip that took over from it. Only its look
-                    // goes, so screen readers still find the full message.
+                    "flex items-start gap-2 bg-warn-wash px-4 py-2 text-sm leading-5 [overflow-wrap:anywhere] lg:mr-2 lg:mt-2 lg:rounded-lg",
+                    sidebarHidden && "lg:ml-2",
                     bannerGone && "max-lg:pointer-events-none max-lg:opacity-0",
                   )}
                 >
-                  <Unplug aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn md:mt-0" />
-                  {/* A browser with no network needs a network, not a service restart on the host. */}
-                  {/* The message and the command each keep their own line when both don't fit. */}
-                  <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
-                    <span ref={bannerText} className="min-w-0 grow basis-auto text-pretty [overflow-wrap:anywhere]">
-                      {navigator.onLine ? "Can't reach Agent Hangar." : "You're offline."} Last report from{" "}
-                      {host(overview?.machines)}.
+                  <Unplug aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn" />
+                  <div className="flex min-w-0 flex-1 flex-wrap gap-x-3">
+                    <span ref={bannerText} className="min-w-0">
+                      {navigator.onLine ? <>Can't reach {host(overview?.machines)}.</> : "You're offline."}{" "}
+                      Read-only until you reconnect.
                     </span>
                     {navigator.onLine && (
-                      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-muted [overflow-wrap:anywhere]">
-                        Not running? On {host(overview?.machines)}, run
-                        {/* Hidden under the strip, so Tab doesn't scroll the page back up to it. */}
-                        <CopyChip text="hangar service install" tabIndex={bannerGone ? -1 : undefined} />
-                      </span>
+                      <details className="group min-w-0 flex-1 basis-auto">
+                        <summary tabIndex={bannerGone ? -1 : undefined} className="flex w-fit items-center gap-1 font-medium hover:underline">
+                          <ChevronRight aria-hidden="true" className="size-4 group-open:rotate-90" />How to reconnect
+                        </summary>
+                        <p className="py-1.5">
+                          Check that {host(overview?.machines)} is awake{location.hostname.endsWith(".ts.net") && " and both devices are on Tailscale"}.
+                          {" "}If Agent Hangar stopped, run <CopyChip text="hangar serve" tabIndex={bannerGone ? -1 : undefined} /> on {host(overview?.machines)} and leave the terminal open.
+                          {overview?.checkedAt && <> Last library check at {checkedTime(overview.checkedAt)}.</>}
+                        </p>
+                      </details>
                     )}
-                  </span>
-                </p>
+                  </div>
+                </div>
               )}
               {/* Fixed above the page, but read before it, so its links come right after the bar's. */}
               {notice && <NoticeBar key={notice.id} notice={notice} onDismiss={dismiss} />}
@@ -418,7 +418,7 @@ export function App({ api }: { api: Api }) {
                 id="main"
                 tabIndex={-1}
                 className={cx(
-                  "flex flex-1 flex-col bg-panel outline-none [view-transition-name:panel] lg:relative lg:[container-type:size] lg:my-2 lg:mr-2 lg:min-h-0 lg:overflow-y-auto lg:rounded-xl lg:border lg:border-line lg:shadow-(--shadow-card) lg:[scrollbar-color:var(--color-line-strong)_transparent] lg:[scrollbar-width:thin]",
+                  "flex flex-1 flex-col bg-panel outline-none lg:relative lg:[container-type:size] lg:my-2 lg:mr-2 lg:min-h-0 lg:overflow-y-auto lg:rounded-xl lg:border lg:border-line lg:shadow-(--shadow-card) lg:[scrollbar-color:var(--color-line-strong)_transparent] lg:[scrollbar-width:thin]",
                   // The bar above already leaves the gap a sidebar-less panel needs.
                   sidebarHidden && "lg:mt-0 lg:ml-2",
                 )}
@@ -473,7 +473,8 @@ const isNewTabClick = (event: Pick<MouseEvent, "button" | "metaKey" | "ctrlKey" 
 /** Brings an already open machine's card back into view, as following its link again would. */
 function revisitMachine(id: string) {
   const heading = document.getElementById(id);
-  heading?.closest("section")?.scrollIntoView({ block: "start" });
+  document.querySelector("main")?.scrollTo(0, 0);
+  window.scrollTo(0, 0);
   heading?.focus({ preventScroll: true });
 }
 
@@ -485,172 +486,79 @@ const host = (machines: Machine[] = []) =>
   machines.find((machine) => machine.self)?.name ??
   (["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) ? "this machine" : location.hostname);
 
-/** The app's mark: a tail fin on a blue-to-violet tile. */
 function BrandMark() {
   return (
-    <span
-      aria-hidden="true"
-      className="grid size-6 shrink-0 place-items-center rounded-[6px] bg-[linear-gradient(135deg,var(--color-tag-0),var(--color-tag-4))] shadow-[inset_0_1px_0_rgb(255_255_255/0.25),0_1px_2px_rgb(0_0_0/0.15)]"
-    >
+    <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-md bg-fg text-panel">
       <svg viewBox="0 0 32 36" className="h-3 w-auto translate-y-px">
-        <path d={fin} fill="white" />
+        <path d="M1.5 36H30.5V31L28.4 5.5Q28 2 24.6 2H17.8Q15 2 13.6 4.4L1.5 31Z" fill="currentColor" />
       </svg>
     </span>
   );
 }
 
-function Wordmark() {
+function Wordmark({ compact = false }: { compact?: boolean }) {
   return (
     <span className="flex items-center gap-2 leading-5 font-semibold tracking-[-0.01em] whitespace-nowrap">
       <BrandMark />
-      Agent Hangar
+      <span>{compact ? <span className="max-[365px]:sr-only">Agent </span> : "Agent "}Hangar</span>
     </span>
   );
 }
 
-/**
- * The sidebar. On a tall enough window the brand, views and footer stay put and only the machines
- * list scrolls; on a short one the whole column scrolls. In the phone menu, `action` is the close
- * button at the end of the brand row, and on a tablet the views are left to the bar above.
- */
-function Sidebar({
-  current,
-  item,
-  action,
-  onHide,
-}: {
+function Sidebar({ current, item, onHide }: {
   current: Tab;
   item: string | null;
-  action?: ReactNode;
-  onHide?: () => void;
+  onHide: () => void;
 }) {
-  const { overview, now, machines } = useHangar();
+  const { reports } = useHangar();
   const machinesId = useId();
-  const inMenu = action !== undefined;
-  const waiting = overview.changes.filter((change) => !change.request).length;
+  const [search, setSearch] = useState("");
+  const overview = current === "machines" && !item && reports.length > 0;
+  const matches = filterReports(reports, search);
+  const selected = current === "machines" && matches.some(({ machine }) => machine.id === item);
+  const list = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => { setSearch(""); }, [current, item]);
+  useLayoutEffect(() => {
+    if (search) list.current?.scrollTo({ top: 0 });
+    else if (selected) list.current?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+  }, [item, selected, search]);
   return (
-    <div className={cx(
-        "flex h-full flex-col overflow-y-auto overscroll-contain px-3 pb-2 [scrollbar-color:var(--color-line-strong)_transparent] [scrollbar-width:thin] tall:overflow-hidden",
-        // In the drawer the brand row lines up with the bar it covers. The list's scroll cover
-        // matches what it sits on.
-        inMenu ? "pt-0 [--list-bg:var(--color-panel)]" : "pt-2 [--list-bg:var(--color-bg)]",
-      )}>
-      {/* As tall as the panel's header row, so the brand and the view's title share a centre line. */}
-      {/* Top-aligned rather than centred, so the 40px link lands on a whole pixel. */}
-      <div className="flex h-[57px] shrink-0 items-start gap-1 pt-2 lg:pt-3">
-        {/* The tile sits on the icon column, so the name starts where the nav labels do. */}
-        <a
-          href={href("changes")}
-          className={cx(
-            "flex h-10 min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 leading-5 font-semibold tracking-[-0.01em] -outline-offset-2 max-lg:hover:bg-hover lg:h-8",
-            !inMenu && "lg:[view-transition-name:brand]",
-          )}
-        >
-          <BrandMark />
-          Agent Hangar
+    <div className="flex h-full flex-col overflow-y-auto overscroll-contain px-3 py-2 [scrollbar-width:thin] tall:overflow-hidden">
+      <div className="flex h-14 shrink-0 items-center justify-between gap-1 pl-1.5">
+        <a href={href("changes")} className="flex min-h-10 items-center rounded-md">
+          <Wordmark />
         </a>
-        {onHide && (
-          <IconButton
-            icon={PanelLeftClose}
-            label="Hide sidebar"
-            keys={sidebarKey}
-            aria-keyshortcuts={sidebarShortcut}
-            data-sidebar-toggle
-            className="-outline-offset-2 lg:[view-transition-name:toggle]"
-            onClick={onHide}
-          />
-        )}
-        {action}
+        <IconButton
+          icon={PanelLeftClose} label="Hide sidebar" keys={sidebarKey}
+          aria-keyshortcuts={sidebarShortcut} data-sidebar-toggle onClick={onHide}
+        />
       </div>
-
-      <nav aria-label="Views" className={cx("mt-2 shrink-0", inMenu && "md:hidden")}>
-        <ul className="space-y-0.5">
-          {tabs.map((tab) => {
-            const Icon = tabIcons[tab];
-            return (
-              <li key={tab}>
-                <a
-                  href={href(tab)}
-                  aria-current={tab === current ? (item ? "true" : "page") : undefined}
-                  className={cx(
-                    "group flex h-8 items-center gap-2.5 rounded-md px-2 leading-5 text-muted -outline-offset-2 transition-colors duration-150 hover:bg-hover hover:text-fg focus-visible:text-fg aria-[current]:font-medium aria-[current]:text-fg max-lg:h-10",
-                    // With a machine open, its own row below is the one filled in.
-                    !(tab === "machines" && item && machines.has(item)) && "aria-[current]:bg-selected",
-                  )}
-                >
-                  {/* As wide as a machine's avatar, so nav labels and machine names line up. */}
-                  <span className="grid size-5 shrink-0 place-items-center">
-                    <Icon aria-hidden="true" className="size-4" strokeWidth={2} />
-                  </span>
-                  {tabNames[tab]}
-                  {tab === "changes" && <Count count={waiting} tone="warn" />}
-                </a>
-              </li>
-            );
-          })}
-        </ul>
-      </nav>
-
-      <nav aria-labelledby={machinesId} className={cx("mt-6 flex flex-col tall:min-h-0 tall:flex-1", inMenu && "md:mt-2")}>
-        <MachinesHeading id={machinesId} />
-        {overview.machines.length === 0 ? (
-          <p className="px-2 text-faint">No machine has reported yet.</p>
+      <Navigation current={current} item={item} sidebar machineSelected={selected} />
+      <div className="mt-4 flex flex-col border-t border-line pt-2 tall:min-h-0 tall:flex-1">
+        <MachinesHeading id={machinesId} count={overview ? reports.length : undefined} />
+        {!overview && (reports.length > 7 || search) && <MachineSearch value={search} onChange={setSearch} compact />}
+        {!overview && (!matches.length ? (
+          <p role="status" className="px-2 py-2 text-sm text-muted">{reports.length ? "No matching machines." : "No machines yet."}</p>
         ) : (
-          <ul className="space-y-0.5 pb-3 tall:relative tall:-mx-3 tall:min-h-0 tall:[background:linear-gradient(var(--list-bg),var(--list-bg))_top/100%_2px_no-repeat_local,linear-gradient(var(--color-line),var(--color-line))_12px_0/calc(100%-24px)_1px_no-repeat_scroll] tall:overflow-y-auto tall:overscroll-contain tall:px-3 tall:[scrollbar-color:var(--color-line-strong)_transparent] tall:[scrollbar-width:thin]">
-            {overview.machines.map((machine) => (
-              <MachineLink
-                key={machine.id}
-                machine={machine}
-                open={current === "machines" && item === machine.id}
-                state={machineState(machine, overview.changes, now, overview.checkedAt)}
-              />
+          <ul ref={list} aria-labelledby={machinesId} className="min-h-0 space-y-0.5 pb-3 [scrollbar-color:var(--color-line-strong)_transparent] [scrollbar-width:thin] tall:overflow-y-auto tall:overscroll-contain">
+            {matches.map(({ machine, state }) => (
+              <MachineLink key={machine.id} machine={machine} state={state}
+                open={selected && item === machine.id} />
             ))}
           </ul>
-        )}
-      </nav>
-
-      {/* As tall as the open change's action bar, so the two top rules form one line. A phone
-          can't hover for the tip, so the drawer says what the mode does under the switch. */}
-      <div className="mt-auto shrink-0 border-t border-line pt-3.5 max-lg:py-2 lg:h-[62px]">
-        <ModeControl />
-        <p className="mt-1.5 px-1 text-sm text-muted lg:hidden">{modeSentences[overview.mode]}</p>
+        ))}
+      </div>
+      <div className="mt-auto shrink-0 border-t border-line bg-bg pt-2">
+        <ModeLink />
       </div>
     </div>
   );
 }
 
-/** Amber on Changes for the whole queue, neutral on a machine for its own waiting changes. */
-function Count({ count, tone }: { count: number; tone: "warn" | "neutral" }) {
-  if (count === 0) return null;
-  return (
-    <span
-      className={cx(
-        "ml-auto inline-grid h-5 min-w-5 shrink-0 place-items-center rounded-full px-1.5 text-xs tabular-nums not-dark:group-aria-[current]:bg-raised",
-        tone === "warn"
-          ? "bg-warn-wash font-semibold text-warn"
-          : "bg-hover font-medium text-muted",
-      )}
-    >
-      <span className="sr-only">, </span>
-      {count}
-      <span className="sr-only"> waiting</span>
-    </span>
-  );
-}
-
-function MachineLink({
-  machine,
-  open,
-  state,
-}: {
-  machine: Machine;
-  open: boolean;
-  state: ReturnType<typeof machineState>;
-}) {
+const MachineLink = memo(function MachineLink({ machine, open, state }: Report & { open: boolean }) {
   const problem = machine.problems.join(" ");
   return (
     <li>
-      {/* A machine with a problem gives the fix on hover and keyboard focus. */}
       <WithTip text={problem} beside>
         {(tip) => (
           <a
@@ -659,52 +567,29 @@ function MachineLink({
             aria-current={open ? "page" : undefined}
             aria-description={problem || undefined}
             onClick={(event) => {
-              // The address doesn't change, so take the owner back to the card by hand.
               if (!open || isNewTabClick(event)) return;
               event.preventDefault();
-              event.currentTarget.closest<HTMLDialogElement>("dialog[data-drawer]")?.close();
               revisitMachine(machine.id);
             }}
-            className="group flex items-start gap-2.5 rounded-md px-2 py-1.5 -outline-offset-2 transition-colors duration-150 hover:bg-hover aria-[current]:bg-selected max-lg:py-2.5"
-          >
-            <Tag machine={machine} size="sm" away={state.away} />
+            className="flex min-h-10 items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-hover aria-[current]:bg-selected">
+            <Monitor aria-hidden="true" className={cx("size-4 shrink-0", state.away ? "text-faint" : "text-muted")} />
             <span className="min-w-0 flex-1">
-              <span
-                className="block leading-5 text-balance text-muted [overflow-wrap:anywhere] group-hover:text-fg group-focus-visible:text-fg group-aria-[current]:font-medium group-aria-[current]:text-fg"
-              >
-                {machine.name}
-              </span>
-              {state.phrases.length > 0 && (
-                <span className="block text-xs/4 text-faint group-aria-[current]:text-muted">
-                  <span className="sr-only">, </span>
-                  {state.phrases.map((phrase, index) => (
-                    <Fragment key={phrase.text}>
-                      {index > 0 && ", "}
-                      <span
-                        className={cx("whitespace-nowrap", phrase.tone === "bad" && "font-medium text-bad")}
-                      >
-                        {phrase.tone === "bad" && (
-                          <CircleAlert aria-hidden="true" className="mr-1 inline size-3 -translate-y-px" strokeWidth={2} />
-                        )}
-                        {phrase.text}
-                      </span>
-                    </Fragment>
-                  ))}
-                </span>
+              <span data-link-name className="line-clamp-2 font-medium [overflow-wrap:anywhere]" title={machine.name}>{machine.name}</span>
+              {state.status !== "current" && state.status !== "review" && (
+                <MachineStatus machine={machine} state={state} compact />
               )}
             </span>
-            <Count count={state.waiting} tone="neutral" />
+            {state.status === "review" && (
+              <span className="shrink-0 text-caption font-medium tabular-nums">{state.waiting} to review</span>
+            )}
           </a>
         )}
       </WithTip>
     </li>
   );
-}
+});
 
-/** Show the last check time once it is more than ten minutes old. */
-const staleCheckMs = 10 * 60 * 1000;
-
-/** One check, shared by the sidebar, the drawer and the bar, so it carries across a layout change. */
+/** A check in progress follows the owner across layout changes. */
 const CheckContext = createContext<ReturnType<typeof useCheckNow> | null>(null);
 
 function CheckProvider({ children }: { children: ReactNode }) {
@@ -719,7 +604,7 @@ function useCheck() {
 
 /** Reads the library now and says what came in. A check that found nothing is shown for 5 seconds. */
 function useCheckNow() {
-  const { overview, act, busy } = useHangar();
+  const { overview, act, busy, offline, reconnect } = useHangar();
   const [syncing, setSyncing] = useState(false);
   // The check that found nothing, by when it ran, so a later check that finds something replaces it.
   const [emptyAt, setEmptyAt] = useState<string | null>(null);
@@ -737,6 +622,7 @@ function useCheckNow() {
     if (busy || syncing) return Promise.resolve();
     setSyncing(true);
     setEmptyAt(null);
+    if (offline) return reconnect().finally(() => setSyncing(false));
     // Counted by key, so a change that arrives as another is decided still counts.
     const before = new Set(waitingKeys(overview));
     const beforeIds = new Set(overview.changes.map((change) => change.id));
@@ -846,12 +732,10 @@ function useCheckNow() {
           // A long list is read from the list itself, not all at once.
           spoken:
             found.length > 3
-              ? `Check now found ${found.length} results, listed under Check results.`
+              ? `Found ${found.length} results, listed under Check results.`
               : found.map((finding) => `${finding.name} ${finding.rest}.`).join(" "),
         };
       },
-      // A check mostly changes nothing on the page, and the owner's next click comes right after it.
-      { still: true },
     ).finally(() => setSyncing(false));
   };
   return { syncing, nothingNew, check };
@@ -939,136 +823,36 @@ function Findings({ found }: { found: Finding[] }) {
   );
 }
 
-/**
- * The machines list's heading, with a button to check for new reports now. The last check time is
- * shown only once it is old enough to mean something is wrong. A check that finds nothing says so on
- * the button for a few seconds; new changes get a notice on the page.
- */
-function MachinesHeading({ id }: { id: string }) {
-  const { overview, busy, now } = useHangar();
-  const timeId = useId();
+function MachinesHeading({ id, count }: { id: string; count?: number }) {
+  const { overview: { checkedAt }, busy, now, offline } = useHangar();
   const { syncing, nothingNew, check } = useCheck();
-  const checkedAt = overview.checkedAt;
   const stale = !checkedAt || now - Date.parse(checkedAt) > staleCheckMs;
-  const tip = useTip(checkedAt ? `Last checked at ${checkedTime(checkedAt)}` : "Not checked yet");
-  const ResultIcon = nothingNew && !syncing ? Check : RefreshCw;
+  const tip = useTip(offline ? "Try to reconnect" : checkedAt ? `Last checked at ${checkedTime(checkedAt)}` : "Not checked yet");
+  const Icon = !offline && nothingNew && !syncing ? Check : RefreshCw;
   return (
-    <div className="mb-1 shrink-0 px-2">
-      <div className="flex h-8 items-center justify-between gap-2 max-lg:h-10">
-        <p id={id} className="text-xs/4 font-medium text-muted">
-          Machines
-        </p>
+    <div className="mb-1.5 shrink-0 px-2">
+      <div className="flex items-center justify-between gap-1">
+        <h2 id={id} className="text-sm font-semibold">{count ? plural(count, "machine") : "Machines"}</h2>
         <button
           type="button"
           data-focus-key="check-now"
-          aria-describedby={timeId}
           aria-disabled={busy || syncing || undefined}
           aria-busy={syncing || undefined}
           {...tip.on}
           onClick={() => void check()}
           className={cx(
-            "-mr-2 flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium whitespace-nowrap -outline-offset-2 transition-colors duration-150 max-lg:h-10",
-            // A stale check is the one time this matters, so the fix then stands out beside the warning.
-            stale && (!busy || syncing) ? "bg-hover text-fg" : "text-faint",
-            busy || syncing
-              ? syncing
-                ? "cursor-progress"
-                : "cursor-not-allowed dim-late"
-              : cx("hover:text-fg focus-visible:text-fg", stale ? "hover:bg-selected" : "hover:bg-hover"),
-          )}
-        >
-          <ResultIcon
-            aria-hidden="true"
-            className={cx("size-3.5", syncing && "spin", nothingNew && !syncing && "text-ok")}
-            strokeWidth={2}
-          />
-          {syncing ? "Checking…" : nothingNew ? "No new changes" : "Check now"}
+            "-mr-1 flex min-h-8 items-center gap-1.5 rounded-lg px-1 text-caption font-medium text-muted hover:bg-hover hover:text-fg",
+            syncing ? "cursor-progress" : busy && "cursor-not-allowed dim-late",
+          )}>
+          <Icon aria-hidden="true" className={cx("size-3.5", syncing && "spin", nothingNew && "text-ok")} />
+          {syncing ? "Refreshing…" : offline ? "Retry" : "Refresh"}
         </button>
         {tip.shown}
       </div>
-      {/* Hidden while fresh, and still read as the button's description. */}
-      <p id={timeId} hidden={!stale} className="-mt-0.5 mb-1 text-xs/4 text-warn max-lg:mt-0">
-        {checkedAt ? (
-          <span>
-            Last checked <Ago at={checkedAt} plain />
-            <span className="sr-only">, at {checkedTime(checkedAt)}</span>
-          </span>
-        ) : (
-          "Not checked yet"
-        )}
-      </p>
-      <span role="status" className="sr-only">
-        {nothingNew && !syncing && "No new changes."}
-      </span>
+      {!offline && <p className={cx("text-caption leading-5", stale ? "text-warn" : "text-faint")}>
+        {nothingNew && !syncing ? "No new changes" : checkedAt ? <>Checked <Ago at={checkedAt} plain /></> : "Not checked yet"}
+      </p>}
     </div>
-  );
-}
-
-/**
- * Check now for the bar that stands in for a hidden sidebar: a quiet button while the last check is
- * recent, and the stale-check warning with its fix in one once it is old.
- */
-function BarCheck({ syncing, nothingNew, check, stale }: ReturnType<typeof useCheckNow> & { stale: boolean }) {
-  const { overview, busy } = useHangar();
-  const checkedAt = overview.checkedAt;
-  const when = checkedAt ? `Last checked at ${checkedTime(checkedAt)}` : "Not checked yet";
-  const tip = useTip(stale ? `Check now. ${when}` : when);
-  const done = nothingNew && !syncing;
-  const timeId = useId();
-  return (
-    <>
-      <button
-        type="button"
-        data-focus-key="check-now"
-        aria-describedby={stale ? undefined : timeId}
-        aria-disabled={busy || syncing || undefined}
-        aria-busy={syncing || undefined}
-        {...tip.on}
-        onClick={() => void check()}
-        className={cx(
-          "ml-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs whitespace-nowrap -outline-offset-2 transition-colors duration-150 max-lg:hidden",
-          // Quiet like the sidebar's Check now, except as the stale warning.
-          stale && !done ? "bg-warn-wash font-semibold text-warn" : "font-medium text-faint",
-          busy && !syncing
-            ? "cursor-not-allowed dim-late"
-            : syncing
-              ? "cursor-progress"
-              : stale && !done
-                ? "hover:bg-warn-wash-strong"
-                : "hover:bg-hover hover:text-fg focus-visible:text-fg",
-        )}
-      >
-        {done ? (
-          <Check aria-hidden="true" className="size-3.5 text-ok" strokeWidth={2} />
-        ) : (
-          <RefreshCw aria-hidden="true" className={cx("size-3.5", syncing && "spin")} strokeWidth={2} />
-        )}
-        {syncing ? (
-          "Checking…"
-        ) : done ? (
-          "No new changes"
-        ) : !stale ? (
-          "Check now"
-        ) : checkedAt ? (
-          <span>
-            Last checked <span aria-hidden="true"><Ago at={checkedAt} short plain /></span>
-            <span className="sr-only">
-              <Ago at={checkedAt} plain />, at {checkedTime(checkedAt)}. Check now
-            </span>
-          </span>
-        ) : (
-          <span>
-            Not checked yet<span className="sr-only">. Check now</span>
-          </span>
-        )}
-      </button>
-      {checkedAt && (
-        <span id={timeId} hidden>
-          Last checked <Ago at={checkedAt} plain />, at {checkedTime(checkedAt)}
-        </span>
-      )}
-      {tip.shown}
-    </>
   );
 }
 
@@ -1080,552 +864,173 @@ function checkedTime(checkedAt: string) {
     : at.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
-const modeOn: Record<Mode, string> = {
-  review: "Review mode is on.",
-  auto: "Auto mode is on.",
-};
-
-const modeSentences: Record<Mode, string> = {
-  review: "Every change waits for you.",
-  auto: "Edits that pass every check are accepted once they sit unchanged for 30 seconds.",
-};
-
-const modes: { mode: Mode; name: string; icon: LucideIcon }[] = [
-  { mode: "review", name: "Review", icon: Eye },
-  { mode: "auto", name: "Auto", icon: Zap },
-];
-
-function ModeControl() {
-  const { overview, act, busy, machines } = useHangar();
-  const [confirming, setConfirming] = useState(false);
-  const [switching, setSwitching] = useState(false);
-  // Announced here, since a page notice would sit behind the open menu and repeat what the switch shows.
-  const [said, setSaid] = useState("");
-  const describedBy = useId();
-  const named = (change: Change) => (
-    <>
-      the <strong className="font-semibold text-fg [overflow-wrap:anywhere]">{change.name}</strong>{" "}
-      {kindNames[change.kind].toLowerCase()} on{" "}
-      <span className="[overflow-wrap:anywhere]">{machines.get(change.machine)?.name ?? change.machine}</span>
-    </>
-  );
-  // The server's rule: an edit that passes every check, isn't stale and has no discard or keep
-  // already sent. Files found on a machine always wait for a person.
-  const ready = overview.changes.filter(
-    (change) =>
-      change.origin === "edit" &&
-      !change.request &&
-      !change.held &&
-      !change.stale &&
-      change.kind !== "manifest" &&
-      change.checks.every((check) => check.ok),
-  );
-  const left = overview.changes.filter((change) => !change.request).length - ready.length;
-  const stillWait =
-    left === 0
-      ? null
-      : ready.length === 0
-        ? left === 1
-          ? "Auto mode wouldn't accept the waiting change."
-          : `Auto mode wouldn't accept any of the ${left} waiting changes.`
-        : left === 1
-          ? "The other change needs your review."
-          : `The other ${left} changes need your review.`;
-  const setMode = (mode: Mode) => {
-    setSaid("");
-    return act(
-      (api) => api.setMode(mode),
-      () => {
-        setSaid(modeOn[mode]);
-        return { quiet: modeOn[mode] };
-      },
-    );
-  };
-  const confirm = confirming && (
-    <Confirm
-      title="Switch to auto mode?"
-      action="Switch to auto"
-      onCancel={() => setConfirming(false)}
-      onConfirm={() => void setMode("auto").then(() => setConfirming(false))}
-    >
-      {ready.length > 0 && ready.length <= 3 && (
-        <p>
-          Auto mode can accept{" "}
-          {ready.map((change, index) => (
-            <Fragment key={change.id}>
-              {index > 0 && (index === ready.length - 1 ? " and " : ", ")}
-              {named(change)}
-            </Fragment>
-          ))}
-          .{stillWait && ` ${stillWait}`}
-        </p>
-      )}
-      {/* A long list would bury the question, so it folds away behind its count. */}
-      {ready.length > 3 && (
-        <div>
-          <p>
-            Auto mode can accept {ready.length} waiting edits.{stillWait && ` ${stillWait}`}
-          </p>
-          <details className="group/list">
-            <summary className="-ml-1 inline-flex min-h-10 items-center gap-1 rounded-md px-1 text-fg hover:bg-hover">
-              <ChevronRight aria-hidden="true" className="size-4 text-faint transition-transform duration-200 group-open/list:rotate-90" />
-              <span className="group-open/list:hidden">Show edits</span>
-              <span className="hidden group-open/list:inline">Hide edits</span>
-            </summary>
-            <ul className="max-h-40 space-y-0.5 overflow-y-auto pl-6">
-              {ready.map((change) => (
-                <li key={change.id}>{named(change)}</li>
-              ))}
-            </ul>
-          </details>
-        </div>
-      )}
-      {ready.length === 0 && stillWait && <p>{stillWait}</p>}
-      <p>
-        Each machine accepts its own edits once they pass every check and sit unchanged for 30 seconds. These
-        always wait for you: files found on a machine, skills imported from a link, shared settings, library setup,
-        and edits made to an older version. You can roll back any accepted edit in History.
-      </p>
-    </Confirm>
-  );
+function ModeLink({ compact = false }: { compact?: boolean }) {
+  const { overview } = useHangar();
+  const auto = overview.mode === "auto";
+  const Icon = auto ? Zap : Eye;
   return (
-    <>
-      <div role="group" aria-label="Mode" className="grid grid-cols-2 gap-0.5 rounded-lg bg-hover p-0.5">
-        {modes.map(({ mode, name, icon: Icon }) => (
-          <WithTip key={mode} text={modeSentences[mode]}>
-            {(tip) => (
-              <button
-                {...tip}
-                type="button"
-                aria-pressed={overview.mode === mode}
-                aria-describedby={`${describedBy}-${mode}`}
-                aria-haspopup={mode === "auto" && overview.mode !== "auto" ? "dialog" : undefined}
-                aria-disabled={busy || undefined}
-                aria-busy={(switching && mode === "review") || undefined}
-                onClick={(event) => {
-                  // Safari doesn't focus a clicked button, and the dialog gives focus back to what had it.
-                  event.currentTarget.focus();
-                  if (busy || overview.mode === mode) return;
-                  if (mode === "auto") setConfirming(true);
-                  else {
-                    setSwitching(true);
-                    void setMode(mode).finally(() => setSwitching(false));
-                  }
-                }}
-                className={cx(
-                  "flex h-7 items-center justify-center gap-1.5 rounded-[0.625rem] leading-5 text-muted transition-[background-color,color,box-shadow] duration-200 -outline-offset-2 not-aria-disabled:hover:text-fg focus-visible:text-fg not-aria-disabled:not-aria-pressed:hover:bg-hover aria-disabled:cursor-not-allowed aria-disabled:not-aria-busy:not-aria-pressed:dim-late aria-pressed:font-medium aria-pressed:text-fg max-lg:h-10",
-                  // Auto is the riskier mode, so when it is on it reads as on from across the room.
-                  mode === "auto"
-                    ? "aria-pressed:bg-[color-mix(in_oklab,var(--color-accent)_14%,var(--color-segment))] aria-pressed:shadow-[0_1px_2px_rgb(0_0_0/0.08),0_0_0_1px_color-mix(in_oklab,var(--color-accent)_35%,transparent)]"
-                    : "aria-pressed:bg-segment aria-pressed:shadow-[0_1px_2px_rgb(0_0_0/0.08),0_0_0_1px_var(--color-segment-ring)]",
-                )}
-              >
-                {switching && mode === "review" ? (
-                  <LoaderCircle aria-hidden="true" className="spin size-3.5" strokeWidth={2} />
-                ) : (
-                  <Icon
-                    aria-hidden="true"
-                    className={cx("size-3.5", mode === "auto" && overview.mode === "auto" && "fill-current text-accent")}
-                    strokeWidth={2}
-                  />
-                )}
-                {name}
-                <span className="sr-only"> mode</span>
-                <span id={`${describedBy}-${mode}`} hidden>
-                  {modeSentences[mode]}
-                </span>
-              </button>
-            )}
-          </WithTip>
-        ))}
-      </div>
-      {/* If the mode changed elsewhere since, such as by the phone badge, the old news would be wrong. */}
-      <span role="status" className="sr-only">
-        {said === modeOn[overview.mode] ? said : ""}
-      </span>
-      {confirm}
-    </>
+    <a href={href("settings")} data-focus-key="mode"
+      className={cx(
+        "flex items-center gap-2 rounded-lg text-sm font-medium hover:bg-hover",
+        compact ? "min-h-10 px-2" : "min-h-11 px-2.5",
+        auto ? "bg-warn-wash text-warn" : "text-muted hover:text-fg",
+      )}>
+      <Icon aria-hidden="true" className={cx("size-4 shrink-0", compact && "max-[400px]:hidden")} />
+      <span className="whitespace-nowrap">{auto ? "Auto" : "Review"} mode</span>
+      {!compact && <ChevronRight aria-hidden="true" className="ml-auto size-4 text-faint" />}
+    </a>
   );
 }
 
-/**
- * Below lg: a bar with the menu and the brand, and on a tablet the views too. The menu opens the
- * sidebar as a drawer.
- */
-function MobileBar({
-  current,
-  item,
-  sidebarHidden,
-  onShowSidebar,
-}: {
+function Navigation({ current, item, sidebar = false, machineSelected = false }: { current: Tab; item: string | null; sidebar?: boolean; machineSelected?: boolean }) {
+  const { overview, reports } = useHangar();
+  const waiting = reports.reduce((sum, report) => sum + report.state.waiting, 0);
+  const problems = overview.machines.filter((machine) => machine.problems.length).length;
+  return (
+    <nav aria-label="Views" className={cx(
+      sidebar ? "mt-2 flex shrink-0 flex-col gap-0.5" :
+        "flex max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:z-30 max-lg:h-(--nav-room) max-lg:border-t max-lg:border-line max-lg:bg-panel max-lg:pb-[env(safe-area-inset-bottom)] lg:items-center lg:gap-1",
+    )}>
+      {tabs.map((tab) => {
+        const Icon = tabIcons[tab];
+        const alert = tab === "machines" && problems > 0;
+        const count = alert ? problems : tab === "changes" ? waiting : 0;
+        const label = alert ? problems === 1 ? " machine with a problem" : " machines with problems" : " to review";
+        const onMachine = machineSelected && tab === "machines";
+        return (
+          <a key={tab} href={href(tab)} title={count ? `${count}${label}` : undefined} aria-current={tab === current && !onMachine ? (item ? "true" : "page") : undefined}
+            className={cx(
+              "group flex items-center rounded-lg font-medium text-muted -outline-offset-2 hover:bg-hover hover:text-fg aria-[current]:text-fg",
+              sidebar
+                ? "min-h-9 gap-2.5 px-2 aria-[current]:bg-selected"
+                : "min-w-0 justify-center gap-1 max-lg:flex-1 max-lg:flex-col max-lg:text-[clamp(0.6875rem,3vw,0.8125rem)] max-lg:leading-4 max-lg:aria-[current]:font-semibold max-lg:aria-[current]:text-fg lg:min-h-10 lg:gap-2 lg:px-2.5 lg:aria-[current]:bg-selected",
+            )}>
+            <span className="relative grid size-5 shrink-0 place-items-center">
+              <Icon aria-hidden="true" className={cx("size-4.5", !sidebar && "max-lg:size-[1.3125rem]")} />
+              {!sidebar && count > 0 && (
+                <span className={cx("absolute -top-1 left-3.5 inline-grid h-4 min-w-4 place-items-center rounded-full px-1 text-[0.6875rem] leading-4 font-semibold text-panel lg:hidden",
+                  alert ? "bg-bad" : "bg-muted")}>
+                  {count > 99 ? "99+" : count}<span className="sr-only">{label}. </span>
+                </span>
+              )}
+            </span>
+            {tabNames[tab]}
+            {count > 0 && (
+              <span className={cx("ml-auto inline-flex h-5 min-w-5 items-center justify-center gap-1 rounded-full px-1.5 text-xs font-semibold tabular-nums",
+                alert ? "bg-bad/10 text-bad" : "bg-fg/8 text-fg", !sidebar && "max-lg:hidden")}>
+                {alert && sidebar && <CircleAlert aria-hidden="true" className="size-3" />}
+                {count}<span className="sr-only">{label}</span>
+              </span>
+            )}
+          </a>
+        );
+      })}
+    </nav>
+  );
+}
+
+function MobileBar({ current, item, sidebarHidden, onShowSidebar }: {
   current: Tab;
   item: string | null;
   sidebarHidden: boolean;
   onShowSidebar: () => void;
 }) {
-  const { overview, act, now } = useHangar();
-  const drawer = useRef<HTMLDialogElement>(null);
-  const checkNow = useCheck();
-  const [leavingAuto, setLeavingAuto] = useState(false);
-  const [said, setSaid] = useState("");
-  // Read by the resize handler, which is set up once.
-  const barStays = useRef(sidebarHidden);
-  barStays.current = sidebarHidden;
-  // Set when the chip switched to review, so focus can move off the chip once it has gone.
-  const leftAuto = useRef(false);
-  useLayoutEffect(() => {
-    if (!leftAuto.current || overview.mode !== "review" || leavingAuto) return;
-    leftAuto.current = false;
-    // Show sidebar when the bar stands in for it on a desktop, the menu button otherwise.
-    const targets = document.querySelectorAll<HTMLElement>("header [data-sidebar-toggle], [data-menu-button]");
-    [...targets].find((target) => target.checkVisibility())?.focus({ preventScroll: true });
-  }, [overview.mode, leavingAuto]);
-  // What the drawer hides that the owner should know about, shown as a dot on the menu button.
-  const troubledMachines = overview.machines.filter((machine) => machine.problems.length > 0);
-  const troubled = troubledMachines.length;
-  const [firstTroubled] = troubledMachines;
-  const tabsShown = useMedia("(width >= 48rem)");
+  const { overview, busy, offline, now } = useHangar();
+  const { syncing, nothingNew, check } = useCheck();
   const stale = !overview.checkedAt || now - Date.parse(overview.checkedAt) > staleCheckMs;
-  // Auto is the riskier mode, so on a small screen it stays in sight, one tap from switching back.
-  // It sits by the brand below lg and after the views from lg up, each copy in its own reading order.
-  const autoChip = (className: string) =>
-    overview.mode === "auto" && (
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        aria-label="Auto mode is on. Switch to review"
-        data-focus-key="auto-chip"
-        onClick={(event) => {
-          event.currentTarget.focus();
-          setLeavingAuto(true);
-        }}
-        className={cx("inline-flex h-10 shrink-0 items-center rounded-full -outline-offset-2 lg:h-8", className)}
-      >
-        <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[color-mix(in_oklab,var(--color-accent)_14%,var(--color-segment))] px-2.5 text-xs font-semibold text-fg shadow-[0_0_0_1px_color-mix(in_oklab,var(--color-accent)_35%,transparent)]">
-          <Zap aria-hidden="true" className="size-3.5 fill-current text-accent" strokeWidth={2} />
-          Auto
-        </span>
-      </button>
-    );
-  // The bar's Machines tab shows a problem from md up, so there the dot is left to a stale check.
-  const dot = (troubled > 0 || stale) && (
-    <span
-      aria-hidden="true"
-      className={cx(
-        "pointer-events-none absolute top-2.5 right-[5px] size-2 rounded-full ring-2 ring-bg",
-        troubled > 0 ? cx("bg-bad", stale ? "md:bg-warn" : "md:hidden") : "bg-warn",
-      )}
-    />
-  );
-  // Says what the dot shows: from md up the Machines tab carries problems, so the dot is only a stale check.
-  const problemCount = troubled > 0 && !tabsShown && plural(troubled, "machine has a problem", "machines have problems");
-  const notice = [
-    problemCount,
-    stale && "the last check is old",
-  ]
-    .filter((part) => part !== false)
-    .map((part) => `, ${part}`)
-    .join("");
-  // The same news for a pointer, worded as it reads in the drawer.
-  const menuNews = [
-    problemCount,
-    stale && (overview.checkedAt ? `Last checked ${ago(overview.checkedAt, now)}` : "Not checked yet"),
-  ].filter((part) => part !== false);
-  const waiting = overview.changes.filter((change) => !change.request).length;
-  const openMenu = (event: MouseEvent<HTMLButtonElement>) => {
-    // Safari doesn't focus a tapped button, and closing the menu gives focus back to it.
-    event.currentTarget.focus();
-    drawer.current?.showModal();
-    // Start on Close, not on the brand link, where Enter would leave the view.
-    drawer.current?.querySelector<HTMLElement>("[data-close-menu]")?.focus();
-  };
-  // Following a link in the drawer closes it.
-  useEffect(() => {
-    drawer.current?.close();
-  }, [current, item]);
-  // Widening the window to the desktop layout hides this bar, so an open menu would trap the page.
-  useEffect(() => {
-    const wide = window.matchMedia("(width >= 64rem)");
-    // A dialog left open in the layout that just hid stays modal and blocks the other one.
-    const onChange = () => {
-      // With the sidebar hidden the bar stays on a desktop, and only the drawer goes.
-      const hidden = wide.matches ? (barStays.current ? drawer.current : drawer.current?.closest("header")) : document.querySelector("aside");
-      // Innermost first, so each close hands focus to a dialog that is still open.
-      const open = [...(hidden?.querySelectorAll<HTMLDialogElement>("dialog[open]") ?? [])].reverse();
-      if (hidden instanceof HTMLDialogElement && hidden.open) open.push(hidden);
-      for (const dialog of open) dialog.close();
-      // Checked a frame later, once the layout that just hid has stopped drawing. The browser may
-      // already have dropped focus from it, so the last element focused is the one carried.
-      requestAnimationFrame(() =>
-        carryFocus(wide.matches ? "aside [aria-current], [data-sidebar-toggle]" : "[data-menu-button]", lastFocused),
-      );
-    };
-    // At md the bar's views appear and the drawer's go, or the other way round.
-    const tablet = window.matchMedia("(width >= 48rem)");
-    const onTablet = () =>
-      requestAnimationFrame(() => {
-        const was = lastFocused;
-        // A view link that went from the open drawer has its twin in the bar, behind the drawer.
-        if (was instanceof HTMLElement && !was.checkVisibility() && drawer.current?.contains(was)) {
-          drawer.current.close();
-          // Closing hands focus back to the menu button; the twin link is the better place.
-          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-        }
-        carryFocus("[data-menu-button]", was);
-      });
-    let lastFocused = document.activeElement;
-    const onFocus = (event: FocusEvent) => {
-      if (event.target instanceof Element) lastFocused = event.target;
-    };
-    document.addEventListener("focusin", onFocus);
-    wide.addEventListener("change", onChange);
-    tablet.addEventListener("change", onTablet);
-    return () => {
-      document.removeEventListener("focusin", onFocus);
-      wide.removeEventListener("change", onChange);
-      tablet.removeEventListener("change", onTablet);
-    };
-  }, []);
+  const done = !offline && nothingNew && !syncing;
+  const Icon = done ? Check : RefreshCw;
+  const label = syncing ? "Refreshing…" : offline ? "Retry" : done ? "No new changes" : "Refresh";
   return (
-    // 57px with its rule, so the 40px controls sit on whole pixels. From lg up the panel's own border
-    // is the edge, so the rule goes.
-    <header
-      data-bar
-      className={cx(
-        "sticky top-0 z-20 flex h-[57px] items-center gap-2 border-b border-line bg-bg/85 pr-4 pl-1 backdrop-blur-md lg:h-16 lg:items-start lg:border-b-0 lg:pt-5 lg:pr-2 lg:pl-0",
-        !sidebarHidden && "lg:hidden",
+    <header data-bar className={cx(
+      "sticky top-0 z-30 flex h-[57px] shrink-0 items-center gap-2 border-b border-line bg-panel px-3 lg:static lg:h-16 lg:gap-4 lg:border-0 lg:bg-bg lg:px-4",
+      !sidebarHidden && "lg:hidden",
+    )}>
+      {sidebarHidden && (
+        <IconButton icon={PanelLeftOpen} label="Show sidebar" keys={sidebarKey} data-sidebar-toggle
+          aria-keyshortcuts={sidebarShortcut} onClick={onShowSidebar} className="max-lg:hidden" />
       )}
-    >
-      <span className="relative shrink-0 lg:hidden">
-        <IconButton
-          icon={Menu}
-          label={`Open menu${notice}`}
-          tip={
-            <span className="flex flex-col items-start">
-              Menu
-              {menuNews.map((news) => (
-                <span key={news} className="font-normal text-bg/70">
-                  {news}
-                </span>
-              ))}
-            </span>
-          }
-          data-menu-button
-          className="!text-fg -outline-offset-2"
-          aria-haspopup="dialog"
-          onClick={openMenu}
-        />
-        {dot}
-      </span>
-      {/* From lg up this matches the sidebar's brand row, so Show sidebar sits where Hide sidebar was. */}
-      <div className="flex items-center gap-1 lg:w-[14rem] lg:shrink-0 lg:px-3 xl:w-[15.5rem]">
-        <span className="lg:flex-1 lg:pl-1.5 lg:[view-transition-name:brand]">
-          <Wordmark />
-        </span>
-        {sidebarHidden && (
-          <span className="relative shrink-0 [view-transition-name:toggle] max-lg:hidden">
-            <IconButton
-              icon={PanelLeftOpen}
-              label="Show sidebar"
-              keys={sidebarKey}
-              aria-keyshortcuts={sidebarShortcut}
-              data-sidebar-toggle
-              className="-outline-offset-2"
-              onClick={onShowSidebar}
-            />
-          </span>
-        )}
+      <a href={href("changes")} className="flex min-h-11 items-center rounded-md lg:max-xl:hidden">
+        <Wordmark compact={overview.mode === "auto"} />
+      </a>
+      <Navigation current={current} item={item} />
+      <div className="ml-auto flex items-center gap-1 max-[390px]:gap-0">
+        {overview.mode === "auto" && <ModeLink compact />}
+        <button type="button" aria-label={label} aria-busy={syncing || undefined} aria-disabled={busy || syncing || undefined}
+          data-focus-key="check-now" onClick={() => void check()}
+          title={offline ? "Try to reconnect" : overview.checkedAt ? `Last checked at ${checkedTime(overview.checkedAt)}` : "Not checked yet"}
+          className={cx(
+            "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-hover max-[390px]:gap-1 max-[390px]:px-1",
+            !offline && stale ? "bg-warn-wash text-warn" : "text-muted hover:text-fg",
+          )}>
+          <Icon aria-hidden="true" className={cx("size-4.5 max-[365px]:hidden", syncing && "spin", done && "text-ok")} />
+          <span className="sm:hidden">{syncing ? "Wait…" : offline ? "Retry" : "Refresh"}</span>
+          <span className="max-sm:hidden">{label}</span>
+        </button>
       </div>
-      {autoChip("ml-1 md:hidden")}
-      {/* A tablet has room for the views themselves, after the brand as on a wide screen; a phone gets
-          a shortcut to what waits. */}
-      <nav aria-label="Views" className="hidden items-center gap-0.5 md:ml-4 md:flex lg:ml-0">
-        {tabs.map((tab) => {
-          const Icon = tabIcons[tab];
-          // With its problem link beside it, the Machines tab gives up its end padding to keep the
-          // count as close as the Changes count is to its label.
-          const paired = tab === "machines" && firstTroubled !== undefined;
-          const problemOpen = paired && current === "machines" && item === firstTroubled.id;
-          const link = (
-            <a
-              key={tab}
-              href={href(tab)}
-              // While its problem link's machine is open, that link alone is the current one.
-              aria-current={tab === current && !problemOpen ? (item ? "true" : "page") : undefined}
-              className={cx(
-                "group relative flex h-8 items-center gap-2 rounded-md text-base/5 -outline-offset-2 transition-colors duration-150 before:absolute before:inset-x-0 before:-inset-y-1 hover:text-fg focus-visible:text-fg aria-[current]:font-medium aria-[current]:text-fg lg:gap-2.5 lg:before:hidden",
-                // Paired, the hover and selected fills go on the pair, so they take in the count.
-                paired ? "pr-0 pl-3 lg:pl-2.5" : "px-3 hover:bg-hover aria-[current]:bg-selected lg:px-2.5",
-                problemOpen ? "font-medium text-fg" : "text-muted",
-              )}
-            >
-              <Icon aria-hidden="true" className="size-4" strokeWidth={2} />
-              {tabNames[tab]}
-              {tab === "changes" && <Count count={waiting} tone="warn" />}
-            </a>
-          );
-          if (!paired) return link;
-          // The count goes straight to the machine that needs the owner, the first one if several do.
-          const label =
-            troubled === 1
-              ? `Open ${firstTroubled.name}, which has a problem`
-              : `Open ${firstTroubled.name}, the first of ${troubled} machines with problems`;
-          // Where it goes, then the fix: the pill already says there is a problem.
-          const problemTip = (
-            <span className="flex flex-col items-start gap-0.5">
-              <span className="font-semibold">Open {firstTroubled.name}</span>
-              <span className="font-normal text-bg/70">
-                {troubled === 1
-                  ? firstTroubled.problems.join(" ")
-                  : `${troubled} machines have problems: ${list(troubledMachines.map((machine) => machine.name))}.`}
-              </span>
-            </span>
-          );
-          return (
-            <span
-              key={tab}
-              className="group/pair flex items-center rounded-md transition-colors duration-150 hover:bg-hover has-[[aria-current]]:bg-selected"
-            >
-              {link}
-              <WithTip text={problemTip}>
-                {(tip) => (
-                  <a
-                    {...tip}
-                    href={href("machines", firstTroubled.id)}
-                    aria-label={label}
-                    aria-description={troubled === 1 ? firstTroubled.problems.join(" ") : undefined}
-                    aria-current={problemOpen ? "page" : undefined}
-                    onClick={(event) => {
-                      // The address doesn't change, so take the owner back to the card by hand.
-                      if (!problemOpen || isNewTabClick(event)) return;
-                      event.preventDefault();
-                      revisitMachine(firstTroubled.id);
-                    }}
-                    className="group/count relative grid h-8 items-center rounded-md pr-3 pl-2 -outline-offset-2 transition-colors duration-150 before:absolute before:inset-x-0 before:-inset-y-1 lg:pr-2.5 lg:before:hidden"
-                  >
-                    {/* The alert marks it as a way to the problem, not a count like the one on Changes. */}
-                    <span
-                      aria-hidden="true"
-                      className="inline-flex h-5 items-center gap-1 rounded-full bg-bad-wash px-1.5 text-xs font-semibold tabular-nums text-bad ring-bad/35 ring-inset group-hover/count:ring-1 not-dark:group-has-[[aria-current]]/pair:bg-raised group-has-[[aria-current]]/pair:ring-1 group-has-[[aria-current]]/pair:ring-bad/30"
-                    >
-                      <CircleAlert className="size-3" strokeWidth={2} />
-                      {troubled}
-                    </span>
-                  </a>
-                )}
-              </WithTip>
-            </span>
-          );
-        })}
-      </nav>
-      {sidebarHidden && <BarCheck {...checkNow} stale={stale} />}
-      <span role="status" className="sr-only max-lg:hidden">
-        {sidebarHidden && checkNow.nothingNew && !checkNow.syncing && "No new changes."}
-      </span>
-      {autoChip("max-md:hidden md:ml-auto lg:ml-2")}
-      {current !== "changes" && waiting > 0 && (
-        <a
-          href={href("changes")}
-          className="ml-auto inline-flex h-10 shrink-0 items-center rounded-full -outline-offset-2 md:hidden"
-        >
-          <span className="inline-flex h-8 items-center gap-1 rounded-full bg-warn-wash px-3 text-xs font-semibold whitespace-nowrap text-warn max-[22.5rem]:px-2">
-            <Inbox aria-hidden="true" className="hidden size-3.5 max-[22.5rem]:block" strokeWidth={2} />
-            {waiting}
-            <span className="max-[22.5rem]:sr-only"> waiting</span>
-            <span className="sr-only"> {waiting === 1 ? "change" : "changes"}</span>
-          </span>
-        </a>
-      )}
-      <span role="status" className="sr-only">
-        {said === modeOn[overview.mode] ? said : ""}
-      </span>
-      {leavingAuto && (
-        <Confirm
-          title="Switch to review mode?"
-          action="Switch to review"
-          onCancel={() => setLeavingAuto(false)}
-          onConfirm={() =>
-            void act(
-              (api) => api.setMode("review"),
-              () => ({ quiet: modeOn.review }),
-            ).then((switched) => {
-              leftAuto.current = switched;
-              setLeavingAuto(false);
-              setSaid("");
-              // Set once the dialog has gone, while the bar is no longer inert.
-              requestAnimationFrame(() => switched && setSaid(modeOn.review));
-            })
-          }
-        >
-          <p>Every change will wait for you again. Edits already accepted stay accepted.</p>
-        </Confirm>
-      )}
-      <dialog
-        ref={drawer}
-        data-drawer
-        aria-label="Menu"
-        onClick={(event) => {
-          if (event.target === event.currentTarget || (event.target as Element).closest("a")) event.currentTarget.close();
-        }}
-        className="m-0 h-dvh max-h-dvh w-[17.5rem] overscroll-contain max-w-[85vw] -translate-x-full border-r border-line bg-panel p-0 text-fg shadow-(--shadow-pop) transition-[translate,display,overlay] transition-discrete duration-150 ease-in open:translate-x-0 open:duration-200 open:ease-out starting:open:-translate-x-full backdrop:opacity-0 backdrop:transition-[opacity,display,overlay] backdrop:transition-discrete backdrop:duration-200 open:backdrop:opacity-100 starting:open:backdrop:opacity-0"
-      >
-        <Sidebar
-          current={current}
-          item={item}
-          action={<IconButton icon={X} label="Close menu" data-close-menu className="-outline-offset-2" onClick={() => drawer.current?.close()} />}
-        />
-      </dialog>
     </header>
   );
 }
 
-/** The page a device gets from a shared dashboard until the owner pairs it. */
 function Pair({ api }: { api: Api }) {
   const [code, setCode] = useState("");
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState("");
   return (
-    <Direction level="h1" icon={KeyRound} title="Pair this device">
-      <p>This dashboard is shared, and this device isn't paired with it yet. For a code, run this at a terminal on the machine that shares it:</p>
+    <section className="w-full max-w-md px-6 py-8" aria-labelledby="pair-title">
+      <h1 id="pair-title" className="text-2xl font-semibold tracking-tight">Pair this browser</h1>
+      <p className="mt-2 text-muted">This browser will be able to accept changes for all machines.</p>
+      <p className="mt-6 mb-2">1. Run this in a terminal on the computer running Agent Hangar.</p>
       <Command text="hangar pair" />
       <form
-        className="mx-auto flex max-w-sm flex-col gap-3 pt-1"
+        className="mt-5 space-y-3"
         onSubmit={(event) => {
           event.preventDefault();
+          if (sending) return;
+          const entered = code.replace(/[\s-]/g, "").toUpperCase();
+          if (!/^[A-HJ-NP-Z2-9]{8}$/.test(entered)) {
+            setRefusal("Enter all 8 characters. The code never uses I, O, 0 or 1.");
+            return;
+          }
           setSending(true);
           setRefusal("");
-          api.pair(code).then(
+          api.pair(entered).then(
             // The server sends the paired page with its token.
             () => location.reload(),
             (cause: unknown) => {
               setSending(false);
-              setRefusal(cause instanceof Error ? cause.message : "This device couldn't be paired.");
+              setRefusal(cause instanceof Error ? cause.message : "This browser couldn't be paired.");
             },
           );
         }}
       >
-        <label className="flex flex-col gap-1 text-left">
-          <span className="font-medium text-fg">Code</span>
+        <label className="flex flex-col gap-2">
+          <span>2. Enter the code within 10 minutes.</span>
           <input
             required
-            autoFocus
-            autoComplete="off"
+            autoCorrect="off"
+            autoComplete="one-time-code"
+            placeholder="Code from terminal"
             autoCapitalize="characters"
             spellCheck={false}
             value={code}
-            onChange={(event) => setCode(event.target.value)}
-            placeholder="ABCD-EFGH"
-            className={cx(fieldLook, "font-mono tracking-widest uppercase placeholder:tracking-widest")}
+            maxLength={17}
+            aria-describedby="code-help code-error"
+            aria-invalid={!!refusal}
+            onChange={(event) => {
+              setCode(event.target.value.replace(/[\s-]/g, "").toUpperCase());
+              setRefusal("");
+            }}
+            className={cx(fieldLook, "font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal")}
           />
         </label>
-        <Button type="submit" look="primary" icon={KeyRound} disabled={sending || !code.trim()}>
-          Pair this device
+        <p id="code-help" hidden={!!refusal} className="text-sm text-muted">8 characters, never I, O, 0 or 1. The dash is optional.</p>
+        <p id="code-error" role="alert" className="text-sm text-bad empty:hidden">{refusal}</p>
+        <Button type="submit" look="primary" disabled={sending}>
+          {sending ? "Pairing…" : "Pair this browser"}
         </Button>
-        <span role="alert" className="min-h-5 text-sm">
-          {refusal}
-        </span>
       </form>
-    </Direction>
+    </section>
   );
 }
 
@@ -1634,20 +1039,21 @@ function Down({ retry }: { retry: () => Promise<void> }) {
   const [retrying, setRetrying] = useState(false);
   const [still, setStill] = useState("");
   return (
-    <Direction level="h1" icon={Unplug} title={navigator.onLine ? `Can't reach Agent Hangar` : "You're offline"}>
-      {/* A browser with no network needs a network, not a service restart on the host. */}
-      {navigator.onLine ? (
-        <div role="alert" className="space-y-3">
-          <p>If it isn't running, start it on {host()} with:</p>
-          <Command text="hangar service install" />
-          <p>This page retries every 5&nbsp;seconds.</p>
-        </div>
-      ) : (
-        <div role="alert" className="space-y-3">
-          <p>Reconnect to load your machines' reports. This page retries every 5&nbsp;seconds.</p>
-        </div>
-      )}
-      <div className="flex flex-col items-center gap-2 pt-1">
+    <section className="w-full max-w-md px-6 py-8" aria-labelledby="reconnect-title">
+      <h1 id="reconnect-title" className="text-2xl font-semibold tracking-tight">
+        {navigator.onLine ? "Can't reach Agent Hangar" : "You're offline"}
+      </h1>
+      <div role="alert" className="mt-3 space-y-4">
+        {navigator.onLine ? (
+          <>
+            <p>Check that the computer running Agent Hangar is awake. For remote access, check Tailscale on both devices.</p>
+            <p>If Agent Hangar stopped, run this there and leave the terminal open.</p>
+            <Command text="hangar serve" />
+          </>
+        ) : <p>Reconnect this device to see your machines' reports.</p>}
+        <p className="text-sm text-muted">This page tries again every 5 seconds.</p>
+      </div>
+      <div className="mt-4 flex flex-wrap items-center gap-3">
         <Button
           icon={RotateCw}
           disabled={retrying}
@@ -1668,115 +1074,7 @@ function Down({ retry }: { retry: () => Promise<void> }) {
           {still}
         </span>
       </div>
-    </Direction>
-  );
-}
-
-/**
- * Copies a command, or selects it on the page where the browser won't let the page copy. A copy is
- * confirmed for a moment; a selection's next step shows until the selection goes.
- */
-function useCopy(text: string) {
-  const [done, setDone] = useState<"copied" | "selected" | null>(null);
-  useEffect(() => {
-    if (done === "copied") {
-      const timer = window.setTimeout(() => setDone(null), 2000);
-      return () => window.clearTimeout(timer);
-    }
-    if (done !== "selected") return;
-    const onChange = () => {
-      if (getSelection()?.isCollapsed ?? true) setDone(null);
-    };
-    document.addEventListener("selectionchange", onChange);
-    return () => document.removeEventListener("selectionchange", onChange);
-  }, [done]);
-  const copy = (shown: Element | null) => {
-    const copying = navigator.clipboard?.writeText(text) ?? Promise.reject(new Error("No clipboard"));
-    copying.then(
-      () => setDone("copied"),
-      () => {
-        if (shown) getSelection()?.selectAllChildren(shown);
-        setDone("selected");
-      },
-    );
-  };
-  // A touch screen copies from the selection's own menu; a keyboard uses the copy keys.
-  const keys = matchMedia("(pointer: coarse)").matches ? null : copyKey;
-  const next = keys ? `Press ${keys} to copy it.` : "Touch and hold the command, then tap Copy.";
-  // Outside the control, which may sit in the outage alert, so the result is announced once.
-  const said = createPortal(
-    <span role="status" className="sr-only">
-      {done === "copied" ? "Command copied." : done === "selected" ? `Command selected. ${next}` : ""}
-    </span>,
-    document.body,
-  );
-  return { done, copy, said, keys, next };
-}
-
-/** A shell command on its own line, with a button that copies it. */
-function Command({ text }: { text: string }) {
-  const code = useRef<HTMLElement>(null);
-  const { done, copy, said, keys, next } = useCopy(text);
-  return (
-    <div>
-      <div className="mx-auto flex max-w-sm items-center gap-2 rounded-lg border border-line bg-panel py-1 pr-1 pl-3.5 text-left">
-        <code className="flex-1 font-mono text-[0.8125rem] text-fg select-all">
-          <span aria-hidden="true" className="text-faint select-none">$ </span>
-          <span ref={code}>{text}</span>
-        </code>
-        {done === "selected" && keys && (
-          <kbd aria-hidden="true" className="inline-flex h-5 items-center rounded px-1.5 font-sans text-xs font-medium bg-hover text-muted">
-            {keys}
-          </kbd>
-        )}
-        <IconButton
-          icon={done === "copied" ? Check : Copy}
-          label={done === "copied" ? "Copied" : done === "selected" ? `Selected. ${next}` : "Copy command"}
-          onClick={() => copy(code.current)}
-        />
-        {said}
-      </div>
-      {done === "selected" && !keys && (
-        <p aria-hidden="true" className="mt-2 text-sm/5 text-muted">
-          {next}
-        </p>
-      )}
-    </div>
-  );
-}
-
-/** A command inside a line of text that copies itself when pressed. */
-function CopyChip({ text, tabIndex }: { text: string; tabIndex?: number }) {
-  const code = useRef<HTMLElement>(null);
-  const { done, copy, said, keys, next } = useCopy(text);
-  return (
-    <>
-      <button
-        type="button"
-        tabIndex={tabIndex}
-        aria-label={`Copy ${text}`}
-        onClick={() => copy(code.current)}
-        className="relative inline-flex h-6 items-center gap-1.5 rounded-md bg-warn-wash-strong px-1.5 font-mono text-xs text-fg -outline-offset-2 ring-warn/40 ring-inset before:absolute before:inset-x-0 before:-inset-y-2 hover:ring-1"
-      >
-        <code ref={code}>{text}</code>
-        {/* Selected, not copied, where the browser refused: the keys finish the job. */}
-        {done === "selected" && keys ? (
-          <kbd aria-hidden="true" className="inline-flex h-4 items-center rounded px-1 font-sans text-xs font-medium bg-warn-wash text-warn">
-            {keys}
-          </kbd>
-        ) : done === "copied" ? (
-          <Check aria-hidden="true" className="size-3 text-ok" strokeWidth={2} />
-        ) : (
-          <Copy aria-hidden="true" className="size-3 text-muted" strokeWidth={2} />
-        )}
-        {said}
-      </button>
-      {done === "selected" && !keys && (
-        <span aria-hidden="true" className="basis-full text-xs text-muted">
-          {next}
-        </span>
-      )}
-    </>
+    </section>
   );
 }
 
@@ -1893,7 +1191,7 @@ function NoticeBar({ notice, onDismiss }: { notice: Notice; onDismiss: (id: numb
       }}
       style={{ "--bar": `${bar}px`, "--right": `${right}px`, "--gap": bar ? "1.3125rem" : "2.5rem" } as CSSProperties}
       className={cx(
-        "rise fixed inset-x-4 [view-transition-name:toast] bottom-[calc(max(var(--bar),var(--selection-room,0px))+1rem)] z-30 lg:bottom-[calc(var(--bar)+var(--gap))] flex items-start gap-3 rounded-xl border bg-raised py-3 pr-3.5 pl-3.5 shadow-(--shadow-pop) sm:left-auto sm:right-4 sm:w-[24rem] lg:right-(--right)",
+        "rise fixed inset-x-4 bottom-[calc(var(--nav-room)+max(var(--bar),var(--selection-room,0px))+0.75rem)] z-30 lg:bottom-[calc(max(var(--bar),var(--selection-room,0px))+var(--gap))] flex items-start gap-3 rounded-xl border bg-raised py-3 pr-3.5 pl-3.5 shadow-(--shadow-pop) sm:left-auto sm:right-4 sm:w-[24rem] lg:right-(--right)",
         notice.tone === "error" ? "border-bad/35" : "border-line",
         // A check's rows name a kind and a machine, which fit on one line from xl up.
         notice.findings && "xl:w-[27rem]",
@@ -1916,7 +1214,7 @@ function NoticeBar({ notice, onDismiss }: { notice: Notice; onDismiss: (id: numb
             id={textId}
             role={notice.tone === "error" ? "alert" : undefined}
             aria-hidden={notice.tone === "done" || undefined}
-            className="min-w-0 flex-1 pt-px pr-8 [overflow-wrap:break-word]"
+            className="max-h-[min(38dvh,18rem)] min-w-0 flex-1 overflow-y-auto overscroll-contain pt-px pr-8 [overflow-wrap:anywhere]"
           >
             {notice.text}
           </p>

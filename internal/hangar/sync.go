@@ -44,7 +44,10 @@ type pendingItem struct {
 	Base string `json:"base"`
 	// Version is the id of the item's content in this machine's snapshot. A decision names
 	// the version it was made on, so it never lands on content the owner didn't see.
-	Version string `json:"version"`
+	Version    string `json:"version"`
+	Comparison string `json:"comparison,omitempty"`
+	Incomplete bool   `json:"incomplete,omitempty"`
+	Skipped    string `json:"skipped,omitempty"` // fingerprint of local entries the Git snapshot omits
 
 	source string    // for a found item, the real path
 	latest time.Time // when this machine first saw its current version
@@ -290,6 +293,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 			ID: p.Target.ID, Tool: string(p.Target.Layout.Tool), Name: p.Target.Name,
 			Dir: d.placer.Show(p.Target.Dir), Standard: p.Target.Standard,
 			Skills: orEmpty(p.Skills), Agents: orEmpty(p.Agents), Own: orEmpty(p.Own), Kept: orEmpty(p.Kept),
+			BlockedDirs: p.BlockedDirs,
 		}
 		if p.Instructions != "" {
 			file := p.Instructions
@@ -313,7 +317,7 @@ func orEmpty(list []string) []string {
 func (d *Hangar) dropConsumed(head string, pending []pendingItem, l *local) []pendingItem {
 	took := map[string]bool{}
 	if last, known := d.readState(d.id.ID); known {
-		_, took = d.taken(d.id.ID, last.Head, head)
+		took = d.taken(d.id.ID, last.Head, head).offers
 	}
 	consumed := map[string]string{}
 	kept := []pendingItem{}
@@ -470,7 +474,7 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		if reason := checks.Secret(scanned); reason != "" {
 			p.Held = true
 			p.Checks = append(p.Checks, api.Check{Name: "secrets", OK: false,
-				Detail: reason + ". It stays on this machine until that is removed."})
+				Detail: d.secretWarning(reason)})
 		} else {
 			p.Checks = append(p.Checks, api.Check{Name: "secrets", OK: true, Detail: "Nothing in it looks like a key or a password."})
 		}
@@ -585,11 +589,12 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	defer ix.close()
 	for index, p := range pending {
 		if p.Held {
+			pending[index].Comparison = ""
 			pending[index].Version = d.heldVersion(p)
 			continue
 		}
 		if p.Origin == "found" {
-			err = ix.addFolder(p.source, p.Item)
+			err = ix.addFolder(&pending[index])
 		} else {
 			err = ix.addItem(p.Item)
 		}
@@ -603,12 +608,17 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	}
 	if tree == d.rev(head+"^{tree}") {
 		// A queued Keep still needs to match the machine's exact copy.
+		var snapshot string
 		for i, p := range pending {
 			if !p.Held && p.Origin == "found" {
 				pending[i].Version = d.rev(head + ":" + p.Item)
+				if p.Incomplete {
+					// The files match, but a skipped entry keeps this offer open for review.
+					snapshot = head
+				}
 			}
 		}
-		return "", nil
+		return snapshot, nil
 	}
 	commit, err := d.commitTree(tree, []string{head}, "waiting changes", machineSignature)
 	if err != nil {
@@ -626,7 +636,7 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 			p.Held, heldMore = true, true
 			for at := range p.Checks {
 				if p.Checks[at].Name == "secrets" {
-					p.Checks[at] = api.Check{Name: "secrets", OK: false, Detail: reason + ". It stays on this machine until that is removed."}
+					p.Checks[at] = api.Check{Name: "secrets", OK: false, Detail: reason}
 				}
 			}
 		}
@@ -683,10 +693,14 @@ func (d *Hangar) heldVersion(p pendingItem) string {
 // scanLimit is the largest file Agent Hangar reads to look for secrets. A larger one is held.
 const scanLimit = 32 << 20
 
+func (d *Hangar) secretWarning(reason string) string {
+	return reason + ". Remove the possible secret on " + d.id.Name + " before sharing this file."
+}
+
 // secretIn checks what commit changes in item against head, reading the committed bytes.
 func (d *Hangar) secretIn(head, commit, item string) string {
 	// What can't be read can't be called clean, so every failure here holds the item.
-	const unreadable = " couldn't be read to check it for secrets"
+	unreadable := " couldn't be checked for secrets. Check that Hangar can read it on " + d.id.Name + "."
 	changed, err := d.diffFiles(head, commit, item)
 	if err != nil {
 		return item + unreadable
@@ -725,7 +739,7 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 				return path + unreadable
 			}
 			if reason := checks.Secret([]checks.File{{Path: path, Content: content}}); reason != "" {
-				return reason
+				return d.secretWarning(reason)
 			}
 		}
 		return ""
@@ -740,10 +754,10 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 			return cmp.Or(check(), file.Path+unreadable)
 		}
 		if e.mode == "120000" {
-			return cmp.Or(check(), file.Path+" is a link, so what it shows on each machine can't be checked")
+			return cmp.Or(check(), file.Path+" is a link. Replace it with a regular file on "+d.id.Name+" so Hangar can check it for secrets.")
 		}
 		if e.size > scanLimit {
-			return cmp.Or(check(), file.Path+" is too large to check for secrets")
+			return cmp.Or(check(), fmt.Sprintf("%s is too large to check for secrets. Reduce it to %d MiB or less on %s.", file.Path, scanLimit>>20, d.id.Name))
 		}
 		if total+e.size > scanLimit {
 			if reason := check(); reason != "" {

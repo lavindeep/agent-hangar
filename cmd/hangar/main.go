@@ -408,15 +408,18 @@ func run(args []string) error {
 			if err := sameAsListed(rest[index], listedVersions[id], version); err != nil {
 				return err
 			}
-			versions[id] = version
+			versions[id] = listedVersions[id]
 			fmt.Fprintf(os.Stderr, "\n%s\n", id)
 			printSides(os.Stderr, d, id)
 			printDiff(os.Stderr, diff)
 		}
-		if err := confirm("accept", fmt.Sprintf("Accept %s into the library and send to every machine?", plural(len(ids), "this change", "these %d changes"))); err != nil {
+		if len(overview.History) == 0 {
+			return errors.New("couldn't read the current library. Run hangar sync and review the changes again")
+		}
+		if err := confirm("accept", fmt.Sprintf("Accept %s into the library?", plural(len(ids), "this change", "these %d changes"))); err != nil {
 			return err
 		}
-		if err := d.Accept(ids, versions); err != nil {
+		if err := d.AcceptAt(overview.History[0].Commit, ids, versions, false); err != nil {
 			return decisionError(err, rest)
 		}
 		printDecided(overview, ids, "Accepted %s from %s.")
@@ -1233,7 +1236,7 @@ func resolve(env hangar.Env, overview api.Overview, given string) (id, version s
 // sameAsListed refuses a change whose content moved on after it was listed, even before
 // the next sync reports the move.
 func sameAsListed(given, listed, current string) error {
-	if listed != "" && listed != current {
+	if listed != "" && listed != current && !strings.HasPrefix(listed, current+":") {
 		return fmt.Errorf("%s changed after it was listed. Run hangar changes again", given)
 	}
 	return nil

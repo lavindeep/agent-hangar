@@ -1,25 +1,25 @@
 import { createContext, type ReactNode, use, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { flushSync } from "react-dom";
 import { type Api, unpaired } from "../api/client";
 import type { Overview } from "../api/types";
-import type { Index } from "./words";
+import type { Index, Report } from "./words";
 
 export interface Hangar extends Index {
   api: Api;
   overview: Overview;
+  reports: Report[];
   now: number;
-  /** True while a decision is on its way to the server. */
+  /** True while a command is in progress. */
   busy: boolean;
+  offline: boolean;
+  reconnect: () => Promise<void>;
   /**
    * Runs one action, shows `done` when it worked, and resolves to whether it did. A `{ quiet }`
    * result is only announced, for an outcome the place it was asked from already shows. A
-   * `findings` result is a list whose rows carry their own icons, with the words to announce. A
-   * `still` action applies its result without a transition, so nothing on the page stops taking clicks.
+   * `findings` result is a list whose rows carry their own icons, with the words to announce.
    */
-  act: (
-    run: (api: Api) => Promise<Overview>,
-    done: (overview: Overview) => ReactNode | { quiet: string } | { findings: ReactNode; spoken: string },
-    options?: { still?: boolean },
+  act: <T extends Overview>(
+    run: (api: Api) => Promise<T>,
+    done: (overview: T) => ReactNode | { quiet: string } | { findings: ReactNode; spoken: string },
   ) => Promise<boolean>;
 }
 
@@ -51,6 +51,8 @@ export function useOverview(api: Api) {
   // The server answers one request at a time, so a read behind a slow check would time out and
   // look like an outage. Polls wait while an action runs, and what one says meanwhile is dropped.
   const acting = useRef(0);
+  // Between syncs the same report comes back many times. Keep search results and rows intact.
+  const previous = useRef("");
 
   const refresh = useCallback(async () => {
     if (acting.current > 0) return;
@@ -63,11 +65,17 @@ export function useOverview(api: Api) {
     };
     try {
       const overview = await api.overview();
-      if (isLatest()) setState({ overview, error: null });
+      if (!isLatest()) return;
+      const snapshot = JSON.stringify(overview);
+      if (previous.current === snapshot) return;
+      previous.current = snapshot;
+      setState({ overview, error: null });
     } catch (cause) {
       const error = errorText(cause);
       // An unpaired device must not see the last report again if a later poll fails another way.
-      if (isLatest()) setState((last) => ({ overview: error === unpaired ? null : last.overview, error }));
+      if (!isLatest()) return;
+      previous.current = "";
+      setState((last) => last.error === error ? last : { overview: error === unpaired ? null : last.overview, error });
     }
   }, [api]);
 
@@ -80,11 +88,10 @@ export function useOverview(api: Api) {
     }
   }, []);
 
-  const apply = useCallback((overview: Overview, still = false) => {
+  const apply = useCallback((overview: Overview) => {
     generation.current += 1;
-    const update = () => setState({ overview, error: null });
-    if (still) update();
-    else transition(update);
+    previous.current = "";
+    setState({ overview, error: null });
   }, []);
 
   useEffect(() => {
@@ -110,8 +117,13 @@ export function useOverview(api: Api) {
 export function useNow(): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), pollMs);
-    return () => window.clearInterval(timer);
+    const update = () => { if (!document.hidden) setNow(Date.now()); };
+    const timer = window.setInterval(update, 30_000);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
   }, []);
   return now;
 }
@@ -122,7 +134,7 @@ export type Loaded<T> =
   | { status: "error"; message: string; retry: () => void };
 
 /** Loads one thing by key, and loads again when the key changes. */
-export function useLoaded<T>(key: string, load: () => Promise<T>): Loaded<T> {
+export function useLoaded<T>(key: string, load: () => Promise<T>, refreshOn?: string | null): Loaded<T> {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ key: string; loaded: Loaded<T> } | null>(null);
   const loadRef = useRef(load);
@@ -130,7 +142,10 @@ export function useLoaded<T>(key: string, load: () => Promise<T>): Loaded<T> {
 
   useEffect(() => {
     let current = true;
-    const retry = () => setAttempt((count) => count + 1);
+    const retry = () => {
+      setResult(null);
+      setAttempt((count) => count + 1);
+    };
     loadRef.current().then(
       (value) => current && setResult({ key, loaded: { status: "ready", value } }),
       (cause: unknown) =>
@@ -139,55 +154,39 @@ export function useLoaded<T>(key: string, load: () => Promise<T>): Loaded<T> {
     return () => {
       current = false;
     };
-  }, [key, attempt]);
+  }, [key, attempt, refreshOn]);
 
   return result?.key === key ? result.loaded : { status: "loading" };
 }
 
-export const tabs = ["changes", "machines", "library", "history"] as const;
+export const tabs = ["changes", "library", "machines", "history", "settings"] as const;
 export type Tab = (typeof tabs)[number];
 
 const isTab = (value: string): value is Tab => tabs.some((tab) => tab === value);
 
 /** "#/library/skills/review/SKILL.md" selects the library tab and that item. */
-export const href = (tab: Tab, item?: string) =>
-  item ? `#/${tab}/${encodeURIComponent(item)}` : `#/${tab}`;
-
-const subscribeToHash = (onChange: () => void) => {
-  const changed = () => transition(onChange);
-  window.addEventListener("hashchange", changed);
-  return () => window.removeEventListener("hashchange", changed);
+export const href = (tab: Tab, item?: string, scope?: string | null) => {
+  const path = item ? `#/${tab}/${encodeURIComponent(item)}` : `#/${tab}`;
+  return scope && tab === "changes" ? `${path}?machine=${encodeURIComponent(scope)}` : path;
 };
 
-/** Runs a state change as a view transition, so what changed cross-fades and moves into place. */
-export function transition(update: () => void, type?: string) {
-  // Engines without transition types would run a typed one with the default page cross-fade.
-  const unsupported =
-    !document.startViewTransition || (type !== undefined && !("types" in ViewTransition.prototype));
-  // A transition takes the taps meant for an open dialog, and the page behind it is out of view.
-  const covered = document.querySelector("dialog:modal") !== null;
-  if (unsupported || covered || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    update();
-    return;
-  }
-  const run = () => flushSync(update);
-  // A transition cut short by the next one still applies its update; only the animation is skipped.
-  document.startViewTransition(type ? { update: run, types: [type] } : run).ready.catch(() => {});
-}
+const subscribeToHash = (onChange: () => void) => {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+};
 
-/** A view-transition-name for a row, so it slides into place when the rows around it change. */
-export const rowName = (id: string) => `row-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-
-export function useRoute(): { tab: Tab; item: string | null } {
+export function useRoute() {
   return routeOf(useSyncExternalStore(subscribeToHash, () => location.hash));
 }
 
-/** The address as it is now. The route a view renders from trails it while a view transition runs. */
+/** The address as it is now. The page can change before an action finishes. */
 export const currentRoute = () => routeOf(location.hash);
 
-function routeOf(hash: string): { tab: Tab; item: string | null } {
-  const [tab = "", item] = hash.replace(/^#\/?/, "").split("/");
-  return { tab: isTab(tab) ? tab : "changes", item: item ? decode(item) : null };
+function routeOf(hash: string): { tab: Tab; item: string | null; scope: string | null } {
+  const [path = "", params] = hash.replace(/^#\/?/, "").split("?", 2);
+  const [tab = "", item] = path.split("/");
+  const scope = tab === "changes" && params ? new URLSearchParams(params).get("machine") || null : null;
+  return { tab: isTab(tab) ? tab : "changes", item: item ? decode(item) : null, scope };
 }
 
 /** Whether a media query matches, kept up to date. */

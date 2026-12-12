@@ -35,7 +35,8 @@ func TestOverviewReadsTheAcceptedSkillsAndEachMachinesPendingVersions(t *testing
 		t.Fatalf("expected alpha's edit and beta's three files, got %+v", page.Changes)
 	}
 	for _, change := range page.Changes {
-		offered, accepted, ok := strings.Cut(change.Version, ":")
+		offered, rest, ok := strings.Cut(change.Version, ":")
+		accepted, _, _ := strings.Cut(rest, ":")
 		want := a.rev("origin/main:" + change.Item)
 		if !ok || accepted != want || change.InLibrary != (want != "") || offered != a.rev(pendingRef(change.Machine)+":"+change.Item) {
 			t.Errorf("wrong versions for %s: %s", change.ID, change.Version)

@@ -1,10 +1,10 @@
-import { Bot, FileText, Package, Settings2, Sparkles, type LucideIcon } from "lucide-react";
+import { BookOpen, FileText, Package, Settings2, Workflow, type LucideIcon } from "lucide-react";
 import type { ItemKind } from "../api/types";
 
 export const kindIcons: Record<ItemKind, LucideIcon> = {
   instructions: FileText,
-  skill: Sparkles,
-  agent: Bot,
+  skill: BookOpen,
+  agent: Workflow,
   settings: Settings2,
   manifest: Package,
 };

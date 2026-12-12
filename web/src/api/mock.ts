@@ -1,8 +1,9 @@
 // A pretend hangar binary, so the dashboard can be built and clicked through without one.
 // POSTs change the state held here. Nothing leaves the page.
 
-import { type Api, type Decided, type LibraryFile, unpaired } from "./client";
-import type { Change, Diff, DiffFile, HistoryEntry, Machine, Overview, Skill, Target, Tool } from "./types";
+import { type Api, type Decided, type LibraryFile, planInstructions, unpaired } from "./client";
+import type { Change, Diff, DiffFile, HistoryEntry, Machine, Overview, RuleChange, Skill, Target, Tool } from "./types";
+import { parseSelector } from "../lib/words";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -88,8 +89,7 @@ function initialState(now: number) {
       seenAt: at(12_000),
       head: "c41f9e2",
       behind: false,
-      version: "0.4.0",
-      tag: 0,
+      version: "0.1.0",
       targets: [
         target(LINUXBOX, "claude"),
         target(LINUXBOX, "codex"),
@@ -115,8 +115,7 @@ function initialState(now: number) {
       seenAt: at(40_000),
       head: "c41f9e2",
       behind: false,
-      version: "0.4.0",
-      tag: 1,
+      version: "0.1.0",
       targets: [target(STUDIO, "claude"), target(STUDIO, "codex"), target(STUDIO, "antigravity")],
       problems: [],
       kept: [],
@@ -131,11 +130,10 @@ function initialState(now: number) {
       seenAt: at(3 * minute),
       head: "8a6d0b7",
       behind: true,
-      version: "0.4.0",
-      tag: 2,
+      version: "0.1.0",
       targets: [{ ...target(GAMING, "claude"), own: ["skills/unity"], kept: ["skills/unity"] }, target(GAMING, "codex")],
       problems: [
-        "Codex is running, so its settings file is locked. Close Codex on gaming-pc and it catches up.",
+        "Close Codex on gaming-pc so Hangar can update its settings. Hangar tries again every minute.",
       ],
       kept: ["skills/unity"],
       leftAlone: ["~/.claude/skills/blender links to ~/dotfiles/skills/blender"],
@@ -149,8 +147,7 @@ function initialState(now: number) {
       seenAt: at(4 * day + 5 * hour),
       head: "2e7b310",
       behind: true,
-      version: "0.3.2",
-      tag: 3,
+      version: "0.1.0-dev",
       targets: [target(THINKPAD, "claude"), target(THINKPAD, "codex")],
       problems: [],
       kept: [],
@@ -187,6 +184,7 @@ function initialState(now: number) {
       ],
       liveOn: [`${LINUXBOX}/claude`, `${LINUXBOX}/codex`, `${LINUXBOX}/antigravity`, WORK_TARGET],
       next: [],
+      localTargets: [],
       reaches: everyMachine,
       request: null,
       version: "e3b0c44298fc",
@@ -209,7 +207,8 @@ function initialState(now: number) {
       ],
       liveOn: [`${STUDIO}/claude`, `${STUDIO}/codex`, `${STUDIO}/antigravity`],
       next: [],
-      reaches: [LINUXBOX, STUDIO, THINKPAD],
+      localTargets: [],
+      reaches: [LINUXBOX],
       request: null,
       version: "9f86d081884c",
     },
@@ -234,6 +233,7 @@ function initialState(now: number) {
       ],
       liveOn: [`${STUDIO}/claude`],
       next: [],
+      localTargets: [],
       reaches: everyMachine,
       request: null,
       version: "2c26b46b68ff",
@@ -253,7 +253,8 @@ function initialState(now: number) {
       checks: [passes("secrets", "No keys, tokens or passwords in the file.")],
       liveOn: [`${THINKPAD}/claude`, `${THINKPAD}/codex`],
       next: [],
-      reaches: [LINUXBOX, STUDIO, THINKPAD],
+      localTargets: [],
+      reaches: [LINUXBOX],
       request: null,
       version: "fcde2b2edba5",
     },
@@ -273,7 +274,8 @@ function initialState(now: number) {
       liveOn: [`${GAMING}/claude`],
       // Codex on gaming-pc has a different version, which comes back here once this one is decided.
       next: [`${GAMING}/codex`],
-      reaches: [LINUXBOX, STUDIO, THINKPAD],
+      localTargets: [],
+      reaches: [LINUXBOX],
       request: null,
       version: "b5bb9d8014a0",
     },
@@ -293,11 +295,12 @@ function initialState(now: number) {
       stale: false,
       held: true,
       checks: [
-        fails("secrets", "Line 6 of scripts/backup.sh looks like a storage access key."),
+        fails("secrets", "Line 6 of scripts/backup.sh looks like a storage access key. Remove the possible secret on linuxbox before sharing this file."),
         passes("skill-format", "SKILL.md has a name and a description."),
       ],
       liveOn: [`${LINUXBOX}/claude`],
       next: [],
+      localTargets: [],
       reaches: everyMachine,
       request: null,
       version: "7d865e959b24",
@@ -321,6 +324,7 @@ function initialState(now: number) {
       ],
       liveOn: [`${GAMING}/claude`, `${GAMING}/codex`],
       next: [],
+      localTargets: [],
       reaches: everyMachine,
       request: "discard",
       version: "3fdba35f04dc",
@@ -347,6 +351,7 @@ function initialState(now: number) {
       checks: [passes("secrets", "No keys, tokens or passwords in the file.")],
       liveOn: [`${machine}/claude`],
       next: [],
+      localTargets: [],
       reaches: everyMachine,
       request: null,
       version,
@@ -363,7 +368,7 @@ function initialState(now: number) {
     {
       ...waits(STUDIO, "skills/diagnosing-bugs", "edit", 3 * hour, "0f5a3c7e9b12"),
       held: true,
-      checks: [fails("secrets", "Line 12 of SKILL.md looks like an API token.")],
+      checks: [fails("secrets", "Line 12 of SKILL.md looks like an API token. Remove the possible secret on studio-mac before sharing this file.")],
     },
   );
   // Each tool reads its own copy of what it found. old-thinkpad runs an older version, whose report doesn't list them.
@@ -377,11 +382,11 @@ function initialState(now: number) {
   const history: HistoryEntry[] = [
     {
       commit: "c41f9e2",
-      subject: "Give Claude Code (work) on linuxbox work.md",
+      subject: "Set instructions for Claude Code (work) on linuxbox to work.md",
       at: at(hour + 20 * minute),
       by: "you",
       machine: null,
-      items: ["instructions/work.md"],
+      items: ["hangar.toml"],
       kind: "assign",
       rolledBack: false,
       first: false,
@@ -399,12 +404,13 @@ function initialState(now: number) {
     },
     {
       commit: "5d02c8a",
-      subject: "Roll back “Accept writing-prs from studio-mac”",
+      subject: "Roll back: Accept writing-prs from studio-mac",
       at: at(day + 2 * hour),
       by: "you",
       machine: null,
       items: ["skills/writing-prs"],
       kind: "rollback",
+      rollbackOf: "f3a91d4",
       rolledBack: false,
       first: false,
     },
@@ -707,6 +713,7 @@ function initialState(now: number) {
 
   const historyDiffs: Record<string, Diff> = {
     c41f9e2: {
+      instructions: { target: `target:${WORK_TARGET}`, before: null, after: "work.md", inherited: "default.md" },
       files: [
         file(
           "hangar.toml",
@@ -875,11 +882,10 @@ function settle(overview: Overview): Overview {
     );
 
   for (const { machine, target } of everyTarget) {
-    target.instructions =
-      assignment.target[target.id] ??
-      assignment.machine[machine.id] ??
-      assignment.tool[target.tool] ??
-      assignment.default;
+    const tool = assignment.tool[target.tool];
+    const local = assignment.machine[machine.id];
+    target.instructions = assignment.target[target.id] ??
+      (local && tool && local !== tool ? null : (local ?? tool ?? assignment.default) || null);
     target.skills = library.skills.filter((skill) => gets(skill.only, machine, target)).map((skill) => skill.name);
     target.agents =
       target.tool === "claude"
@@ -887,15 +893,30 @@ function settle(overview: Overview): Overview {
         : [];
   }
   for (const item of library.skills) {
-    item.recipients = everyTarget.filter(({ target }) => target.skills.includes(item.name)).map(({ target }) => target.id);
+    item.recipients = everyTarget.filter(({ target }) => target.skills.includes(item.name) && !target.kept.includes(`skills/${item.name}`)).map(({ target }) => target.id);
   }
   for (const item of library.agents) {
-    item.recipients = everyTarget.filter(({ target }) => target.agents.includes(item.name)).map(({ target }) => target.id);
+    item.recipients = everyTarget.filter(({ target }) => target.agents.includes(item.name) && !target.kept.includes(`agents/${item.name}.md`)).map(({ target }) => target.id);
   }
   for (const instructions of library.instructions) {
     instructions.usedBy = everyTarget
       .filter(({ target }) => target.instructions === instructions.file)
       .map(({ target }) => target.id);
+  }
+  for (const change of overview.changes) {
+    const origin = machines.find((machine) => machine.id === change.machine);
+    change.localTargets = change.version.startsWith("deleted:") ? [] : (origin?.targets ?? [])
+      .filter((target) => {
+        if (change.liveOn.includes(target.id) || target.own?.includes(change.item)) return false;
+        switch (change.kind) {
+          case "instructions": return target.instructions === change.name;
+          case "skill": return !change.inLibrary || target.skills.includes(change.name);
+          case "agent": return target.tool === "claude" && (!change.inLibrary || target.agents.includes(change.name));
+          case "settings": return change.name === (target.tool === "claude" ? "claude.json" : "codex.toml") && target.tool !== "antigravity";
+          case "manifest": return false;
+        }
+      })
+      .map((target) => target.id);
   }
   overview.head = overview.history[0]?.commit ?? overview.head;
   return overview;
@@ -903,9 +924,57 @@ function settle(overview: Overview): Overview {
 
 const commitId = () => Math.random().toString(16).slice(2, 9).padEnd(7, "0");
 
+function reverseDiff(state: Overview, diff: Diff): Diff {
+  const files = diff.files.map((file): DiffFile => ({
+    ...file,
+    status: file.status === "added" ? "deleted" : file.status === "deleted" ? "added" : "modified",
+    mode: file.mode === "+x" ? "-x" : file.mode === "-x" ? "+x" : "",
+    patch: file.patch.replace(/^@@ -([\d,]+) \+([\d,]+) @@/gm, "@@ -$2 +$1 @@")
+      .replace(/^[+-]/gm, (sign) => sign === "+" ? "-" : "+"),
+  }));
+  if (!diff.instructions) return { files };
+
+  // Reverse just these rules so later assignments to other scopes survive.
+  const library = { ...state.library };
+  function reverse(rule: RuleChange) {
+    const { scope, key } = parseSelector(rule.target) ?? { scope: "default", key: "" };
+    const current = scope === "default" ? library.assignment.default :
+      Object.entries(library.assignment[scope]).find(([selector]) => selector === key)?.[1];
+    if ((current ?? null) !== rule.after) throw new Error("A later change touched this rule. Roll back the later change first.");
+    const { planned, targets } = planInstructions({ ...state, library }, { scope, key, file: rule.before });
+    library.assignment = planned;
+    const target = scope === "target" ? targets.find((row) => row.target.id === key) : undefined;
+    const inherited = !rule.before ? target?.file : !rule.after ? target?.target.instructions : undefined;
+    return { target: rule.target, before: rule.after, after: rule.before, inherited: inherited ?? undefined };
+  }
+  const instructions = reverse(diff.instructions);
+  const additionalRules = diff.additionalRules?.map(reverse);
+  state.library.assignment = library.assignment;
+  return { files, instructions, additionalRules };
+}
+
 export function createMockApi({ down = false, paired = true } = {}): Api {
   const { overview: state, changeDiffs, historyDiffs } = initialState(Date.now());
   settle(state);
+
+  // Keep the removed row for Redo, including its source and sharing limits.
+  const restoreItem = new Map<string, () => void>();
+  function removeItem(item: string) {
+    function remove<T>(rows: T[], matches: (row: T) => boolean) {
+      const index = rows.findIndex(matches);
+      const row = rows[index];
+      if (!row) throw new Error("This item is no longer in the library.");
+      rows.splice(index, 1);
+      return () => {
+        if (rows.some(matches)) throw new Error("This item is already in the library.");
+        rows.splice(index, 0, row);
+      };
+    }
+    const { skills, agents, instructions } = state.library;
+    if (item.startsWith("skills/")) return remove(skills, (skill) => `skills/${skill.name}` === item);
+    if (item.startsWith("agents/")) return remove(agents, (agent) => `agents/${agent.name}.md` === item);
+    return remove(instructions, (entry) => `instructions/${entry.file}` === item);
+  }
 
   const respond = <T>(build: () => T): Promise<T> =>
     new Promise((resolve, reject) => {
@@ -923,7 +992,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   const machineName = (id: string) => state.machines.find((machine) => machine.id === id)?.name ?? id;
 
   const record = (
-    entry: Pick<HistoryEntry, "subject" | "kind" | "items"> & Partial<Pick<HistoryEntry, "machine" | "by">>,
+    entry: Pick<HistoryEntry, "subject" | "kind" | "items"> & Partial<Pick<HistoryEntry, "machine" | "by" | "rollbackOf">>,
     diff: Diff = { files: [] },
   ) => {
     const commit = commitId();
@@ -987,6 +1056,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         checks: [{ name: "secrets", ok: true, detail: "No keys, tokens or passwords in the file." }],
         liveOn: machine.targets.filter((target) => target.own?.includes(item)).map((target) => target.id),
         next: [],
+        localTargets: [],
         reaches: state.machines.filter((other) => other.id !== machine.id).map((other) => other.id),
         request: null,
         version: commitId(),
@@ -1059,6 +1129,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
       liveOn: [],
       next: [],
       // A new instructions file reaches nobody until someone assigns it.
+      localTargets: [],
       reaches: kind === "instructions" ? [] : state.machines.filter((machine) => machine.id !== state.self).map((machine) => machine.id),
       request: null,
       version: commitId(),
@@ -1066,13 +1137,16 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
     return settle(state);
   };
 
+  function updateFoundCopies(item: string, inLibrary: boolean) {
+    for (const change of state.changes) {
+      if (change.item === item && change.origin === "found") change.inLibrary = inLibrary;
+    }
+  }
+
   const acceptChange = (change: Change, by = "you") => {
     if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
     drop(change);
-    // Another machine's own copy now differs from the library's, so it waits as a choice between the two.
-    for (const other of state.changes) {
-      if (other.item === change.item && other.origin === "found") other.inLibrary = true;
-    }
+    updateFoundCopies(change.item, true);
     if (change.kind === "skill" && !state.library.skills.some((skill) => skill.name === change.name)) {
       state.library.skills.push({
         name: change.name,
@@ -1097,7 +1171,11 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         machine: change.machine,
         by,
       },
-      { files: files.map((each) => ({ ...each, path: pathInLibrary(change, each.path) })) },
+      { files: files.map((each) => ({
+        ...each,
+        path: pathInLibrary(change, each.path),
+        status: change.origin === "found" && change.inLibrary && each.status === "added" ? "modified" : each.status,
+      })) },
     );
   };
 
@@ -1105,6 +1183,13 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   const pathInLibrary = ({ kind, item }: Change, path: string) => (kind === "skill" ? `${item}/${path}` : item);
 
   return {
+    dashboard: () => respond(() => ({
+      libraryDir: "~/.config/agent-hangar/library",
+      backup: "~/.config/agent-hangar/backup.zip",
+      backedUpAt: new Date(Date.now() - 3600000).toISOString(),
+      shared: true,
+      devices: [{ name: "iPhone", current: false, paired: new Date(Date.now() - 86400000).toISOString() }],
+    })),
     overview: () =>
       respond(() => {
         // Machines that are switched on keep reporting. The one that is off does not.
@@ -1143,12 +1228,30 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
 
     historyDiff: (commit) => respond(() => historyDiffs[commit] ?? { files: [] }),
 
-    rollback: (commit) =>
+    rollback: (commit, head) =>
       respond(() => {
+        if (head !== state.history[0]?.commit) throw new Error("The library changed. Refresh History and review the change again.");
         const entry = state.history.find((each) => each.commit === commit);
         if (!entry) throw new Error("That entry is not in the history any more. Reload the page.");
-        entry.rolledBack = true;
-        return record({ subject: `Roll back “${entry.subject}”`, kind: "rollback", items: entry.items });
+        const diff = reverseDiff(state, historyDiffs[commit] ?? { files: [] });
+        const path = entry.items[0];
+        if (path && /^(skills|agents|instructions)\//.test(path)) {
+          const main = path.startsWith("skills/") ? `${path}/SKILL.md` : path;
+          const status = diff.files.find((file) => file.path === main)?.status;
+          if (status === "deleted") {
+            restoreItem.set(commit, removeItem(path));
+            updateFoundCopies(path, false);
+          } else if (status === "added" && entry.rollbackOf) {
+            restoreItem.get(entry.rollbackOf)?.();
+            updateFoundCopies(path, true);
+          }
+        }
+        for (let item: HistoryEntry | undefined = entry; item; ) {
+          item.rolledBack = !item.rolledBack;
+          const id: string | undefined = item.rollbackOf;
+          item = id ? state.history.find((each) => each.commit === id) : undefined;
+        }
+        return record({ rollbackOf: commit, subject: `Roll back: ${entry.subject}`, kind: "rollback", items: entry.items }, diff);
       }),
 
     setMode: (mode) =>
@@ -1171,28 +1274,56 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         return state;
       }),
 
-    assignInstructions: ({ scope, key, file: name }) =>
+    assignInstructions: (rule) =>
       respond(() => {
-        const { assignment } = state.library;
-        if (scope === "default") {
-          if (!name) throw new Error("The default needs a file. Choose one.");
-          assignment.default = name;
-        } else if (name) {
-          Object.assign(assignment[scope], { [key]: name });
-        } else {
-          assignment[scope] = Object.fromEntries(
-            Object.entries(assignment[scope]).filter(([each]) => each !== key),
-          );
+        const { scope, key, file: name, head, overrides } = rule;
+        if ((head && head !== state.history[0]?.commit) || (!head && overrides)) {
+          throw new Error("The library changed. Reopen the rule and review it again.");
         }
+        if (scope === "default" && !name) throw new Error("The default needs a file. Choose one.");
+        if (scope !== "default" && !key) throw new Error("Choose a tool or machine for this rule.");
+        if (scope === "tool" && !Object.hasOwn(toolTargets, key)) throw new Error("Choose a known tool.");
+        const choices = Object.values(overrides ?? {});
+        for (const file of [...(name ? [name] : []), ...choices]) {
+          if (!state.library.instructions.some((each) => each.file === file)) {
+            throw new Error(`${file} isn't in the library. Choose another file.`);
+          }
+        }
+        const { planned, targets } = planInstructions(state, rule);
+        if (head && targets.some((row) => row.affected && row.file === null)) {
+          throw new Error("The tool and machine rules disagree. Choose a file for each tool before saving.");
+        }
+        const exceptions = targets.filter((row) => row.needsChoice && row.file);
+        if (head && choices.length !== exceptions.length) {
+          throw new Error("The tools that need a choice changed. Reopen this rule.");
+        }
+        const { assignment } = state.library;
+        const before = scope === "default" ? assignment.default :
+          Object.entries(assignment[scope]).find(([selector]) => selector === key)?.[1];
+        const target = scope === "target" ? targets.find((row) => row.target.id === key) : undefined;
+        const inherited = !before ? target?.before : !name ? target?.file : undefined;
+        state.library.assignment = planned;
+        let subject = name ? `Change who reads ${name}` : "Remove an instructions exception";
+        if (choices.length) subject += choices.length === 1 ? " with one exception" : ` with ${choices.length} exceptions`;
         return record({
-          subject: name ? `Change who reads ${name}` : "Remove an instructions exception",
+          subject,
           kind: "assign",
-          items: name ? [`instructions/${name}`] : [],
+          items: ["hangar.toml"],
+        }, {
+          files: [],
+          instructions: {
+            target: scope === "default" ? scope : `${scope}:${key}`, before: before || null,
+            after: name || null, inherited: inherited ?? undefined,
+          },
+          additionalRules: exceptions.map(({ target, before, file }) => ({
+            target: `target:${target.id}`, before: null, after: file, inherited: before ?? undefined,
+          })),
         });
       }),
 
-    assignOnly: ({ kind, name, only }) =>
+    assignOnly: ({ head, kind, name, only }) =>
       respond(() => {
+        if (head !== state.history[0]?.commit) throw new Error("The library changed. Reopen this file and review where it goes.");
         const items = kind === "skill" ? state.library.skills : state.library.agents;
         const item = items.find((each) => each.name === name);
         if (!item) throw new Error(`${name} is not in the library any more.`);
@@ -1222,13 +1353,14 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         if (!link) throw new Error("That is not a link to a git repository. Paste the address of a skill's folder, like https://github.com/owner/repo/tree/main/skills/name.");
         const { repo, url: repoURL, path } = link;
         const name = path.split("/").filter(Boolean).at(-1) ?? repo.split("/").at(-1) ?? "skill";
-        return waitHere({
+        const updated = waitHere({
           kind: "skill",
           item: `skills/${name}`,
           name,
           paths: ["SKILL.md", ".hangar-source.json"],
           source: { url: repoURL, path, commit: commitId() },
         });
+        return { ...updated, importedSkill: name };
       }),
 
     libraryFile: (path) =>

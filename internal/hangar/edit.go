@@ -28,6 +28,10 @@ const sourceFile = ".hangar-source.json"
 // editManifest commits one change to hangar.toml straight to the library. Only a person
 // calls these, from the dashboard or a terminal, so the call is the review.
 func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, lib accepted) error) error {
+	return d.editManifestAt("", subject, edit)
+}
+
+func (d *Hangar) editManifestAt(head, subject string, edit func(m *manifest.Manifest, lib accepted) error) error {
 	release, err := d.lock()
 	if err != nil {
 		return err
@@ -38,6 +42,9 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 		return err
 	}
 	err = d.publish(&l, func(base string) (string, error) {
+		if head != "" && head != base {
+			return "", errors.New("the library changed. Refresh and reopen the rule to review it again")
+		}
 		lib, err := d.accepted(base)
 		if err != nil {
 			return "", err
@@ -64,6 +71,15 @@ func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, li
 // AssignInstructions sets which instructions file a scope reads. scope is default, tool,
 // machine or target, and an empty file clears the assignment.
 func (d *Hangar) AssignInstructions(scope, key, file string) error {
+	return d.AssignInstructionsAt("", scope, key, file, nil)
+}
+
+// AssignInstructionsAt saves a reviewed rule and the choices for every target where it
+// conflicts. Older callers without a library commit can still set a single rule.
+func (d *Hangar) AssignInstructionsAt(head, scope, key, file string, overrides map[string]string) error {
+	if head == "" && overrides != nil {
+		return errors.New("reopen the rule to check the latest library before saving")
+	}
 	subject := fmt.Sprintf("Set instructions for %s to %s", d.label(scope, key), file)
 	switch {
 	case scope == "default":
@@ -71,20 +87,70 @@ func (d *Hangar) AssignInstructions(scope, key, file string) error {
 	case file == "":
 		subject = fmt.Sprintf("Clear the instructions set for %s", d.label(scope, key))
 	}
-	return d.editManifest(subject, func(m *manifest.Manifest, lib accepted) error {
-		if file != "" && !lib.Instructions[file] {
-			return fmt.Errorf("instructions/%s isn't in the library", file)
+	if n := len(overrides); n == 1 {
+		subject += " with one exception"
+	} else if n > 1 {
+		subject += fmt.Sprintf(" with %d exceptions", n)
+	}
+	return d.editManifestAt(head, subject, func(m *manifest.Manifest, lib accepted) error {
+		set := func(scope, key, file string) error {
+			if file != "" && !lib.Instructions[file] {
+				return fmt.Errorf("instructions/%s isn't in the library", file)
+			}
+			if scope == "default" && file == "" {
+				return errors.New("the default can't be cleared. Pick another file as the default instead")
+			}
+			if scope != "default" && key == "" {
+				return errors.New("choose a tool or machine for this rule")
+			}
+			return m.SetInstructions(scope, key, file)
 		}
-		if scope == "default" && file == "" {
-			return errors.New("the default can't be cleared. Pick another file as the default instead")
+		if err := set(scope, key, file); err != nil || head == "" {
+			return err
 		}
-		return m.SetInstructions(scope, key, file)
+		// Recheck conflicts after fetching. A machine may have reported another tool.
+		selector := []string{scope + ":" + key}
+		states, _, err := d.states()
+		if err != nil {
+			return err
+		}
+		applied := 0
+		for _, state := range states {
+			for _, t := range state.Targets {
+				ref := manifest.Target{ID: t.ID, Tool: tools.Tool(t.Tool), Machine: state.ID}
+				if !manifest.Matches(selector, ref) {
+					continue
+				}
+				if _, err := m.InstructionsFor(ref); err == nil {
+					continue
+				}
+				if scope == "target" {
+					return fmt.Errorf("the tool and machine rules disagree. Change one before removing the rule for %s on %s", t.Name, state.Name)
+				}
+				if overrides[t.ID] == "" {
+					return fmt.Errorf("choose a file for %s on %s before saving", t.Name, state.Name)
+				}
+				if err := set("target", t.ID, overrides[t.ID]); err != nil {
+					return err
+				}
+				applied++
+			}
+		}
+		if applied != len(overrides) {
+			return errors.New("the tools that need a choice changed. Refresh and reopen this rule")
+		}
+		return nil
 	})
 }
 
 // AssignOnly limits a skill or subagent to the targets matching any selector. An empty
 // list sends it everywhere.
 func (d *Hangar) AssignOnly(kind, name string, only []string) error {
+	return d.AssignOnlyAt("", kind, name, only)
+}
+
+// AssignOnlyAt rejects saving an outdated dashboard preview.
+func (d *Hangar) AssignOnlyAt(head, kind, name string, only []string) error {
 	subject := fmt.Sprintf("Send %s everywhere", name)
 	if len(only) > 0 {
 		labels := make([]string, len(only))
@@ -94,7 +160,7 @@ func (d *Hangar) AssignOnly(kind, name string, only []string) error {
 		}
 		subject = fmt.Sprintf("Limit %s to %s", name, strings.Join(labels, ", "))
 	}
-	return d.editManifest(subject, func(m *manifest.Manifest, lib accepted) error {
+	return d.editManifestAt(head, subject, func(m *manifest.Manifest, lib accepted) error {
 		known := lib.Skills[name]
 		if kind == "agent" {
 			known = lib.Agents[name+".md"]
@@ -145,6 +211,11 @@ func (d *Hangar) SetMode(mode string) error {
 // Rollback undoes one accepted commit with a new commit, so later changes to other lines
 // and other files stay.
 func (d *Hangar) Rollback(commit string) error {
+	return d.RollbackAt("", commit)
+}
+
+// RollbackAt checks the version the owner reviewed after each fetch, including push retries.
+func (d *Hangar) RollbackAt(head, commit string) error {
 	release, err := d.lock()
 	if err != nil {
 		return err
@@ -155,6 +226,9 @@ func (d *Hangar) Rollback(commit string) error {
 		return err
 	}
 	err = d.publish(&l, func(base string) (string, error) {
+		if head != "" && head != base {
+			return "", errors.New("the library changed. Refresh History and review the change again")
+		}
 		full, err := d.rollbackTarget(commit)
 		if err != nil {
 			return "", err

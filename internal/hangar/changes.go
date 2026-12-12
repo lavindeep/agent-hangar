@@ -187,14 +187,12 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
 		}
 	}
-	// The index goes back too, so a file staged with git add doesn't stay behind. The
-	// path is literal, so a name like draft[1].md doesn't also match draft1.md.
-	literal := ":(literal)" + p.Item
-	if _, err := d.repo.Run("reset", "--quiet", "HEAD", "--", literal); err != nil {
+	// The index goes back too, so a file staged with git add doesn't stay behind.
+	if _, err := d.repo.Run("reset", "--quiet", "HEAD", "--", p.Item); err != nil {
 		return err
 	}
 	if inLibrary {
-		if _, err := d.repo.Run("checkout", "--quiet", "HEAD", "--", literal); err != nil {
+		if _, err := d.repo.Run("checkout", "--quiet", "HEAD", "--", p.Item); err != nil {
 			return err
 		}
 	}
@@ -222,7 +220,7 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 		for _, rule := range strings.Fields(excludes) {
 			args = append(args, "-e", strings.TrimSuffix(rule, "/"))
 		}
-		if _, err := d.repo.Run(append(args, "--", literal)...); err != nil {
+		if _, err := d.repo.Run(append(args, "--", p.Item)...); err != nil {
 			return err
 		}
 		// Git keeps no folders, so the empty ones left in the item go here, deepest first.
@@ -256,7 +254,7 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 // foldersOverFiles reports whether a path the library tracks under item is a folder here.
 // Putting the library's file back removes that folder with its clutter.
 func (d *Hangar) foldersOverFiles(item string) bool {
-	out, err := d.repo.Raw(gitx.Cmd{}, "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", item)
+	out, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", item)
 	if err != nil {
 		return true
 	}

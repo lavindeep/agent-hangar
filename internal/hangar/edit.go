@@ -405,7 +405,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s at that link isn't a commit: %w", repoURL, err)
 	}
-	list := []string{"--literal-pathspecs", "ls-tree", "-r", "-l", "-z", commit}
+	list := []string{"ls-tree", "-r", "-l", "-z", commit}
 	if folder != "" {
 		list = append(list, "--", folder)
 	}

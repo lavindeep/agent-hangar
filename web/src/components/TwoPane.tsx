@@ -32,14 +32,33 @@ export function PaneHeader({ children }: { children: ReactNode }) {
   return <div className="flex min-h-14 items-center gap-2 border-b border-line px-4">{children}</div>;
 }
 
-/** One selectable row in the list pane. It slides into place when rows above it go. Below lg the list shows alone, so no row is marked. */
-export function PaneRow({ id, to, current, children }: { id: string; to: string; current: boolean; children: ReactNode }) {
+/**
+ * One selectable row in the list pane. It slides into place when rows above it go. Below lg the list shows alone, so no row is marked.
+ * A `lead`, such as a checkbox, sits at the row's start beside its link rather than in it.
+ */
+export function PaneRow({
+  id,
+  to,
+  current,
+  lead,
+  children,
+}: {
+  id: string;
+  to: string;
+  current: boolean;
+  lead?: ReactNode;
+  children: ReactNode;
+}) {
   return (
-    <li data-row style={{ viewTransitionName: rowName(id) }} className="px-2 py-0.5">
+    <li data-row style={{ viewTransitionName: rowName(id) }} className="relative px-2 py-0.5">
+      {lead !== undefined && <div className="absolute top-0.5 left-2 z-10 flex h-13 w-9">{lead}</div>}
       <a
         href={to}
         aria-current={current ? "true" : undefined}
-        className="flex items-start gap-3 rounded-lg px-2.5 py-2.5 transition-colors duration-150 hover:bg-hover lg:aria-[current]:bg-selected"
+        className={cx(
+          "flex items-start gap-3 rounded-lg px-2.5 py-2.5 transition-colors duration-150 hover:bg-hover lg:aria-[current]:bg-selected",
+          lead !== undefined && "pl-9.5",
+        )}
       >
         {children}
       </a>

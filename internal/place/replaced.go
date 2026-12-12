@@ -41,6 +41,9 @@ func (p Placer) replaceFound(dest, source string, backup SavedEdit) error {
 	}
 	old := filepath.Join(dir, "copy")
 	if err := os.Rename(dest, old); err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return fmt.Errorf("couldn't move %s. Close any files open there and try again: %w", p.Show(dest), err)
+		}
 		return err
 	}
 	if !backup.Matches(old) {

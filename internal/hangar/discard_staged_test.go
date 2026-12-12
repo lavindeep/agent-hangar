@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -694,10 +695,26 @@ func TestDiscardRechecksAFoundCopyBeforeRemovingIt(t *testing.T) {
 	b.must(root.Close())
 	b.must(err)
 	defer editor.Close()
-	b.must(b.Discard([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+	ids := []string{ChangeID(b.MachineID(), "skills/review")}
+	moveErr := b.Discard(ids, nil)
+	if moveErr != nil {
+		// Windows may refuse to move a folder with an open file inside.
+		if runtime.GOOS != "windows" || !errors.Is(moveErr, os.ErrPermission) || !strings.Contains(moveErr.Error(), "Close any files") {
+			t.Fatal(moveErr)
+		}
+		if b.isLink(dir) || b.read(dir+"/"+file) != draft {
+			t.Fatal("a blocked move should leave the original in place")
+		}
+	}
 	_, err = editor.WriteString("New save.\n")
 	b.must(err)
 	b.must(editor.Close())
+	if moveErr != nil {
+		if b.read(dir+"/"+file) != draft+"New save.\n" {
+			t.Fatal("the new save did not reach the original file")
+		}
+		b.must(b.Discard(ids, nil))
+	}
 	b.sync()
 	if got := b.backupOf(dir + " (2)/" + file); got != draft+"New save.\n" {
 		t.Fatalf("late save in backup = %q", got)

@@ -108,3 +108,48 @@ func TestQueuedDiscardWaitsForAllBackups(t *testing.T) {
 		t.Fatalf("the queued discard didn't finish on retry: %+v", retry)
 	}
 }
+
+func TestQueuedDiscardsRetryOnlyTheFailedSubmission(t *testing.T) {
+	for _, format := range []string{"current", "legacy"} {
+		t.Run(format, func(t *testing.T) {
+			w := newWorld(t)
+			a := w.library()
+			b := w.machine("beta", map[string]string{".claude/x": ""})
+			const blocked = "skills/review"
+			const other = "instructions/default.md"
+			write(t, a.libraryPath(blocked+"/SKILL.md"), skill+"Draft.\n")
+			write(t, a.libraryPath(other), "Independent draft.\n")
+			pipe := a.libraryPath(blocked + "/events")
+			a.must(syscall.Mkfifo(pipe, 0o600))
+			a.sync()
+			b.sync()
+
+			for _, item := range []string{blocked, other} {
+				b.must(b.Discard([]string{ChangeID(a.MachineID(), item)}, nil))
+			}
+			if format == "legacy" {
+				ref := requestsRef(a.MachineID())
+				list := b.readRequests(a.MachineID())
+				for i := range list {
+					list[i].Batch = ""
+				}
+				sent, err := b.pushRequests(ref, b.rev(ref), list)
+				if !sent || err != nil {
+					t.Fatalf("couldn't queue legacy requests: %v", err)
+				}
+			}
+
+			report := a.sync()
+			if got := a.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
+				t.Fatalf("independent discard left %q in place: %v", got, report.Problems)
+			}
+			if list := a.readRequests(a.MachineID()); len(list) != 1 || list[0].Item != blocked {
+				t.Fatalf("only the failed discard should still wait: %+v", list)
+			}
+			a.must(os.Remove(pipe))
+			if retry := a.sync(); retry.Waiting != 0 {
+				t.Fatalf("the failed discard didn't finish on retry: %+v", retry)
+			}
+		})
+	}
+}

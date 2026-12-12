@@ -3,6 +3,7 @@ package hangar
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -420,7 +421,7 @@ func TestInterruptedDiscardPublishesOnlyTheBackedUpReset(t *testing.T) {
 			owner := a.libraryPath(".git/hangar-discard")
 			write(t, owner, "")
 			a.must(os.Link(owner, live+".lock"))
-			_, err := a.saveEdit(p)
+			backup, err := a.saveEdit(p)
 			a.must(err)
 			files, err := a.stagedFiles(item)
 			a.must(err)
@@ -431,7 +432,7 @@ func TestInterruptedDiscardPublishesOnlyTheBackedUpReset(t *testing.T) {
 			a.must(createFile(ix.path, data, 0600))
 			_, err = ix.run(nil, "reset", "--quiet", "HEAD", "--", item)
 			a.must(err)
-			a.must(ix.restoreEdit(p))
+			a.must(ix.restoreEdit(p, backup))
 
 			want := "Staged."
 			switch name {
@@ -463,6 +464,99 @@ func TestInterruptedDiscardPublishesOnlyTheBackedUpReset(t *testing.T) {
 			if name == "foreign lock" {
 				if got, err := os.ReadFile(live + ".lock"); err != nil || string(got) != "Git" {
 					t.Fatalf("Git's lock = %q, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDiscardIsolatesCheckoutFiltersAndHooks(t *testing.T) {
+	t.Run("later edit during smudge", func(t *testing.T) {
+		a := newWorld(t).library()
+		const item = "skills/review"
+		const note = item + "/notes.md"
+		write(t, a.libraryPath(".gitattributes"), item+"/SKILL.md filter=save-note\n")
+		write(t, a.libraryPath(note), "Original.\n")
+		run(t, a.Folder(), "git", "add", "--", ".gitattributes", note)
+		run(t, a.Folder(), "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Add notes")
+		run(t, a.Folder(), "git", "push", "--quiet", "origin", "HEAD:main")
+		a.sync()
+		write(t, a.libraryPath(item+"/SKILL.md"), skill+"Draft.\n")
+		write(t, a.libraryPath(note), "First save.\n")
+		run(t, a.Folder(), "git", "config", "filter.save-note.smudge", "cat; echo Later. > "+note)
+		var stale *StaleChangeError
+		if err := a.Discard([]string{ChangeID(a.MachineID(), item)}, nil); !errors.As(err, &stale) {
+			t.Fatalf("expected an updated draft, got %v", err)
+		}
+		if got := a.read(".claude/" + note); got != "Later.\n" {
+			t.Fatalf("latest note = %q", got)
+		}
+		if got := a.backupOf("discarded-edits/" + note); got != "First save.\n" {
+			t.Fatalf("backed up note = %q", got)
+		}
+	})
+
+	t.Run("unselected git add", func(t *testing.T) {
+		a := newWorld(t).library()
+		const item = "instructions/default.md"
+		const other = "skills/review/SKILL.md"
+		write(t, a.libraryPath(item), "Draft.\n")
+		write(t, a.libraryPath(other), skill+"Staged.\n")
+		run(t, a.Folder(), "git", "add", "--", other)
+		write(t, a.libraryPath(other), skill+"Working.\n")
+		hook := a.libraryPath(".git/hooks/post-checkout")
+		write(t, hook, "#!/bin/sh\ngit add -- "+other+"\n")
+		a.must(os.Chmod(hook, 0755))
+		a.must(a.Discard([]string{ChangeID(a.MachineID(), item)}, nil))
+		if got := run(t, a.Folder(), "git", "show", ":"+other); got != skill+"Staged." {
+			t.Fatalf("unselected index entry = %q", got)
+		}
+	})
+}
+
+func TestInterruptedDiscardRemembersUntrackedFiles(t *testing.T) {
+	for _, change := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unchanged", true: "new save"}[change], func(t *testing.T) {
+			a := newWorld(t).library()
+			const item = "skills/review"
+			const note = item + "/notes.md"
+			write(t, a.libraryPath(item+"/SKILL.md"), skill+"Draft.\n")
+			write(t, a.libraryPath(note), "Discard.\n")
+			p := pendingItem{Item: item, InLibrary: true}
+			backup, err := a.saveEdit(p)
+			a.must(err)
+			live := a.libraryPath(".git/index")
+			marker := a.libraryPath(".git/hangar-discard")
+			write(t, marker, "")
+			a.must(os.Link(marker, live+".lock"))
+			data, err := os.ReadFile(live)
+			a.must(err)
+			ix := &index{d: a.Hangar, path: live + ".discard-interrupted"}
+			a.must(createFile(ix.path, data, 0600))
+			a.must(ix.restoreEdit(p, backup))
+			var reset discardReset
+			a.must(readJSON(marker+".json", &reset))
+			// Stop before the untracked note has moved, with all other
+			// replacements already installed.
+			for i, file := range reset.Checkout.Files {
+				if string(file.Path) == note {
+					file.locations(filepath.Join(".git", reset.Index+".files"), i)
+					a.must(os.Rename(a.libraryPath(file.parked), a.libraryPath(note)))
+				}
+			}
+			if change {
+				write(t, a.libraryPath(note), "Keep this.\n")
+				var stale *StaleChangeError
+				if _, err := a.Sync(); !errors.As(err, &stale) {
+					t.Fatalf("expected a newer save, got %v", err)
+				}
+				if got := a.read(".claude/" + note); got != "Keep this.\n" {
+					t.Fatalf("newer note = %q", got)
+				}
+			} else {
+				a.sync()
+				if _, err := os.Stat(a.libraryPath(note)); !os.IsNotExist(err) {
+					t.Fatalf("the recovered discard left the note: %v", err)
 				}
 			}
 		})

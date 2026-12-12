@@ -188,7 +188,7 @@ func (p Placer) prepareLink(dest, source string, state State) (*Replacement, err
 			return nil, fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
 		}
 		if state == Differs {
-			r.unchanged = func() bool { return check(dest) }
+			r.unchanged = func() bool { return check.Matches(dest) }
 		} else {
 			keepInstalled(dest, source)
 		}
@@ -575,10 +575,53 @@ func (p Placer) SaveFiles(name string, files []SavedFile) error {
 	})
 }
 
-// SaveEdit returns a check against the whole backup or one file in it.
-// After checkout the tracked files have changed, but cleanup still needs
-// to check each untracked file before removing it.
-func (p Placer) SaveEdit(path, name string, skip func(string) bool) (func(string) bool, error) {
+// SavedEdit lists exactly the files that reached the archive, including
+// ignored files when discarding a whole new skill. An empty record means
+// the item was already deleted.
+type SavedEdit struct {
+	entries []savedEntry
+	skip    func(string) bool
+}
+
+func (b SavedEdit) Matches(path string) bool {
+	if len(b.entries) == 0 {
+		_, err := os.Lstat(path)
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	current, err := readTree(path, b.skip, nil, "")
+	return err == nil && slices.Equal(b.entries, current)
+}
+
+// Files yields the backed-up paths and exact versions. A directory has
+// no content version and can only be removed while empty.
+func (b SavedEdit) Files(yield func(string, string) bool) {
+	for _, entry := range b.entries {
+		if !yield(strings.TrimSuffix(entry.suffix, "/"), entry.version()) {
+			return
+		}
+	}
+}
+
+func (e savedEntry) version() string {
+	if e.mode.IsDir() {
+		return ""
+	}
+	return fmt.Sprintf("%o %x", uint32(e.mode), e.sum)
+}
+
+// SavedVersion verifies the original after it has been moved aside.
+func SavedVersion(path string) (string, error) {
+	entries, err := readTree(path, nil, nil, "")
+	if err != nil {
+		return "", err
+	}
+	if len(entries) != 1 || entries[0].mode.IsDir() {
+		return "", fmt.Errorf("the backed up file at %s became a folder", path)
+	}
+	return entries[0].version(), nil
+}
+
+func (p Placer) SaveEdit(path, name string, skip func(string) bool) (SavedEdit, error) {
 	var saved []savedEntry
 	err := p.saveArchive(name, func(old []*zip.File) bool {
 		var err error
@@ -589,26 +632,7 @@ func (p Placer) SaveEdit(path, name string, skip func(string) bool) (func(string
 		saved, err = readTree(path, skip, writer, name)
 		return err
 	})
-	byName := make(map[string]int, len(saved))
-	for i, entry := range saved {
-		byName[entry.suffix] = i
-	}
-	return func(file string) bool {
-		if file == path {
-			current, err := readTree(path, skip, nil, "")
-			return err == nil && slices.Equal(saved, current)
-		}
-		rel, err := filepath.Rel(path, file)
-		if err != nil {
-			return false
-		}
-		i, ok := byName["/"+filepath.ToSlash(rel)]
-		if !ok {
-			return false
-		}
-		current, err := readTree(file, nil, nil, "")
-		return err == nil && len(current) == 1 && current[0].mode == saved[i].mode && current[0].sum == saved[i].sum
-	}, err
+	return SavedEdit{entries: saved, skip: skip}, err
 }
 
 func (p Placer) saveArchive(name string, savedAlready func([]*zip.File) bool, add func(*zip.Writer, string) error) error {

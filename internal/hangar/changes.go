@@ -37,6 +37,7 @@ type request struct {
 	Item    string    `json:"item"`
 	Version string    `json:"version"`
 	At      time.Time `json:"at"`
+	Batch   string    `json:"batch,omitempty"`
 }
 
 func (d *Hangar) readRequests(machine string) []request {
@@ -55,6 +56,10 @@ func (d *Hangar) readRequests(machine string) []request {
 func (d *Hangar) sendRequests(machine string, add ...request) ([]string, error) {
 	ref := requestsRef(machine)
 	at := d.env.Now().UTC()
+	var batch string
+	if len(add) > 0 && add[0].Action == "discard" {
+		batch = rand.Text()
+	}
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := d.fetch(); err != nil {
 			return nil, fmt.Errorf("couldn't reach the repository, so the decision wasn't sent: %w", err)
@@ -70,7 +75,7 @@ func (d *Hangar) sendRequests(machine string, add ...request) ([]string, error) 
 					continue
 				}
 			}
-			req.At = at
+			req.At, req.Batch = at, batch
 			ready = append(ready, req)
 			replaced[req.Item] = true
 		}
@@ -79,17 +84,33 @@ func (d *Hangar) sendRequests(machine string, add ...request) ([]string, error) 
 		}
 		old := d.rev(ref)
 		list := slices.DeleteFunc(d.readRequests(machine), func(r request) bool { return replaced[r.Item] })
-		content, _ := json.MarshalIndent(append(list, ready...), "", "  ")
-		commit, err := d.fileCommit("requests.json", content)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err == nil {
-			_, err = d.repo.Run("update-ref", ref, commit)
+		if sent, err := d.pushRequests(ref, old, append(list, ready...)); sent || err != nil {
 			return newer, err
 		}
 	}
 	return nil, errors.New("couldn't send the decision because the repository kept changing. Try again")
+}
+
+// A failed lease leaves the newer queue for the next fetch.
+func (d *Hangar) pushRequests(ref, old string, list []request) (bool, error) {
+	var commit string
+	if len(list) > 0 {
+		content, _ := json.MarshalIndent(list, "", "  ")
+		var err error
+		commit, err = d.fileCommit("requests.json", content)
+		if err != nil {
+			return false, err
+		}
+	}
+	if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err != nil {
+		return false, nil
+	}
+	if commit == "" {
+		_, err := d.repo.Run("update-ref", "-d", ref)
+		return true, err
+	}
+	_, err := d.repo.Run("update-ref", ref, commit)
+	return true, err
 }
 
 // runRequests applies decisions only to the versions they name. A failed
@@ -100,8 +121,11 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 	if old == "" {
 		return false, nil
 	}
-	var discards []pendingItem
-	for _, req := range d.readRequests(d.id.ID) {
+	list := d.readRequests(d.id.ID)
+	retry := make(map[string]bool)
+	var batches [][]pendingItem
+	batchIndex := make(map[string]int)
+	for _, req := range list {
 		if req.Action == "offer" {
 			resurvey = d.offerHere(req.Item, l) || resurvey
 			continue
@@ -112,31 +136,69 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 		}
 		switch req.Action {
 		case "discard":
-			discards = append(discards, p)
+			// Without a batch ID we cannot tell which requests were sent together.
+			i, known := batchIndex[req.Batch]
+			if !known || req.Batch == "" {
+				i = len(batches)
+				batchIndex[req.Batch] = i
+				batches = append(batches, nil)
+			}
+			batches[i] = append(batches[i], p)
 		case "keep-local":
 			if err := d.keepHere(p, l); err != nil {
+				retry[p.Item] = true
 				failed = append(failed, fmt.Sprintf("couldn't carry out the decision on %s that was made on another machine: %v.", p.Item, err))
 			} else {
 				resurvey = true
 			}
 		}
 	}
-	if len(discards) > 0 {
+	for _, batch := range batches {
+		// An incomplete selection needs a new decision. Leave the drafts open.
+		if err := checkDiscardBatch(batch, s.State.Pending); err != nil {
+			failed = append(failed, fmt.Sprintf("another machine requested an incomplete discard: %v.", err))
+			continue
+		}
 		resurvey = true
-		if err := d.discardHere(discards, l); err != nil {
+		if err := d.discardHere(batch, l); err != nil {
+			for _, p := range batch {
+				retry[p.Item] = true
+			}
 			failed = append(failed, fmt.Sprintf("couldn't finish the discard requested by another machine: %v.", err))
 		}
 	}
-	if len(failed) > 0 {
-		return resurvey, failed
+	// A completed decision must not run again if the same draft reappears.
+	if len(retry) == 0 || len(retry) < len(list) {
+		remaining := slices.DeleteFunc(list, func(r request) bool { return !retry[r.Item] })
+		_, _ = d.pushRequests(ref, old, remaining)
 	}
-	// Whatever didn't match was made on content that has since changed, so it is dropped
-	// too. If another machine added a decision meanwhile, the lease fails and the list
-	// stays for the next sync.
-	if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", ":"+ref); err == nil {
-		_, _ = d.repo.Run("update-ref", "-d", ref)
+	return resurvey, failed
+}
+
+func checkDiscardBatch(items, pending []pendingItem) error {
+	selected := func(item string) bool {
+		_, ok := findPending(items, item)
+		return ok
 	}
-	return resurvey, nil
+	for _, p := range items {
+		if err := checkDiscardChildren(p, pending, selected); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Restoring a file that became a folder also resets every draft under it.
+func checkDiscardChildren(p pendingItem, pending []pendingItem, selected func(string) bool) error {
+	if p.Origin == "found" {
+		return nil
+	}
+	for _, child := range pending {
+		if child.Origin != "found" && strings.HasPrefix(child.Item, p.Item+"/") && !selected(child.Item) {
+			return fmt.Errorf("to discard %s, select %s too", p.Item, child.Item)
+		}
+	}
+	return nil
 }
 
 // destinations lists where item sits in this machine's targets.
@@ -222,13 +284,13 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 			}
 			staged[p.Item] = files
 		}
-		unchanged := make([]func(string) bool, len(edits))
+		backups := make([]place.SavedEdit, len(edits))
 		for i, p := range edits {
 			check, err := d.saveEdit(p)
 			if err != nil {
 				return err
 			}
-			unchanged[i] = check
+			backups[i] = check
 			if files := staged[p.Item]; len(files) > 0 {
 				if err := d.placer.SaveFiles("discarded-staged/"+p.Item, files); err != nil {
 					return fmt.Errorf("couldn't back up the staged version of %s, so it was left alone: %w", p.Item, err)
@@ -239,7 +301,7 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 			return err
 		}
 		for i, p := range edits {
-			if err := live.discardEdit(p, unchanged[i]); err != nil {
+			if err := live.discardEdit(p, backups[i]); err != nil {
 				return err
 			}
 		}
@@ -255,7 +317,7 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 	for _, entry := range remaining {
 		// Clutter stayed on purpose and is never a change.
 		if selected[itemOf(entry.Path)] && !hasIgnoredPart(entry.Path) {
-			return fmt.Errorf("%s still differs from the library after the discard. Check the file before trying again", entry.Path)
+			return staleChange("%s changed during the discard. Look at it again, then decide", entry.Path)
 		}
 	}
 	return nil
@@ -269,6 +331,9 @@ func (d *Hangar) withLockedIndex(edit func(*index) error) (err error) {
 		return err
 	}
 	owner := d.libraryPath(".git/hangar-discard")
+	if _, err := os.Lstat(owner + ".json"); !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the previous discard did not finish. Check %s.json before retrying", owner)
+	}
 	if err := createFile(owner, nil, 0o600); err != nil {
 		return err
 	}
@@ -294,7 +359,7 @@ func (d *Hangar) releaseDiscardLock() error {
 	if err != nil {
 		return err
 	}
-	if !ours.Mode().IsRegular() {
+	if !ours.Mode().IsRegular() || ours.Size() != 0 {
 		return fmt.Errorf("check the unexpected file at %s before trying again", owner)
 	}
 	path, err := d.repo.Run("rev-parse", "--path-format=absolute", "--git-path", "index")
@@ -307,21 +372,9 @@ func (d *Hangar) releaseDiscardLock() error {
 		return err
 	}
 	owned := err == nil && os.SameFile(current, ours)
-	var recovery error
-	if ours.Size() > 0 {
-		var reset discardReset
-		if err := readJSON(owner, &reset); err != nil || len(reset.Item) == 0 ||
-			filepath.Base(reset.Index) != reset.Index || !strings.HasPrefix(reset.Index, filepath.Base(path)+".discard-") {
-			return fmt.Errorf("check the unexpected file at %s before trying again", owner)
-		}
-		if owned {
-			recovery = reset.resume(&index{d: d, path: path})
-		} else {
-			recovery = errors.New("the previous discard lost its lock")
-		}
-		if recovery != nil {
-			recovery = fmt.Errorf("%w. Check git diff --cached in %s for the staged draft of %s", recovery, d.Folder(), reset.Item)
-		}
+	recovery := (&index{d: d, path: path}).finishDiscard()
+	if _, err := os.Lstat(owner + ".json"); !errors.Is(err, fs.ErrNotExist) {
+		return errors.Join(recovery, errors.New("keep the unfinished discard and its lock until recovery completes"))
 	}
 	if owned {
 		current, err = os.Lstat(lock)
@@ -341,11 +394,96 @@ type discardReset struct {
 	Item          []byte
 	Index         string
 	Before, After [sha256.Size]byte
+	Checkout      move
+	Dirs          [][]byte
 }
 
 func (ix *index) entriesHash() ([sha256.Size]byte, error) {
 	entries, err := ix.d.repo.Raw(ix.cmd(nil), "ls-files", "--stage", "-z")
 	return sha256.Sum256(entries), err
+}
+
+// The same record finishes a normal discard and one interrupted between a
+// file rename and publication of the Git index.
+func (live *index) finishDiscard() error {
+	d := live.d
+	journal := d.libraryPath(".git/hangar-discard.json")
+	var r discardReset
+	err := readJSON(journal, &r)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !r.valid(live.path) {
+		return fmt.Errorf("check the unexpected file at %s before trying again", journal)
+	}
+	owner, err := os.Lstat(d.libraryPath(".git/hangar-discard"))
+	lock, lockErr := os.Lstat(live.path + ".lock")
+	if err != nil || lockErr != nil || !os.SameFile(owner, lock) {
+		err = errors.New("the previous discard lost its lock")
+	} else {
+		err = r.resume(live)
+	}
+	if err != nil {
+		err = fmt.Errorf("%w. Check git diff --cached in %s for the staged draft of %s", err, d.Folder(), r.Item)
+	}
+	changed, check := r.checkParked(d)
+	if check != nil {
+		return errors.Join(err, check)
+	}
+	if changed {
+		err = errors.Join(err, staleChange("%s changed during the discard. Look at it again, then decide", r.Item))
+	}
+	if removeErr := os.Remove(journal); removeErr != nil {
+		return errors.Join(err, removeErr)
+	}
+	ix := &index{d: d, path: filepath.Join(filepath.Dir(live.path), r.Index)}
+	ix.close()
+	return errors.Join(err, os.RemoveAll(ix.stage()))
+}
+
+func (r discardReset) valid(live string) bool {
+	item := string(r.Item)
+	if item == "" || filepath.Base(r.Index) != r.Index || !strings.HasPrefix(r.Index, filepath.Base(live)+".discard-") {
+		return false
+	}
+	within := func(path string) bool {
+		name := filepath.FromSlash(path)
+		return filepath.IsLocal(name) && filepath.Clean(name) == name && filepath.ToSlash(name) == path &&
+			!strings.EqualFold(strings.Split(path, "/")[0], ".git") && (path == item || strings.HasPrefix(path, item+"/"))
+	}
+	for _, file := range r.Checkout.Files {
+		if !within(string(file.Path)) {
+			return false
+		}
+	}
+	for _, dir := range r.Dirs {
+		if !within(string(dir)) {
+			return false
+		}
+	}
+	return within(item)
+}
+
+// A save through an open editor handle can reach the original even after
+// its replacement is visible. Recover that save before retiring the stage.
+func (r discardReset) checkParked(d *Hangar) (bool, error) {
+	root, err := os.OpenRoot(d.repo.Dir)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	var saved bool
+	for i, file := range r.Checkout.Files {
+		file.locations(filepath.Join(".git", r.Index+".files"), i)
+		_, statErr := root.Lstat(file.installed)
+		file.done = statErr == nil
+		changed, err := d.checkOriginal(root, r.Checkout, file)
+		if err != nil {
+			return false, err
+		}
+		saved = saved || changed
+	}
+	return saved, nil
 }
 
 func (r discardReset) resume(live *index) error {
@@ -361,6 +499,11 @@ func (r discardReset) resume(live *index) error {
 		return errors.New("the Git index changed during the discard")
 	}
 	ix := &index{d: live.d, path: filepath.Join(filepath.Dir(live.path), r.Index)}
+	if _, stat := os.Lstat(ix.path); errors.Is(stat, fs.ErrNotExist) {
+		if current, err := live.entriesHash(); err == nil && current == r.After {
+			return nil
+		}
+	}
 	ready, err := ix.entriesHash()
 	if err != nil || ready != r.After {
 		return errors.New("the Git index changed during the discard")
@@ -371,6 +514,9 @@ func (r discardReset) resume(live *index) error {
 	}
 	if _, err := ix.run(nil, "diff", "--quiet", "--cached", "HEAD", "--", item); err != nil {
 		return fmt.Errorf("the prepared reset of %s no longer matches the library", item)
+	}
+	if err := r.apply(live.d); err != nil {
+		return err
 	}
 	if _, err := ix.run(nil, "diff", "--quiet", "--", item); err != nil {
 		return fmt.Errorf("the interrupted checkout of %s didn't finish", item)
@@ -450,15 +596,12 @@ func (d *Hangar) checkAndReplaceFound(items []pendingItem, l *local) error {
 	return nil
 }
 
-func (d *Hangar) saveEdit(p pendingItem) (func(string) bool, error) {
+func (d *Hangar) saveEdit(p pendingItem) (place.SavedEdit, error) {
 	path := d.libraryPath(p.Item)
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return func(string) bool {
-			_, err := os.Lstat(path)
-			return errors.Is(err, fs.ErrNotExist)
-		}, nil
+		return place.SavedEdit{}, nil
 	} else if err != nil {
-		return nil, fmt.Errorf("couldn't check %s, so it was left alone: %w", p.Item, err)
+		return place.SavedEdit{}, fmt.Errorf("couldn't check %s, so it was left alone: %w", p.Item, err)
 	}
 	var skip func(string) bool
 	if p.InLibrary {
@@ -466,13 +609,13 @@ func (d *Hangar) saveEdit(p pendingItem) (func(string) bool, error) {
 	}
 	check, err := d.placer.SaveEdit(path, "discarded-edits/"+p.Item, skip)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
+		return place.SavedEdit{}, fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
 	}
 	return check, nil
 }
 
 // Publish each reset separately so a later failure leaves earlier resets intact.
-func (live *index) discardEdit(p pendingItem, unchanged func(string) bool) error {
+func (live *index) discardEdit(p pendingItem, backup place.SavedEdit) error {
 	data, err := place.ReadRegularFile(live.path)
 	if err != nil {
 		return err
@@ -481,32 +624,32 @@ func (live *index) discardEdit(p pendingItem, unchanged func(string) bool) error
 	if err := createFile(ix.path, data, 0o600); err != nil {
 		return err
 	}
-	defer ix.close()
+	defer func() {
+		if _, err := os.Lstat(live.d.libraryPath(".git/hangar-discard.json")); errors.Is(err, fs.ErrNotExist) {
+			ix.close()
+		}
+	}()
 	if _, err := ix.run(nil, "reset", "--quiet", "HEAD", "--", p.Item); err != nil {
 		return err
 	}
-	if !unchanged(live.d.libraryPath(p.Item)) {
-		return staleChange("%s changed after it was backed up. Look at it again, then decide", p.Item)
+	if err := ix.restoreEdit(p, backup); err != nil {
+		return err
 	}
-	defer os.Truncate(live.d.libraryPath(".git/hangar-discard"), 0)
-	err = ix.restoreEdit(p)
-	if err == nil {
-		err = ix.cleanEdit(p, unchanged)
+	// A post-checkout hook can fail after the files were installed. The
+	// reset still has to be published. Never publish the hook's own git add.
+	if p.InLibrary {
+		hook := index{d: ix.d, path: filepath.Join(ix.stage(), "index")}
+		head := ix.d.rev("HEAD")
+		_, err = hook.run(nil, "hook", "run", "--ignore-missing", "post-checkout", "--", head, head, "0")
 	}
-	if err != nil {
-		// A post-checkout hook can fail after Git restored the files.
-		// Publish the reset only if the tracked files match it.
-		if !p.InLibrary {
-			return err
-		}
-		if _, diff := ix.run(nil, "diff", "--quiet", "--", p.Item); diff != nil {
-			return err
-		}
-	}
-	return errors.Join(err, live.publishReset(ix, sha256.Sum256(data)))
+	return errors.Join(err, live.finishDiscard())
 }
 
-func (ix *index) restoreEdit(p pendingItem) error {
+func (ix *index) stage() string {
+	return ix.d.libraryPath(".git/" + filepath.Base(ix.path) + ".files")
+}
+
+func (ix *index) restoreEdit(p pendingItem, backup place.SavedEdit) error {
 	path, err := ix.d.repo.Run("rev-parse", "--path-format=absolute", "--git-path", "index")
 	if err != nil {
 		return err
@@ -519,57 +662,140 @@ func (ix *index) restoreEdit(p pendingItem) error {
 	if err != nil {
 		return err
 	}
-	reset := discardReset{Item: []byte(p.Item), Index: filepath.Base(ix.path), Before: sha256.Sum256(before), After: after}
-	data, err := json.Marshal(reset)
+	r := discardReset{Item: []byte(p.Item), Index: filepath.Base(ix.path), Before: sha256.Sum256(before), After: after}
+	r.Checkout = move{To: ix.d.rev("HEAD"), Modes: true}
+	if r.Checkout.To == "" {
+		return errors.New("couldn't read the library commit before discarding")
+	}
+	if err := os.Mkdir(ix.stage(), 0700); err != nil {
+		return err
+	}
+	recorded := false
+	defer func() {
+		if !recorded {
+			os.RemoveAll(ix.stage()) // only Git's unpublished checkout
+		}
+	}()
+	if err := r.prepare(ix, p, backup); err != nil {
+		return err
+	}
+	if !backup.Matches(ix.d.libraryPath(p.Item)) {
+		return staleChange("%s changed after it was backed up. Look at it again, then decide", p.Item)
+	}
+	if err := writeJSON(ix.d.libraryPath(".git/hangar-discard.json"), r); err != nil {
+		return err
+	}
+	recorded = true
+	return r.apply(ix.d)
+}
+
+// Prepare replacements without giving a filter or hook the index that will
+// be published. All planned removals come from the backup, never a later scan.
+func (r *discardReset) prepare(ix *index, p pendingItem, backup place.SavedEdit) error {
+	d := ix.d
+	root, err := os.OpenRoot(d.repo.Dir)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(ix.d.libraryPath(".git/hangar-discard"), data, 0600); err != nil {
-		return err
-	}
+	defer root.Close()
+	tracked := map[string]bool{}
+	var paths []string
 	if p.InLibrary {
-		_, err := ix.run(nil, "checkout", "--quiet", "HEAD", "--", p.Item)
-		return err
+		if err := createFile(ix.path+".lock", nil, 0600); err != nil {
+			return err
+		}
+		data, err := place.ReadRegularFile(ix.path)
+		if err != nil {
+			return err
+		}
+		work := &index{d: d, path: filepath.Join(ix.stage(), "index")}
+		if err := createFile(work.path, data, 0600); err != nil {
+			return err
+		}
+		names, err := work.run(nil, "ls-files", "-z", "--", p.Item)
+		if err != nil {
+			return err
+		}
+		if names == "" {
+			return staleChange("%s is no longer in the library. Look at it again, then decide", p.Item)
+		}
+		paths = strings.Split(strings.TrimSuffix(names, "\x00"), "\x00")
+		for _, path := range paths {
+			tracked[path] = true
+		}
+		prefix := filepath.ToSlash(filepath.Join(ix.stage(), "new")) + "/"
+		if _, err := work.run([]byte(names), "checkout-index", "--prefix="+prefix, "-z", "--stdin"); err != nil {
+			return err
+		}
+	}
+	// A file may have become a folder, or vice versa. Remove only backed
+	// up leaves and empty directories before installing the tracked files.
+	before := map[string]string{}
+	for suffix, version := range backup.Files {
+		path := p.Item + suffix
+		if version == "" {
+			r.Dirs = append(r.Dirs, []byte(path))
+			continue
+		}
+		if blockedParent(root, filepath.FromSlash(path)) {
+			return staleChange("%s changed after the backup", path)
+		}
+		if !tracked[path] && p.InLibrary && d.inRepository(path) {
+			continue
+		}
+		if tracked[path] {
+			before[path] = version
+		} else {
+			r.Checkout.Files = append(r.Checkout.Files, moveFile{Path: []byte(path), Before: version, Remove: true})
+		}
+	}
+	for _, path := range paths {
+		r.Checkout.Files = append(r.Checkout.Files, moveFile{Path: []byte(path), Before: before[path]})
 	}
 	return nil
 }
 
-func (ix *index) cleanEdit(p pendingItem, unchanged func(string) bool) error {
-	d := ix.d
-	path := d.libraryPath(p.Item)
-	// A skill the library doesn't have goes whole, with what git leaves such as a .venv, so
-	// it can be imported again. It is saved above.
-	if strings.HasPrefix(p.Item, "skills/") && !p.InLibrary {
-		if err := d.removeSkill(p.Item); err != nil {
-			return fmt.Errorf("%s is saved in the backup, but some of its folder is still there (%w). Discard it again, or delete %s, before you import it again", p.Item, err, path)
+func (r discardReset) apply(d *Hangar) error {
+	root, err := os.OpenRoot(d.repo.Dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	stage := filepath.Join(".git", r.Index+".files")
+	for i := range r.Checkout.Files {
+		file := &r.Checkout.Files[i]
+		file.locations(stage, i)
+		if file.Remove {
+			if _, err := root.Lstat(file.parked); err == nil {
+				continue
+			}
+		} else {
+			if _, err := root.Lstat(file.installed); err == nil {
+				continue
+			}
+			if info, err := root.Lstat(file.staged); err != nil || info.IsDir() {
+				return fmt.Errorf("the prepared library copy of %s is missing", file.Path)
+			}
+			// Only an empty directory can be left after its children moved.
+			name := filepath.FromSlash(string(file.Path))
+			if info, err := root.Lstat(name); err == nil && info.IsDir() && !blockedParent(root, name) {
+				if err := root.Remove(name); err != nil {
+					return staleChange("%s still contains files. Check the folder before trying again", file.Path)
+				}
+			}
 		}
-	} else {
-		files, err := d.untracked(ix.cmd(nil), p.Item)
+		changed, err := d.applyFile(root, r.Checkout, file)
 		if err != nil {
 			return err
 		}
-		for _, file := range files {
-			full := d.libraryPath(file)
-			if !unchanged(full) {
-				return staleChange("%s changed after the backup. Look at it again, then decide", file)
-			}
-			if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("couldn't remove %s after backing it up: %w", file, err)
-			}
+		if changed {
+			return staleChange("%s changed after the backup. Look at it again, then decide", file.Path)
 		}
-		// Git keeps no folders, so the empty ones left in the item go here, deepest first.
-		var folders []string
-		filepath.WalkDir(path, func(full string, file fs.DirEntry, err error) error {
-			if err == nil && file.IsDir() {
-				if _, repo := os.Lstat(filepath.Join(full, ".git")); place.Ignored(file.Name()) || repo == nil {
-					return filepath.SkipDir
-				}
-				folders = append(folders, full)
-			}
-			return nil
-		})
-		for i := len(folders) - 1; i >= 0; i-- {
-			os.Remove(folders[i]) // only when empty
+	}
+	for _, dir := range slices.Backward(r.Dirs) {
+		name := filepath.FromSlash(string(dir))
+		if info, err := root.Lstat(name); err == nil && info.IsDir() && !blockedParent(root, name) {
+			_ = root.Remove(name) // only if still empty
 		}
 	}
 	return nil
@@ -781,7 +1007,7 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 // decideEach checks each change, and with check false decides each one on this machine. A
 // change on another machine goes into sends, for decide to send once every change passed.
 func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, sends map[string][]request, check bool) error {
-	var discards []pendingItem
+	var discards, pending []pendingItem
 	for _, id := range ids {
 		machine, item, err := splitChangeID(id)
 		if err != nil {
@@ -814,6 +1040,15 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 			if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 				return staleChange("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
 			}
+			if action == "discard" {
+				selected := func(child string) bool {
+					_, ok := slices.BinarySearch(ids, ChangeID(machine, child))
+					return ok
+				}
+				if err := checkDiscardChildren(p, state.Pending, selected); err != nil {
+					return err
+				}
+			}
 			sends[machine] = append(sends[machine], request{Action: action, Item: item, Version: p.Version})
 			continue
 		}
@@ -832,6 +1067,7 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 		case check:
 			err = decidable(p, action)
 		case action == "discard":
+			pending = s.State.Pending
 			discards = append(discards, p)
 			continue
 		default:
@@ -847,6 +1083,9 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 		}
 	}
 	if len(discards) > 0 {
+		if err := checkDiscardBatch(discards, pending); err != nil {
+			return err
+		}
 		if err := d.discardHere(discards, l); err != nil {
 			return err
 		}

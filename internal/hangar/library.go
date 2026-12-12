@@ -794,32 +794,3 @@ func (d *Hangar) treeFiles(commit string) ([]string, error) {
 	}
 	return paths, nil
 }
-
-// removeSkill removes a skill's whole folder, which is saved first. It goes only from the
-// clone's own skills folder, not through a link to some other folder. What review doesn't
-// show, such as a .venv, goes first, so a skill that can't all go still waits.
-func (d *Hangar) removeSkill(item string) error {
-	path := d.libraryPath(item)
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if info, err := os.Lstat(filepath.Dir(path)); err != nil || !info.IsDir() {
-		return fmt.Errorf("%s isn't a plain folder, so %s was left alone", filepath.Dir(path), item)
-	}
-	var hidden []string
-	filepath.WalkDir(path, func(full string, entry fs.DirEntry, err error) error {
-		if err == nil && full != path && place.Ignored(entry.Name()) {
-			hidden = append(hidden, full)
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-		}
-		return nil
-	})
-	for _, full := range hidden {
-		if err := os.RemoveAll(full); err != nil {
-			return err
-		}
-	}
-	return os.RemoveAll(path)
-}

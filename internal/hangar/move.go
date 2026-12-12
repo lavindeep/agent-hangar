@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/lavindeep/agent-hangar/internal/gitx"
+	"github.com/lavindeep/agent-hangar/internal/place"
 )
 
 // All moves run under the Hangar lock. Keep the old files here until
@@ -42,6 +43,12 @@ type moveFile struct {
 	done      bool
 }
 
+func (file *moveFile) locations(stage string, i int) {
+	file.parked = filepath.Join(stage, strconv.Itoa(i))
+	file.staged = filepath.Join(stage, "new", filepath.FromSlash(string(file.Path)))
+	file.installed = filepath.Join(stage, "done-"+strconv.Itoa(i))
+}
+
 // Bind this checkout to the full plan. A partial plan must never make
 // missing files look like edits the owner made after the update.
 func (m move) marker(machine string) string {
@@ -57,6 +64,13 @@ func gitVersion(mode, oid string, modes bool) string {
 		return oid
 	}
 	return mode + " " + oid
+}
+
+func (m move) parkedVersion(root *os.Root, name string) (string, error) {
+	if m.From == "" {
+		return place.SavedVersion(filepath.Join(root.Name(), name))
+	}
+	return m.version(root, name)
 }
 
 // Compute Git's blob ID in one pass without launching Git per file. Links
@@ -433,9 +447,7 @@ func (d *Hangar) finishMove(m move, l *local, advanced bool) error {
 		if !filepath.IsLocal(name) || filepath.Clean(name) != name || strings.EqualFold(strings.Split(filepath.ToSlash(name), "/")[0], ".git") {
 			return fmt.Errorf("invalid path %q in %s", path, d.movePath())
 		}
-		file.parked = filepath.Join(stage, strconv.Itoa(i))
-		file.staged = filepath.Join(stage, "new", name)
-		file.installed = filepath.Join(stage, "done-"+strconv.Itoa(i))
+		file.locations(stage, i)
 		item := itemOf(path)
 		if len(file.Members) != 0 {
 			pending[item] = true
@@ -700,7 +712,7 @@ func (d *Hangar) checkOriginal(root *os.Root, m move, file moveFile) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	version, err := m.version(root, file.parked)
+	version, err := m.parkedVersion(root, file.parked)
 	if err != nil {
 		return false, err
 	}
@@ -824,7 +836,7 @@ func (d *Hangar) applyFile(root *os.Root, m move, file *moveFile) (bool, error) 
 		} else if err != nil {
 			return false, err
 		}
-		version, err := m.version(root, file.parked)
+		version, err := m.parkedVersion(root, file.parked)
 		if err != nil {
 			return false, err
 		}
@@ -876,6 +888,11 @@ func (d *Hangar) applyFile(root *os.Root, m move, file *moveFile) (bool, error) 
 // Git can check out CRLF for an LF blob, or a plain text file for a
 // symlink. Ask Git only for the files whose raw bytes or type differ.
 func (d *Hangar) cleanCheckout(from string, file moveFile, version string) bool {
+	// A discard compares the original bytes with the saved draft. Git's
+	// normalization applies only to files checked out from a commit.
+	if from == "" {
+		return false
+	}
 	if strings.HasPrefix(file.Before, "120000 ") && strings.TrimPrefix(version, "100644 ") == strings.TrimPrefix(file.Before, "120000 ") {
 		links, _ := d.repo.Run("config", "--type=bool", "core.symlinks")
 		return links == "false"

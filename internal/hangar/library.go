@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	pathpkg "path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/lavindeep/agent-hangar/internal/gitx"
@@ -82,6 +84,93 @@ func (d *Hangar) rev(name string) string {
 }
 
 func (d *Hangar) head() string { return d.rev("HEAD") }
+
+// A skill's tree includes the mode of each file. A single file's blob
+// does not. Keep ordinary blob IDs compatible with existing reports.
+func entryVersion(meta string) string {
+	fields := strings.Fields(meta)
+	if len(fields) != 3 {
+		return ""
+	}
+	if fields[0] == "100755" {
+		return fields[2] + "+x"
+	}
+	return fields[2]
+}
+
+func (d *Hangar) itemVersion(commit, item string) string {
+	record, err := d.repo.Run("ls-tree", "-z", commit, "--", item)
+	if err != nil {
+		return ""
+	}
+	meta, _, _ := strings.Cut(record, "\t")
+	return entryVersion(meta)
+}
+
+// An older report names only the blob. Restore its mode only from an
+// upload that contains exactly those bytes.
+func (p *pendingItem) restoreOfferMode(version int, uploaded string) {
+	if version < 2 && uploaded == p.Version+"+x" {
+		p.Version = uploaded
+	}
+}
+
+// A blob-only report can predate a chmod or already include it. Check
+// the history once per report. If the same file had both modes at this
+// path, its base must match neither Git version.
+func (d *Hangar) restoreReportModes(state *machineState) {
+	if state.Version >= 2 {
+		return
+	}
+	type lookup struct {
+		item *pendingItem
+		mode string
+	}
+	waiting := map[string]*lookup{}
+	for i := range state.Pending {
+		p := &state.Pending[i]
+		if p.Origin == "edit" && fullCommit.MatchString(p.Base) && !strings.HasPrefix(p.Item, "skills/") {
+			waiting[p.Item] = &lookup{item: p}
+		}
+	}
+	if len(waiting) == 0 {
+		return
+	}
+	var log string
+	if fullCommit.MatchString(state.Head) {
+		var err error
+		log, err = d.repo.Run("log", "--format=", "--raw", "--no-abbrev", "--no-renames",
+			"--full-history", "-m", "--root", "-z", state.Head, "--", "instructions", "agents", "settings", "hangar.toml")
+		if err != nil {
+			log = ""
+		}
+	}
+	fields := strings.Split(log, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		match := waiting[fields[i+1]]
+		if match == nil {
+			continue
+		}
+		meta := strings.Fields(fields[i])
+		if len(meta) != 5 || meta[3] != match.item.Base {
+			continue
+		}
+		if match.mode != "" && match.mode != meta[1] {
+			match.mode = "ambiguous"
+		} else {
+			match.mode = meta[1]
+		}
+	}
+	for _, match := range waiting {
+		switch match.mode {
+		case "100644":
+		case "100755":
+			match.item.Base += "+x"
+		default:
+			match.item.Base += "+?"
+		}
+	}
+}
 
 func short(commit string) string {
 	if len(commit) > 7 {
@@ -248,7 +337,7 @@ func (d *Hangar) untracked(c gitx.Cmd, paths ...string) ([]string, error) {
 // decides whether advance follows the library's files; a take never marks the clone's copy as
 // accepted, so what the clone holds beyond it stays as unread as before.
 func (d *Hangar) tookFrom(l *local, from, to string) map[string]bool {
-	_, offers := d.taken(d.id.ID, from, to)
+	offers := d.taken(d.id.ID, from, to).offers
 	taken := map[string]bool{}
 	for offer := range offers {
 		at := strings.LastIndex(offer, "@")
@@ -437,34 +526,47 @@ func trailer(key string) string {
 	return "%(trailers:key=Hangar-" + key + ",valueonly=true,separator=%x20)"
 }
 
-// taken reports what the library accepted from one machine in the commits after from, up
-// to to: the commits, and each offer ("item@version") an acceptance used up. A report from
-// that machine that still lists such an offer was written before the acceptance.
-func (d *Hangar) taken(machine, from, to string) (commits []string, offers map[string]bool) {
-	commits, offers, _ = d.readTaken(machine, from, to)
-	return commits, offers
+type acceptances struct {
+	commits []string
+	offers  map[string]bool
+	// Comparison keys on accepted versions from any machine are for display only.
+	comparisons map[string]string
 }
 
-func (d *Hangar) readTaken(machine, from, to string) (commits []string, offers map[string]bool, err error) {
-	offers = map[string]bool{}
+// taken reports which of this machine's exact offers the library accepted
+// since its last report. A matching copy on another machine is not an acceptance.
+func (d *Hangar) taken(machine, from, to string) acceptances {
+	took, _ := d.readTaken(machine, from, to)
+	return took
+}
+
+func (d *Hangar) readTaken(machine, from, to string) (acceptances, error) {
+	took := acceptances{offers: map[string]bool{}, comparisons: map[string]string{}}
 	if from == "" || to == "" || from == to {
-		return nil, offers, nil
+		return took, nil
 	}
-	out, err := d.repo.Run("log", "--format=%H%x1f"+trailer("Machine")+"%x1f"+trailer("Took")+"%x1e", from+".."+to)
+	format := "%H%x1f" + trailer("Machine") + "%x1f" + trailer("Took") + "%x1f" + trailer("Comparison") + "%x1e"
+	out, err := d.repo.Run("log", "--format="+format, from+".."+to)
 	if err != nil {
-		return nil, offers, err
+		return took, err
 	}
 	for _, record := range strings.Split(out, "\x1e") {
 		fields := strings.Split(strings.TrimSpace(record), "\x1f")
-		if len(fields) < 3 || strings.TrimSpace(fields[1]) != machine {
+		if len(fields) != 4 {
 			continue
 		}
-		commits = append(commits, fields[0])
-		if offer := strings.TrimSpace(fields[2]); offer != "" {
-			offers[offer] = true
+		offer := strings.TrimSpace(fields[2])
+		if strings.TrimSpace(fields[1]) == machine {
+			took.commits = append(took.commits, fields[0])
+			if offer != "" {
+				took.offers[offer] = true
+			}
+		}
+		if comparison := strings.TrimSpace(fields[3]); comparison != "" && offer != "" {
+			took.comparisons[offer] = comparison
 		}
 	}
-	return commits, offers, nil
+	return took, nil
 }
 
 // superseded lists the edited paths whose content the library accepted from this machine,
@@ -475,7 +577,7 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string, modes bool) ma
 	if len(edits) == 0 {
 		return nil
 	}
-	commits, _ := d.taken(d.id.ID, from, to)
+	commits := d.taken(d.id.ID, from, to).commits
 	if len(commits) == 0 {
 		return nil
 	}
@@ -612,8 +714,73 @@ func (ix *index) copyItem(commit, item string) error {
 	return err
 }
 
+func compareFile(dst io.Writer, name string, executable bool, content []byte) {
+	sum := sha256.Sum256(place.ComparisonBytes(name, executable, content))
+	fmt.Fprintf(dst, "%q %t %x\n", name, executable, sum)
+}
+
+// Older reports lack the line-ending comparison. Read only the exact
+// snapshot they identify. If it can't be checked, keep the copies separate.
+func (d *Hangar) snapshotComparison(source string, p pendingItem) string {
+	if source == "" || p.Version == "" || d.itemVersion(source, p.Item) != p.Version {
+		return ""
+	}
+	listing, err := d.repo.Run("ls-tree", "-rlz", source, "--", p.Item)
+	if err != nil || listing == "" {
+		return ""
+	}
+	type entry struct {
+		name, blob string
+		exec       bool
+	}
+	var entries []entry
+	var ids []string
+	left := scanLimit
+	for record := range strings.SplitSeq(strings.TrimSuffix(listing, "\x00"), "\x00") {
+		meta, name, ok := strings.Cut(record, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 4 || fields[0] != "100644" && fields[0] != "100755" {
+			return ""
+		}
+		size, err := strconv.Atoi(fields[3])
+		if err != nil || size < 0 || size > left {
+			return ""
+		}
+		left -= size
+		entries = append(entries, entry{name, fields[2], fields[0] == "100755"})
+		ids = append(ids, fields[2])
+	}
+	blobs, err := d.repo.Blobs(ids)
+	if err != nil {
+		return ""
+	}
+	// WalkDir sorts each directory separately. Git sorts a directory
+	// as if its name ended in a slash, putting notes.md before notes/a.
+	slices.SortFunc(entries, func(a, b entry) int {
+		return slices.Compare(strings.Split(a.name, "/"), strings.Split(b.name, "/"))
+	})
+	comparison := sha256.New()
+	for _, e := range entries {
+		content, ok := blobs[e.blob]
+		if !ok {
+			return ""
+		}
+		compareFile(comparison, e.name, e.exec, content)
+	}
+	return hex.EncodeToString(comparison.Sum(nil))
+}
+
 // addFolder writes a real file or folder from outside the clone at item.
-func (ix *index) addFolder(source, item string) error {
+func (ix *index) addFolder(p *pendingItem) error {
+	source, item := p.source, p.Item
+	p.Incomplete, p.Comparison, p.Skipped = false, "", ""
+	skipped := sha256.New()
+	// Hash the same bytes the snapshot uses, without reading the files a second time.
+	comparison := sha256.New()
+	put := func(name string, content []byte, executable bool) error {
+		compareFile(comparison, name, executable, content)
+		return ix.put(name, content, executable)
+	}
 	if err := ix.drop(item); err != nil {
 		return err
 	}
@@ -626,9 +793,11 @@ func (ix *index) addFolder(source, item string) error {
 		if err != nil {
 			return err
 		}
-		return ix.put(item, content, false)
-	}
-	return filepath.WalkDir(source, func(path string, entry os.DirEntry, err error) error {
+		executable := ix.d.env.OS != "windows" && info.Mode()&0o100 != 0
+		if err := put(item, content, executable); err != nil {
+			return err
+		}
+	} else if err := filepath.WalkDir(source, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -638,7 +807,24 @@ func (ix *index) addFolder(source, item string) error {
 			}
 			return nil
 		}
+		if entry.IsDir() {
+			return nil
+		}
 		if !entry.Type().IsRegular() {
+			// The linker compares symlinks and other special entries that the snapshot skips.
+			p.Incomplete = true
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			var target string
+			if entry.Type()&fs.ModeSymlink != 0 {
+				target, err = os.Readlink(path)
+				if err != nil {
+					return err
+				}
+			}
+			fmt.Fprintf(skipped, "%q %v %d %q\n", path, info.Mode(), info.ModTime().UnixNano(), target)
 			return nil
 		}
 		content, err := os.ReadFile(path)
@@ -648,8 +834,16 @@ func (ix *index) addFolder(source, item string) error {
 		rel, _ := filepath.Rel(source, path)
 		info, _ := entry.Info()
 		executable := info != nil && info.Mode()&0o111 != 0 && ix.d.env.OS != "windows"
-		return ix.put(item+"/"+filepath.ToSlash(rel), content, executable)
-	})
+		return put(item+"/"+filepath.ToSlash(rel), content, executable)
+	}); err != nil {
+		return err
+	}
+	if p.Incomplete {
+		p.Skipped = hex.EncodeToString(skipped.Sum(nil))
+	} else {
+		p.Comparison = hex.EncodeToString(comparison.Sum(nil))
+	}
+	return nil
 }
 
 func (ix *index) tree() (string, error) {

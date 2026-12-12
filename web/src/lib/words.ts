@@ -1,4 +1,4 @@
-import type { Change, ItemKind, Machine, OS, Selector, Target, Tool } from "../api/types";
+import type { Change, ItemKind, Machine, OS, Overview, Selector, Target, Tool } from "../api/types";
 
 export interface TargetRef {
   target: Target;
@@ -67,6 +67,7 @@ export function targetLabel(id: string, { targets }: Index): string {
 }
 
 /** A machine that stopped reporting this long ago is off or asleep. */
+export const staleCheckMs = 10 * 60 * 1000;
 const awayAfterMs = 15 * 60 * 1000;
 
 /**
@@ -76,26 +77,48 @@ const awayAfterMs = 15 * 60 * 1000;
 export const isAway = (machine: Machine, now: number, checkedAt: string | null) =>
   !machine.self && Math.min(now, checkedAt ? Date.parse(checkedAt) : now) - Date.parse(machine.seenAt) > awayAfterMs;
 
-/** One part of a machine's status. A "bad" tone marks a problem. */
-interface StatePhrase {
-  text: string;
-  tone?: "bad";
+export const stamp = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+// Problems come first, then machines with work waiting. Use the same order in every view.
+const byName = new Intl.Collator(undefined, { numeric: true });
+const priority = ["problem", "no-tools", "unknown", "away", "review", "updating", "current"] as const;
+
+export function machineReports({ machines, changes, checkedAt, mode }: Overview, now: number) {
+  const local = Map.groupBy(changes, (change) => change.machine);
+  const stale = !checkedAt || now - Date.parse(checkedAt) > staleCheckMs;
+  const reports = machines.map((machine) => {
+    const onMachine = local.get(machine.id) ?? [];
+    const pending = onMachine.filter((change) => !change.request);
+    const sent = onMachine.length - pending.length + machine.offered.length;
+    const away = isAway(machine, now, checkedAt);
+    const review = mode === "auto" && !away ? pending.filter((change) => !isReady(change)) : pending;
+    const waiting = review.length;
+    const automatic = pending.length - waiting;
+    const status = machine.problems.length ? "problem"
+      : stale ? "unknown"
+      : away ? "away"
+      : !machine.targets.length ? "no-tools"
+      : machine.behind || sent || automatic ? "updating"
+      : waiting ? "review"
+      : "current";
+    return { machine, state: { away, waiting, review, sent, automatic, status } } as const;
+  });
+  return reports.sort((a, b) => priority.indexOf(a.state.status) - priority.indexOf(b.state.status)
+    || byName.compare(a.machine.name, b.machine.name));
 }
 
-/**
- * What is unusual about a machine, worst first: "1 problem", "reported 4 days ago", "catching up". A
- * machine in step has no phrases; its waiting count is shown on its own. A machine with a problem
- * isn't said to be catching up, since the problem is what holds it back.
- */
-export function machineState(machine: Machine, changes: Change[], now: number, checkedAt: string | null) {
-  const away = isAway(machine, now, checkedAt);
-  // A decision sent to the machine no longer waits for the owner.
-  const waiting = changes.filter((change) => change.machine === machine.id && !change.request).length;
-  const phrases: StatePhrase[] = [];
-  if (machine.problems.length > 0) phrases.push({ text: plural(machine.problems.length, "problem"), tone: "bad" });
-  if (away) phrases.push({ text: `reported ${ago(machine.seenAt, now)}` });
-  else if (machine.behind && machine.problems.length === 0) phrases.push({ text: "catching up" });
-  return { away, waiting, phrases };
+export type Report = ReturnType<typeof machineReports>[number];
+
+export function filterReports(reports: Report[], search: string) {
+  const query = search.trim().toLowerCase();
+  if (!query) return reports;
+  const matches = reports.filter(({ machine }) =>
+    [machine.name, osNames[machine.os], ...machine.targets.map((target) => target.name)]
+      .some((value) => value.toLowerCase().includes(query)),
+  );
+  const exact = matches.findIndex(({ machine }) => machine.name.toLowerCase() === query);
+  if (exact > 0) matches.unshift(...matches.splice(exact, 1));
+  return matches;
 }
 
 /**
@@ -146,24 +169,13 @@ function selectorLabel(selector: Selector, index: Index): string {
   return targetLabel(parsed.key, index);
 }
 
-export const goesTo = (only: Selector[] | null, index: Index) =>
-  only ? `Only to ${list(only.map((selector) => selectorLabel(selector, index)))}` : "Everywhere";
-
-/** Whether machines and tools added later get a limited item. Unlimited ones go everywhere. */
-export function futureInstalls(only: Selector[] | null, index: Index): string {
-  if (!only) return "";
-  const labels = (scope: Scope) =>
-    only
-      .filter((selector) => parseSelector(selector)?.scope === scope)
-      .map((selector) => selectorLabel(selector, index));
-  const toolLabels = labels("tool");
-  const machineLabels = labels("machine");
-  const sentences = [
-    toolLabels.length > 0 && `${list(toolLabels)} on a new machine gets it.`,
-    machineLabels.length > 0 && `A tool you add to ${list(machineLabels)} gets it.`,
-  ].filter((sentence) => sentence !== false);
-  return sentences.length > 0 ? sentences.join(" ") : "Nothing you add later gets it.";
-}
+export const goesTo = (only: Selector[] | null, index: Index, kind: "skill" | "agent") =>
+  only ? list(only.map((selector) => {
+    const name = selectorLabel(selector, index);
+    if (selector.startsWith("tool:")) return `${name} on all machines`;
+    if (selector.startsWith("machine:")) return `${kind === "agent" ? "Claude Code" : "All tools"} on ${name}`;
+    return name;
+  })) : "Everywhere";
 
 /** An edit that removed the whole item from its machine. */
 export const isRemoval = (change: Change) => change.origin === "edit" && change.version.startsWith("deleted:");
@@ -183,7 +195,7 @@ export function nextSentence(change: Change, index: Index) {
   return `${copy}${others} ${waits} here once you decide on this one.`;
 }
 
-const toolsOf = (ids: string[], index: Index) =>
+export const toolsOf = (ids: string[], index: Index) =>
   list(
     ids.map((id) => {
       const target = index.targets.get(id)?.target;
@@ -201,58 +213,52 @@ const instructionFiles: Record<Tool, string> = {
   antigravity: "GEMINI.md",
 };
 
-/** "~/.claude/CLAUDE.md and ~/.codex/AGENTS.md": the files on disk a found instructions file is. */
-export const filesOnDisk = (change: Change, index: Index) =>
-  list(
-    change.liveOn.map((id) => {
-      const target = index.targets.get(id)?.target;
-      if (!target) return id;
-      const slash = target.dir.includes("\\") && !target.dir.includes("/") ? "\\" : "/";
-      return `${target.dir}${slash}${instructionFiles[target.tool]}`;
-    }),
-  );
-
-/**
- * The other tools on a change's own machine that adding or using it also reaches: a found file,
- * or an edit the library doesn't have yet, such as an import. The engine's reaches leaves out the
- * machine a change came from. A new default.md becomes every tool's when the library has no
- * default yet, but only as a found file. A tool with its own copy keeps it and gets a choice
- * instead, and a report too old to say counts as having one. Shared settings reach every install
- * of their tool once accepted, edited or new.
- */
-export function alsoOnOrigin(change: Change, index: Index, defaultFile: string): string[] {
-  const machine = index.machines.get(change.machine);
-  if (!machine) return [];
-  if (change.kind === "settings") {
-    const tool = change.name === "claude.json" ? "claude" : change.name === "codex.toml" ? "codex" : null;
-    return machine.targets.filter((target) => target.tool === tool).map((target) => target.name);
-  }
-  if (change.origin === "edit" && change.inLibrary) return [];
-  const ownCopy = (target: Target) =>
-    target.own === null ||
-    target.own.some((item) => (change.kind === "instructions" ? item.startsWith("instructions/") : item === change.item));
-  const gets = (target: Target) =>
-    change.inLibrary
-      ? change.kind === "skill"
-        ? target.skills.includes(change.name)
-        : change.kind === "agent"
-          ? target.agents.includes(change.name)
-          : change.kind === "instructions" && target.instructions === change.name
-      : !ownCopy(target) &&
-        (change.kind === "skill" ||
-          (change.kind === "agent" && target.tool === "claude") ||
-          (change.kind === "instructions" &&
-            change.origin === "found" &&
-            change.name === "default.md" &&
-            defaultFile === ""));
-  return machine.targets.filter((target) => !change.liveOn.includes(target.id) && gets(target)).map((target) => target.name);
+/** Tool paths can differ from the item's path in the library. */
+export function toolPath(item: string, { dir, tool }: Target) {
+  if (!dir) return "";
+  const path = item.startsWith("instructions/") ? instructionFiles[tool]
+    : item.startsWith("skills/") ? (tool === "antigravity" ? `config/${item}` : item)
+    : item.startsWith("agents/") && tool === "claude" ? item : "";
+  if (!path) return "";
+  const slash = dir.includes("\\") && !dir.includes("/") ? "\\" : "/";
+  return [dir.replace(/[\\/]$/, ""), ...path.split("/")].join(slash);
 }
 
-/** The targets other than the ones it was found on that read the library's instructions file a change would replace. */
-export const readersOf = (change: Change, index: Index) =>
-  [...index.targets]
-    .filter(([id, { target }]) => target.instructions === change.name && !change.liveOn.includes(id))
-    .map(([id]) => id);
+export function filesOnDisk(change: Change, index: Index) {
+  return list(change.liveOn.map((id) => {
+    const target = index.targets.get(id)?.target;
+    return target ? toolPath(change.item, target) : "";
+  }).filter(Boolean));
+}
+
+export const manyRecipients = (change: Change) => change.reaches.filter((id) => id !== change.machine).length > 6;
+
+/** Where a decision sends a file, including machines that are away. */
+export function delivery(change: Change, index: Index, full = false) {
+  const others = change.reaches.filter((id) => id !== change.machine);
+  const machines: string[] = [];
+  const tools: string[] = [];
+  if (!full && manyRecipients(change)) {
+    machines.push(plural(others.length, "other machine"));
+  } else {
+    const receiving = new Set(change.receivingTargets);
+    for (const id of others) {
+      const targets = index.machines.get(id)?.targets ?? [];
+      const selected = targets.filter((target) => receiving.has(target.id));
+      const name = machineName(id, index);
+      if (selected.length && selected.length < targets.length) {
+        tools.push(`${list(selected.map((target) => target.name))} on ${name}`);
+      } else {
+        machines.push(name);
+      }
+    }
+  }
+  if (change.localTargets.length) {
+    const local = change.localTargets.map((id) => index.targets.get(id)?.target.name ?? id);
+    tools.push(`${list(local)} on ${machineName(change.machine, index)}`);
+  }
+  return [list(machines), list(tools)].filter(Boolean).join(", plus ");
+}
 
 /**
  * The other machines a change reaches once accepted, split by whether they are reporting now. One
@@ -270,6 +276,12 @@ export function arrivals(changes: Change[], index: Index, now: number, checkedAt
   };
 }
 
+export function offlineUpdate(away: string[], full = false) {
+  if (!away.length) return "";
+  const names = !full && away.length > 3 ? plural(away.length, "offline machine") : list(away);
+  return `${names} ${away.length === 1 ? "updates when it next checks in." : "update when they next check in."}`;
+}
+
 /**
  * What a toast says about the other machines after a decision: "macbook and gaming-pc get review
  * within a minute." Names the same machines as the detail did, from the same reaches.
@@ -285,20 +297,17 @@ export function arrivalWords(
   const { awake, away } = arrivals(changes, index, now, checkedAt);
   const names = (machines: string[]) => (machines.length > 3 ? plural(machines.length, "other machine") : list(machines));
   const gets = (machines: string[]) => (machines.length === 1 ? "gets" : "get");
-  const when = `when ${away.length === 1 ? "that machine is" : "those machines are"} next switched on`;
+  const when = away.length === 1 ? "when it next checks in" : "when they next check in";
   const soon =
     awake.length === 0
       ? ""
       : verb === "get"
         ? `${names(awake)} ${gets(awake)} ${what} within a minute.`
         : `${what} leaves ${names(awake)} within a minute.`;
-  const later =
-    away.length === 0
-      ? ""
-      : verb === "get"
-        ? `${list(away)} ${gets(away)} ${what} ${when}.`
-        : `${soon ? "It" : what} leaves ${list(away)} ${when}.`;
-  return [soon, later].filter(Boolean).join(" ");
+  if (!away.length) return soon;
+  if (soon) return `${soon} ${offlineUpdate(away)}`;
+  const action = verb === "get" ? gets(away) : away.length === 1 ? "removes" : "remove";
+  return `${names(away)} ${action} ${what} ${when}.`;
 }
 
 /**
@@ -310,7 +319,7 @@ export const isReady = (change: Change) =>
   !change.request &&
   !change.held &&
   !change.stale &&
-  change.kind !== "manifest" &&
+  change.kind !== "manifest" && change.kind !== "settings" &&
   change.checks.every((check) => check.ok);
 
 /** Where a change is live now and where a decision would send it. */
@@ -319,80 +328,40 @@ export function whereSentence(
   index: Index,
   now: number,
   checkedAt: string | null,
-  defaultFile: string,
 ): string {
   const origin = machineName(change.machine, index);
   const removal = isRemoval(change);
-  const live = placesInWords(change.liveOn, index);
-  const others = change.reaches.filter((id) => id !== change.machine);
-  const otherNames =
-    others.length > 3
-      ? plural(others.length, "other machine")
-      : list(others.map((id) => machineName(id, index)));
-  const sleeping = arrivals([change], index, now, checkedAt).away;
-  const later =
-    sleeping.length > 0
-      ? ` It ${removal ? "leaves" : "reaches"} ${list(sleeping)} when ${sleeping.length === 1 ? "that machine is" : "those machines are"} next switched on.`
-      : "";
+  const { away } = arrivals([change], index, now, checkedAt);
+  const who = delivery(change, index);
+  const later = offlineUpdate(away);
 
+  if (change.removesSkill) {
+    const from = who ? ` from ${who}` : "";
+    return [`Deleting SKILL.md removes the skill${from}. The other files stay in the library.`, later].filter(Boolean).join(" ");
+  }
   if (removal && change.kind === "settings") {
-    // Shared settings only ever add keys, so what the file set stays where it went.
-    return `Already deleted on ${origin}. Accepting removes it from the library. Keys it already set stay in each tool's settings file.`;
+    return "Deleting this file from the library leaves its keys in each tool's settings file.";
   }
   if (removal) {
-    const spread =
-      others.length > 0
-        ? `Accepting removes it from the library and from ${otherNames}.${later}`
-        : "Accepting removes it from the library.";
-    return `Already deleted on ${origin}. ${spread}`;
+    return who ? [`This also removes it from ${who}.`, later].filter(Boolean).join(" ") : "This removes the file from the library only.";
   }
 
-  const liveNow =
-    change.liveOn.length === 0
-      ? `Made on ${origin}.`
-      : change.origin === "edit"
-        ? `Already live on ${withTools(change, index, live)}.`
-        : `Only on ${withTools(change, index, live)}, and not in the library.`;
-  const verb = change.origin === "edit" ? "Accepting" : "Adding it to the library";
-  const kind = kindNames[change.kind].toLowerCase();
-  const here = alsoOnOrigin(change, index, defaultFile);
-  const spread =
-    others.length > 0
-      ? `${verb} sends it to ${otherNames}${here.length > 0 ? ` and to ${list(here)} on ${origin}` : ""}.${later}`
-      : here.length > 0
-        ? `No other machine gets this ${kind}. ${verb} also gives it to ${list(here)} on ${origin}.`
-        : `No other machine gets this ${kind}, so ${verb.toLowerCase()} only records it in the library.`;
-  return `${liveNow} ${spread}`;
+  if (change.inLibrary && (change.origin === "found" || change.stale)) {
+    const version = change.stale ? "the newer library copy" : "the library copy";
+    return [`Use ${origin}'s copy to replace ${version}${who ? ` and send it to ${who}` : ""}.`, later].filter(Boolean).join(" ");
+  }
+  const source = change.liveOn.length ? `On ${withTools(change, index, placesInWords(change.liveOn, index))}.` : "";
+  const target = who ? `${change.inLibrary ? "Accepting this edit" : "Adding this file"} sends it to ${who}.` : "No other tool gets it.";
+  return [source, target, later].filter(Boolean).join(" ");
 }
 
-/**
- * A machine's own copy that differs from the library's: one lead line, then what each button
- * does, keyed by the button. Who else gets the file and the backup stay on screen.
- */
-export function choiceWords(change: Change, index: Index, defaultFile: string) {
+/** Alternatives to replacing either copy. */
+export function choiceWords(change: Change, index: Index) {
   const origin = machineName(change.machine, index);
-  const instructions = change.kind === "instructions";
-  const lead = `${origin} has its own ${change.name}${instructions ? ` in ${foundBy(change, index)}` : ""}. Red lines are the library's, green lines are ${origin}'s.`;
-  const others = change.reaches.filter((id) => id !== change.machine);
-  // "linuxbox reads it too", "Codex and Antigravity on linuxbox read it too".
-  const readerIds = instructions ? readersOf(change, index) : [];
-  const readers = readerIds.length > 0 ? placesInWords(readerIds, index) : "";
-  const getters = [
-    ...(others.length > 3 ? [plural(others.length, "other machine")] : others.map((id) => machineName(id, index))),
-    ...alsoOnOrigin(change, index, defaultFile).map((tool) => `${tool} on ${origin}`),
-  ];
-  const use =
-    readers
-      ? `${readers} ${readers.includes(" and ") ? "read" : "reads"} it too.`
-      : !instructions && getters.length > 0
-        ? `${list(getters)} ${getters.length === 1 && others.length <= 3 ? "gets" : "get"} it too.`
-        : "no other tool gets it.";
+  const tools = foundBy(change, index) || "the current tools";
   return {
-    lead,
-    use,
-    library: `${origin}'s copy goes to backup.zip first.`,
-    separate: `only ${foundBy(change, index)} on ${origin} ${change.liveOn.length > 1 ? "read" : "reads"} it.`,
-    keep: "nothing changes anywhere.",
+    separate: `Add a library file just for ${tools} on ${origin}.`,
+    keep: `Leave this copy with ${tools} and out of the library.`,
   };
 }
 

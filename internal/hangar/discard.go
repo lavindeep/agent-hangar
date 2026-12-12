@@ -460,7 +460,7 @@ func (d *Hangar) checkDiscardVersions(items []pendingItem) error {
 		return err
 	}
 	for i, p := range items {
-		if current[i].Version != p.Version {
+		if current[i].Version != p.Version || current[i].Incomplete != p.Incomplete || current[i].Skipped != p.Skipped {
 			return staleChange("%s changed. Look at it again, then decide", p.Item)
 		}
 	}

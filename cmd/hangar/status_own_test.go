@@ -135,7 +135,7 @@ func TestSetupBeforeOpeningATool(t *testing.T) {
 	}
 }
 
-func TestKeepConfirmsTheMachineWhenAnotherToolHasTheSameCopy(t *testing.T) {
+func TestKeepRequiresAReviewWhenAnotherToolGetsTheSameCopy(t *testing.T) {
 	home, status := pretendMachine(t)
 	put(t, filepath.Join(home, ".claude", "CLAUDE.md"), "Be brief.")
 	status("init", "--no-service", "--name", "alpha")
@@ -144,6 +144,14 @@ func TestKeepConfirmsTheMachineWhenAnotherToolHasTheSameCopy(t *testing.T) {
 		t.Errorf("missing last report or keep hint:\n%s", text)
 	}
 	put(t, filepath.Join(home, ".codex", "AGENTS.md"), "Be brief.")
+	if err := run([]string{"keep", "1"}); err == nil || !strings.Contains(err.Error(), "hangar changes again") {
+		t.Fatalf("keeping a copy in an unreviewed tool should need a new list: %v", err)
+	}
+	status("sync")
+	text = status("changes")
+	if !strings.Contains(text, "Claude Code and Codex") {
+		t.Fatalf("the new list should show both tools:\n%s", text)
+	}
 	text = status("keep", "1")
 	if !strings.Contains(text, "Kept instructions/default.md on alpha only.") || strings.Count(text, "kept on this machine:") != 2 {
 		t.Errorf("both tools should keep the copy:\n%s", text)

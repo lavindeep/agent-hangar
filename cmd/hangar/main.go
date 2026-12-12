@@ -398,6 +398,16 @@ func run(args []string) error {
 		if err := ownerOnly("accept"); err != nil {
 			return err
 		}
+		delivery := make(map[string]string, len(ids))
+		for _, change := range overview.Changes {
+			if !slices.Contains(ids, change.ID) {
+				continue
+			}
+			if change.Request != nil {
+				return fmt.Errorf("%s already has a pending decision. Wait for its machine to sync", change.Item)
+			}
+			delivery[change.ID] = deliveryNote(overview, change)
+		}
 		// The accept lands on what these diffs show, or is refused.
 		versions := map[string]string{}
 		for index, id := range ids {
@@ -408,15 +418,19 @@ func run(args []string) error {
 			if err := sameAsListed(rest[index], listedVersions[id], version); err != nil {
 				return err
 			}
-			versions[id] = version
+			versions[id] = listedVersions[id]
 			fmt.Fprintf(os.Stderr, "\n%s\n", id)
 			printSides(os.Stderr, d, id)
 			printDiff(os.Stderr, diff)
+			fmt.Fprintln(os.Stderr, "  "+delivery[id])
 		}
-		if err := confirm("accept", fmt.Sprintf("Accept %s into the library and send to every machine?", plural(len(ids), "this change", "these %d changes"))); err != nil {
+		if len(overview.History) == 0 {
+			return errors.New("couldn't read the current library. Run hangar sync and review the changes again")
+		}
+		if err := confirm("accept", fmt.Sprintf("Accept %s into the library?", plural(len(ids), "this change", "these %d changes"))); err != nil {
 			return err
 		}
-		if err := d.Accept(ids, versions); err != nil {
+		if err := d.AcceptAt(overview.History[0].Commit, ids, versions, false); err != nil {
 			return decisionError(err, rest)
 		}
 		printDecided(overview, ids, "Accepted %s from %s.")
@@ -1004,10 +1018,65 @@ func targetNames(overview api.Overview, ids []string) string {
 			}
 		}
 	}
+	return joinNames(names)
+}
+
+func joinNames(names []string) string {
 	if len(names) < 2 {
 		return strings.Join(names, "")
 	}
 	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}
+
+func deliveryNote(overview api.Overview, change api.Change) string {
+	deleting := strings.HasPrefix(change.Version, "deleted:")
+	if deleting && change.Kind == "settings" {
+		return "Each tool keeps the keys in its settings file."
+	}
+	var machines, partial []string
+	for _, machine := range overview.Machines {
+		if machine.ID == change.Machine || !slices.Contains(change.Reaches, machine.ID) {
+			continue
+		}
+		var names []string
+		for _, target := range machine.Targets {
+			if slices.Contains(change.ReceivingTargets, target.ID) {
+				names = append(names, target.Name)
+			}
+		}
+		if len(names) > 0 && len(names) < len(machine.Targets) {
+			partial = append(partial, joinNames(names)+" on "+machine.Name)
+		} else {
+			machines = append(machines, machine.Name)
+		}
+	}
+	if len(change.LocalTargets) > 0 {
+		partial = append(partial, targetNames(overview, change.LocalTargets)+" on "+machineNames(overview)[change.Machine])
+	}
+	who := joinNames(machines)
+	if len(partial) > 0 {
+		if who != "" {
+			who += ", plus "
+		}
+		who += joinNames(partial)
+	}
+	if change.RemovesSkill {
+		note := "Deleting SKILL.md removes the skill but keeps the other files in the library."
+		if who != "" {
+			note += " This also removes the skill from " + who + "."
+		}
+		return note
+	}
+	if deleting {
+		if who == "" {
+			return "This removes the file from the library only."
+		}
+		return "This also removes it from " + who + "."
+	}
+	if who == "" {
+		return "No other tool gets this change."
+	}
+	return "This also goes to " + who + "."
 }
 
 // printDecided names the machine and item of each decision, so a wrong one is noticed.
@@ -1233,7 +1302,7 @@ func resolve(env hangar.Env, overview api.Overview, given string) (id, version s
 // sameAsListed refuses a change whose content moved on after it was listed, even before
 // the next sync reports the move.
 func sameAsListed(given, listed, current string) error {
-	if listed != "" && listed != current {
+	if listed != "" && listed != current && !strings.HasPrefix(listed, current+":") {
 		return fmt.Errorf("%s changed after it was listed. Run hangar changes again", given)
 	}
 	return nil

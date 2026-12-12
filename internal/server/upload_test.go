@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/lavindeep/agent-hangar/internal/api"
 	"github.com/lavindeep/agent-hangar/internal/hangar"
 )
 
@@ -131,5 +133,43 @@ func TestDroppedPathsSurviveBrowserEscaping(t *testing.T) {
 				t.Errorf("%s: got %q, %v", path, data, err)
 			}
 		}
+	}
+}
+
+func TestLinkImportNamesTheSkillWhenAnotherEditArrives(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	d, _, _ := testLibrary(t)
+	repo := t.TempDir()
+	skill := []byte("---\nname: notes\ndescription: Take notes.\n---\n")
+	if err := os.WriteFile(filepath.Join(repo, "SKILL.md"), skill, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "--quiet", "--initial-branch=main"},
+		{"add", "SKILL.md"},
+		{"-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "Notes"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	other := filepath.Join(d.Folder(), "skills", "review")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "SKILL.md"), []byte("# Review\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := New(d, nil, nil, nil)
+	body, _ := json.Marshal(map[string]string{"url": filepath.ToSlash(repo)})
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/import/link", bytes.NewReader(body))
+	req.Header.Set("X-Hangar-Token", server.token)
+	w := httptest.NewRecorder()
+	server.Handler().ServeHTTP(w, req)
+	var result api.LinkImport
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ImportedSkill != "notes" || len(result.Changes) != 2 {
+		t.Fatalf("expected the imported name and both changes, got %d %s", w.Code, w.Body)
 	}
 }

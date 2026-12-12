@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/lavindeep/agent-hangar/internal/api"
 )
 
 // sharedDashboard is a server whose pairings a test holds in memory. A nil pairing means the
@@ -66,7 +69,7 @@ func TestAnotherDeviceGetsOnlyThePairingPageUntilItPairs(t *testing.T) {
 	code := d.code()
 	// Tailscale passes on whatever Host the device sent, so a device may claim to be this machine.
 	for _, host := range []string{"box.tail1234.ts.net", "127.0.0.1:4747", "localhost"} {
-		for _, path := range []string{"/api/overview", "/api/changes/diff?id=x", "/api/missing"} {
+		for _, path := range []string{"/api/overview", "/api/dashboard", "/api/changes/diff?id=x", "/api/missing"} {
 			if w := d.remote("GET", path, host, ""); w.Code != http.StatusUnauthorized {
 				t.Errorf("GET %s as %s before pairing should get 401, got %d %s", path, host, w.Code, w.Body)
 			}
@@ -206,5 +209,45 @@ func TestPairingOnlyCountsAttemptsFromTheDashboard(t *testing.T) {
 	}
 	if send(dashboard, code) != http.StatusOK {
 		t.Fatal("the pairing page could not use its code")
+	}
+}
+
+func TestDashboardShowsDevicesWithoutPairingSecrets(t *testing.T) {
+	d, _, _ := testLibrary(t)
+	pairing := &Pairing{
+		Code: &Code{Hash: "private-code-hash"},
+		Devices: []Device{
+			{Name: "My phone", Hash: "private-device-hash", Paired: time.Now()},
+			{Name: "iPad", Hash: hashed("private-tablet-cookie"), Paired: time.Now()},
+		},
+	}
+	handler := New(d, nil, func() *Pairing { return pairing }, nil).Handler()
+	read := func() string {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:4747/api/dashboard", nil))
+		body := w.Body.String()
+		if w.Code != 200 || strings.Contains(body, "private-") || strings.Contains(body, "hash") || !strings.Contains(body, "backup.zip") {
+			t.Fatalf("unexpected dashboard response (%d): %s", w.Code, body)
+		}
+		return body
+	}
+	if body := read(); !strings.Contains(body, `"shared":true`) || !strings.Contains(body, "My phone") || strings.Contains(body, `"current":true`) {
+		t.Fatal(body)
+	}
+	req := httptest.NewRequest("GET", "https://box.tail1234.ts.net/api/dashboard", nil)
+	req.AddCookie(&http.Cookie{Name: deviceCookie, Value: "private-tablet-cookie"})
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	body := w.Body.String()
+	if w.Code != 200 || strings.Contains(body, "private-") || strings.Contains(body, hashed("private-tablet-cookie")) {
+		t.Fatal("dashboard did not protect paired device details")
+	}
+	var dashboard api.Dashboard
+	if err := json.Unmarshal(w.Body.Bytes(), &dashboard); err != nil || len(dashboard.Devices) != 2 || dashboard.Devices[0].Current || !dashboard.Devices[1].Current {
+		t.Fatalf("wrong browser marked as current: %v, %+v", err, dashboard.Devices)
+	}
+	pairing = nil
+	if body := read(); !strings.Contains(body, `"shared":false`) || !strings.Contains(body, `"devices":[]`) {
+		t.Fatal(body)
 	}
 }

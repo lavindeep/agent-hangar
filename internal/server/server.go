@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
 	"github.com/lavindeep/agent-hangar/internal/hangar"
@@ -182,7 +183,7 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 	// A post changes something, then answers with the dashboard's new state.
-	post := func(pattern string, handle func(r *http.Request) error) {
+	postResult := func(pattern string, handle func(*http.Request) (any, error)) {
 		allows[pattern] = "POST"
 		mux.HandleFunc("POST "+pattern, func(w http.ResponseWriter, r *http.Request) {
 			// The token is in the page this server sent. A page from any other site can't
@@ -194,15 +195,34 @@ func (s *Server) Handler() http.Handler {
 			s.respond(w, func(r *http.Request) (any, error) {
 				s.mu.Lock()
 				defer s.mu.Unlock()
-				if err := handle(r); err != nil {
-					return nil, err
-				}
-				return s.d.Overview(), nil
+				return handle(r)
 			}, r)
+		})
+	}
+	post := func(pattern string, handle func(*http.Request) error) {
+		postResult(pattern, func(r *http.Request) (any, error) {
+			if err := handle(r); err != nil {
+				return nil, err
+			}
+			return s.d.Overview(), nil
 		})
 	}
 
 	get("/api/overview", func(*http.Request) (any, error) { return s.d.Overview(), nil })
+	get("/api/dashboard", func(r *http.Request) (any, error) {
+		info, err := s.d.DashboardFiles()
+		if err != nil || s.pairing == nil {
+			return info, err
+		}
+		if pairing := s.pairing(); pairing != nil {
+			info.Shared = true
+			current := deviceIndex(r, pairing)
+			for i, device := range pairing.Devices {
+				info.Devices = append(info.Devices, api.PairedDevice{Name: device.Name, Paired: device.Paired, Current: i == current})
+			}
+		}
+		return info, nil
+	})
 	get("/api/self", func(*http.Request) (any, error) { return api.Self{Self: s.d.MachineID()}, nil })
 	get("/api/changes/diff", func(r *http.Request) (any, error) {
 		return s.d.ChangeDiff(r.URL.Query().Get("id"), r.URL.Query().Get("version"))
@@ -210,22 +230,33 @@ func (s *Server) Handler() http.Handler {
 	get("/api/history/diff", func(r *http.Request) (any, error) { return s.d.HistoryDiff(r.URL.Query().Get("commit")) })
 	get("/api/library/file", func(r *http.Request) (any, error) { return s.d.File(r.URL.Query().Get("path")) })
 
-	postDecision := func(pattern string, decide func([]string, map[string]string) error) {
+	type decision struct {
+		IDs      []string          `json:"ids"`
+		Versions map[string]string `json:"versions"`
+		Head     string            `json:"head"`
+	}
+	postDecision := func(pattern string, decide func(decision) error) {
 		post(pattern, func(r *http.Request) error {
-			var body struct {
-				IDs      []string          `json:"ids"`
-				Versions map[string]string `json:"versions"`
-			}
+			var body decision
 			if err := decode(r, &body); err != nil {
 				return err
 			}
-			return decide(body.IDs, body.Versions)
+			for _, id := range body.IDs {
+				if body.Versions[id] == "" {
+					return errors.New("refresh the dashboard and review these changes again")
+				}
+			}
+			return decide(body)
 		})
 	}
-	postDecision("/api/changes/accept", s.d.Accept)
-	postDecision("/api/changes/accept-separate", s.d.AcceptSeparate)
-	postDecision("/api/changes/discard", s.d.Discard)
-	postDecision("/api/changes/keep-local", s.d.KeepLocal)
+	postDecision("/api/changes/accept", func(b decision) error {
+		return s.d.AcceptAt(b.Head, b.IDs, b.Versions, false)
+	})
+	postDecision("/api/changes/accept-separate", func(b decision) error {
+		return s.d.AcceptAt(b.Head, b.IDs, b.Versions, true)
+	})
+	postDecision("/api/changes/discard", func(b decision) error { return s.d.Discard(b.IDs, b.Versions) })
+	postDecision("/api/changes/keep-local", func(b decision) error { return s.d.KeepLocal(b.IDs, b.Versions) })
 	post("/api/changes/offer", func(r *http.Request) error {
 		var body struct {
 			Machine string `json:"machine"`
@@ -238,12 +269,13 @@ func (s *Server) Handler() http.Handler {
 	})
 	post("/api/history/rollback", func(r *http.Request) error {
 		var body struct {
+			Head   string `json:"head"`
 			Commit string `json:"commit"`
 		}
 		if err := decode(r, &body); err != nil {
 			return err
 		}
-		return s.d.Rollback(body.Commit)
+		return s.d.RollbackAt(body.Head, body.Commit)
 	})
 	post("/api/mode", func(r *http.Request) error {
 		var body struct {
@@ -256,29 +288,28 @@ func (s *Server) Handler() http.Handler {
 	})
 	post("/api/assign/instructions", func(r *http.Request) error {
 		var body struct {
-			Scope string  `json:"scope"`
-			Key   string  `json:"key"`
-			File  *string `json:"file"`
+			Scope     string            `json:"scope"`
+			Key       string            `json:"key"`
+			File      string            `json:"file"`
+			Head      string            `json:"head"`
+			Overrides map[string]string `json:"overrides"`
 		}
 		if err := decode(r, &body); err != nil {
 			return err
 		}
-		file := ""
-		if body.File != nil {
-			file = *body.File
-		}
-		return s.d.AssignInstructions(body.Scope, body.Key, file)
+		return s.d.AssignInstructionsAt(body.Head, body.Scope, body.Key, body.File, body.Overrides)
 	})
 	post("/api/assign/only", func(r *http.Request) error {
 		var body struct {
 			Kind string   `json:"kind"`
 			Name string   `json:"name"`
 			Only []string `json:"only"`
+			Head string   `json:"head"`
 		}
 		if err := decode(r, &body); err != nil {
 			return err
 		}
-		return s.d.AssignOnly(body.Kind, body.Name, body.Only)
+		return s.d.AssignOnlyAt(body.Head, body.Kind, body.Name, body.Only)
 	})
 	post("/api/import/files", func(r *http.Request) error {
 		if err := r.ParseMultipartForm(32 << 20); err != nil {
@@ -313,15 +344,18 @@ func (s *Server) Handler() http.Handler {
 		}
 		return s.d.ImportFiles(r.FormValue("kind"), r.FormValue("name"), files)
 	})
-	post("/api/import/link", func(r *http.Request) error {
+	postResult("/api/import/link", func(r *http.Request) (any, error) {
 		var body struct {
 			URL string `json:"url"`
 		}
 		if err := decode(r, &body); err != nil {
-			return err
+			return nil, err
 		}
-		_, err := s.d.ImportLink(body.URL)
-		return err
+		name, err := s.d.ImportLink(body.URL)
+		if err != nil {
+			return nil, err
+		}
+		return api.LinkImport{Overview: s.d.Overview(), ImportedSkill: name}, nil
 	})
 	post("/api/sync", func(*http.Request) error {
 		report, err := s.d.Sync()
@@ -357,7 +391,7 @@ func (s *Server) Handler() http.Handler {
 			case pairing == nil:
 				writeJSON(w, http.StatusForbidden, api.Error{Error: fmt.Sprintf("Agent Hangar doesn't answer to %q. Open it at 127.0.0.1 on the machine. To use it from another device, run this at a terminal on the machine: hangar share", r.Host)})
 				return
-			case paired(r, pairing):
+			case deviceIndex(r, pairing) >= 0:
 			case r.Method == http.MethodPost && r.URL.Path == "/pair":
 				pair.ServeHTTP(w, r)
 				return
@@ -451,7 +485,8 @@ func sentence(text string) string {
 		return text
 	}
 	if first, _, _ := strings.Cut(text, " "); !strings.ContainsAny(first, "/.") {
-		text = strings.ToUpper(text[:1]) + text[1:]
+		_, size := utf8.DecodeRuneInString(text)
+		text = strings.ToUpper(text[:size]) + text[size:]
 	}
 	if !strings.HasSuffix(text, ".") {
 		text += "."

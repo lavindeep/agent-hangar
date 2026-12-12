@@ -1,342 +1,266 @@
-import { FileText, Plus, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { tools, type InstructionsRule } from "../../api/client";
-import type { Overview } from "../../api/types";
-import { Button, Chip, IconButton, fieldLook } from "../../components/ui";
+import { Plus } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { planInstructions, tools } from "../../api/client";
+import { Page } from "../../components/Page";
+import { Button, cx, fieldLook } from "../../components/ui";
 import { href, useHangar } from "../../lib/hangar";
-import { bytes, list, machineName, parseSelector, places, targetLabel, toolNames } from "../../lib/words";
-import { Lines, Section, fileLink } from "./parts";
+import { machineName, parseSelector, plural, targetLabel, toolNames } from "../../lib/words";
+import { formActions, inlineLink, revealForm } from "./parts";
+
+type Draft = {
+  id: string;
+  file: string;
+  head: string;
+  overrides: Record<string, string>;
+  original?: string;
+  adding?: boolean;
+  remove?: boolean;
+};
+
+const selectLook = cx(fieldLook, "w-full min-w-0 scroll-mb-20");
+const labelLook = "flex min-w-0 flex-col gap-1 text-sm font-medium";
+const savedMessage = "Saved. Rules apply at the next sync.";
 
 export function Instructions() {
   const hangar = useHangar();
-  const { instructions, assignment } = hangar.overview.library;
-  return (
-    <Section id="instructions" icon={FileText} title="Instructions" intro="The file each tool reads at the start of every session.">
-      {instructions.length === 0 ? (
-        <p className="px-4 py-4 text-muted sm:px-5">None yet. Import one below, or add one a machine has from Changes.</p>
-      ) : (
-        <>
-          <table className="rows">
-            <thead>
-              <tr>
-                <th scope="col" className="w-[36%]">File</th>
-                <th scope="col" className="w-[12%]">Size</th>
-                <th scope="col">Read by</th>
-              </tr>
-            </thead>
-            <tbody>
-              {instructions.map(({ file, bytes: size, usedBy }) => (
-                <tr key={file}>
-                  <td>
-                    <a href={href("library", `instructions/${file}`)} className={fileLink}>
-                      {file}
-                    </a>
-                    {file === assignment.default && <Chip className="ml-2">Default</Chip>}
-                  </td>
-                  <td data-label="Size" className="whitespace-nowrap text-muted tabular-nums">
-                    {bytes(size)}
-                  </td>
-                  <td data-label="Read by">
-                    <Lines of={places(usedBy, hangar)} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <Rules files={instructions.map(({ file }) => file)} />
-        </>
-      )}
-    </Section>
-  );
-}
-
-/**
- * The targets left with no instructions file, because their tool's and machine's exceptions
- * disagree, each with whether the rule just changed covers it.
- */
-function leftWithout({ machines, library: { assignment } }: Overview, rule: InstructionsRule) {
-  return machines.flatMap((machine) =>
-    machine.targets
-      .filter((target) => {
-        const byTool = assignment.tool[target.tool];
-        const byMachine = assignment.machine[machine.id];
-        return !assignment.target[target.id] && byTool && byMachine && byTool !== byMachine;
-      })
-      .map((target) => ({
-        label: `${target.name} on ${machine.name}`,
-        covered:
-          (rule.scope === "tool" && rule.key === target.tool) ||
-          (rule.scope === "machine" && rule.key === machine.id) ||
-          (rule.scope === "target" && rule.key === target.id),
-      })),
-  );
-}
-
-const noFile = (labels: string[]) =>
-  `${labels.length === 1 ? "gets" : "get"} no instructions file until you add an exception for ${labels.length === 1 ? "it" : "them"}.`;
-
-/**
- * The notice after an exception changes. A target the rule covers but that gets no file is
- * named as an exception to the notice. Only removing a target's own exception leaves that
- * target with no file, so then the notice says so instead.
- * Other targets left with no file get a sentence of their own.
- */
-function notice(done: string, rule: InstructionsRule, next: Overview): string {
-  const left = leftWithout(next, rule);
-  const covered = left.filter((target) => target.covered).map((target) => target.label);
-  const others = left.filter((target) => !target.covered).map((target) => target.label);
-  let first = `${done}.`;
-  if (covered.length > 0 && rule.scope === "target") first = `Removed. ${list(covered)} ${noFile(covered)}`;
-  else if (covered.length > 0) first = `${done}, except ${list(covered)}, which ${noFile(covered)}`;
-  return others.length > 0 ? `${first} ${list(others)} ${noFile(others)}` : first;
-}
-
-interface Exception extends InstructionsRule {
-  file: string;
-  who: string;
-}
-
-/** The default file and the exceptions to it, most general first. */
-function Rules({ files }: { files: string[] }) {
-  const hangar = useHangar();
   const { act, busy, overview } = hangar;
-  const { assignment } = overview.library;
-
-  const exceptions: Exception[] = [
+  const { assignment, instructions } = overview.library;
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [savedHead, setSavedHead] = useState<string>();
+  const [showAll, setShowAll] = useState(false);
+  // Overview.head is abbreviated. Compare the full commit the dashboard reviewed.
+  const head = overview.history[0]?.commit;
+  const showSaved = savedHead && savedHead === head;
+  function start(id: string, original?: string) {
+    setSavedHead(undefined);
+    setDraft({ id, original, file: original ?? "", adding: !id, head: head ?? "", overrides: {} });
+  }
+  const rules = [
+    { id: "default", label: "Default for all tools", file: assignment.default },
     ...tools.flatMap((tool) => {
       const file = assignment.tool[tool];
-      return file ? [{ scope: "tool" as const, key: tool, file, who: `${toolNames[tool]} on every machine` }] : [];
+      return file ? [{ id: `tool:${tool}`, label: `${toolNames[tool]} on every machine`, file }] : [];
     }),
     ...Object.entries(assignment.machine).map(([key, file]) => ({
-      scope: "machine" as const,
-      key,
-      file,
-      who: `Every tool on ${machineName(key, hangar)}`,
+      id: `machine:${key}`, label: `Every tool on ${machineName(key, hangar)}`, file,
     })),
     ...Object.entries(assignment.target).map(([key, file]) => ({
-      scope: "target" as const,
-      key,
-      file,
-      who: targetLabel(key, hangar),
+      id: `target:${key}`, label: targetLabel(key, hangar), file,
     })),
   ];
-
-  // done is the notice without its full stop, which notice supplies.
-  const assign = (rule: InstructionsRule, done: string) =>
-    act((api) => api.assignInstructions(rule), (next) => notice(done, rule, next));
-
-  return (
-    <div className="border-t border-line">
-      <div className="px-4 pt-4 sm:px-5">
-        <h3 className="font-semibold">Who reads which file</h3>
-        <details className="max-w-[70ch] text-sm text-muted">
-          <summary className="cursor-pointer py-1 hover:text-fg">Which exception wins</summary>
-          <p className="pb-1">
-            An exception for one tool on one machine wins. A tool's exception and a machine's exception rank the
-            same. When they name different files, that tool on that machine gets no instructions file from the
-            library until you add an exception for it. Everything else reads the default.
-          </p>
-        </details>
-      </div>
-      <table className="rows mt-2">
-        <thead>
-          <tr>
-            <th scope="col" className="w-[44%]">Who</th>
-            <th scope="col" className="w-[28%]">Reads</th>
-            <th scope="col" className="w-[4.5rem]">
-              <span className="sr-only">Remove</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr className="[&>td]:align-middle max-md:[&>td]:items-center">
-            <td className="font-medium">Everything else</td>
-            <td data-label="Reads">
-              <Picker
-                label="The default file"
-                files={files}
-                value={assignment.default}
-                onSave={(file) => assign({ scope: "default", key: "", file }, `Changed. The default is now ${file}`)}
-              />
-            </td>
-            <td />
-          </tr>
-          {exceptions.map(({ who, ...rule }) => (
-            <tr key={`${rule.scope}:${rule.key}`} className="[&>td]:align-middle max-md:relative max-md:[&>td]:items-center">
-              <td className="font-medium max-md:pr-12">{who}</td>
-              <td data-label="Reads">
-                <Picker
-                  label={`The file that ${who} reads`}
-                  files={files}
-                  value={rule.file}
-                  onSave={(file) => assign({ ...rule, file }, `Changed. ${who} now reads ${file}`)}
-                />
-              </td>
-              <td className="text-right max-md:absolute max-md:top-3 max-md:right-3">
-                <IconButton
-                  icon={X}
-                  label={`Remove the exception for ${who}`}
-                  disabled={busy}
-                  onClick={() =>
-                    void assign({ ...rule, file: null }, `Removed. ${who} follows the next exception that fits, or the default`)
-                  }
-                />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <AddException files={files} taken={exceptions.map(({ scope, key }) => `${scope}:${key}`)} onAdd={assign} />
-    </div>
-  );
-}
-
-/**
- * A file choice that waits for Save, since Chrome and Edge pick on a bare arrow key. A pick is
- * dropped when the assignment changes or its file leaves the library, and holds still while it saves.
- */
-function Picker({
-  label,
-  files,
-  value,
-  onSave,
-}: {
-  label: string;
-  files: string[];
-  value: string;
-  onSave: (file: string) => Promise<boolean>;
-}) {
-  const { busy } = useHangar();
-  const [draft, setDraft] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [assigned, setAssigned] = useState(value);
-  if (assigned !== value) {
-    setAssigned(value);
-    setDraft(null);
-  }
-  if (draft !== null && !files.includes(draft)) setDraft(null);
-  const root = useRef<HTMLSpanElement>(null);
-  const select = useRef<HTMLSelectElement>(null);
-  const refocus = useRef(false);
-  // The select is disabled while saving, so it takes focus back once it is enabled again,
-  // unless the owner has moved focus somewhere else in the meantime.
-  useEffect(() => {
-    if (saving || !refocus.current) return;
-    refocus.current = false;
-    const active = document.activeElement;
-    if (!active || active === document.body || root.current?.contains(active)) select.current?.focus();
-  }, [saving]);
-  const shown = draft ?? value;
-
-  const save = async (file: string) => {
-    setSaving(true);
-    refocus.current = true;
-    await onSave(file);
-    setSaving(false);
-  };
-  const cancel = () => {
-    setDraft(null);
-    select.current?.focus();
-  };
-
-  return (
-    <span ref={root} className="flex flex-wrap items-center gap-2">
-      <select
-        ref={select}
-        aria-label={label}
-        value={shown}
-        disabled={saving}
-        onChange={(event) => setDraft(event.target.value)}
-        className={fieldLook}
-      >
-        {files.map((file) => (
-          <option key={file}>{file}</option>
-        ))}
-      </select>
-      {shown !== value && (
-        <>
-          <Button look="primary" size="sm" disabled={busy || saving} onClick={() => void save(shown)}>
-            Save
-          </Button>
-          <Button look="ghost" size="sm" disabled={saving} onClick={cancel}>
-            Cancel
-          </Button>
-        </>
-      )}
-    </span>
-  );
-}
-
-function AddException({
-  files,
-  taken,
-  onAdd,
-}: {
-  files: string[];
-  taken: string[];
-  onAdd: (rule: InstructionsRule, done: string) => Promise<boolean>;
-}) {
-  const hangar = useHangar();
-  const [who, setWho] = useState("");
-  const [file, setFile] = useState("");
-  const chosenFile = file || files[0];
-
   const groups = [
     {
-      label: "One tool, on every machine",
-      options: tools.map((tool) => ({ value: `tool:${tool}`, label: `${toolNames[tool]} on every machine` })),
+      label: "One machine",
+      options: overview.machines.map(({ id, name }) => ({ id: `machine:${id}`, label: `Every tool on ${name}` })),
     },
     {
-      label: "Every tool on one machine",
-      options: hangar.overview.machines.map(({ id, name }) => ({ value: `machine:${id}`, label: `Every tool on ${name}` })),
+      label: "One tool on every machine",
+      options: tools.map((tool) => ({ id: `tool:${tool}`, label: `${toolNames[tool]} on every machine` })),
     },
     {
       label: "One tool on one machine",
-      options: [...hangar.targets.keys()].map((id) => ({ value: `target:${id}`, label: targetLabel(id, hangar) })),
+      options: [...hangar.targets.keys()].map((id) => ({ id: `target:${id}`, label: targetLabel(id, hangar) })),
     },
   ];
-  const label = groups.flatMap((group) => group.options).find((option) => option.value === who)?.label;
-  const rule = parseSelector(who);
+  const choices = groups.flatMap((group) => group.options);
+  const existing = rules.find((rule) => rule.id === draft?.id);
+  const adding = draft?.adding;
+  const stale = draft && (!head || head !== draft.head || existing?.file !== draft.original ||
+    (draft.id && !existing && !choices.some((option) => option.id === draft.id)));
+  const selection = draft?.id === "default" ? { scope: "default" as const, key: "" } : parseSelector(draft?.id ?? "");
+  const available = (name: string) => instructions.some(({ file }) => file === name);
+  const edit = draft && selection && !stale && (draft.remove || (available(draft.file) && draft.file !== existing?.file))
+    ? { ...selection, file: draft.remove ? null : draft.file, head: draft.head, overrides: draft.overrides }
+    : undefined;
+  const { planned, targets } = planInstructions(overview, edit);
+  const conflicts = targets.filter((row) => row.needsChoice);
+  const fixing = selection?.scope === "target"
+    ? targets.find((row) => row.target.id === selection.key && row.before === null)
+    : undefined;
+  const blockedRemoval = draft?.remove && targets.find((row) => row.affected && row.file === null);
+  const canSave = edit && !busy && !hangar.offline && !blockedRemoval && conflicts.every(({ file }) => file && available(file));
+  const results = targets.map((row) => {
+    const { target, file, before } = row;
+    const changed = file !== before;
+    const behind = file !== (target.instructions ?? "");
+    const own = (target.own ?? target.kept).some((item) => item.startsWith("instructions/"));
+    const special = own || changed || behind || file !== planned.default || !file || !available(file) || !!planned.target[target.id];
+    return { ...row, label: targetLabel(target.id, hangar), changed, behind, own, special };
+  });
+  const exceptions = results.filter((row) => row.special);
+  const defaults = results.filter((row) => !row.special);
+  const visible = showAll ? [...exceptions, ...defaults] : exceptions;
+  const editor = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    revealForm(editor.current);
+  }, [!!draft, conflicts.length, draft?.remove]);
+
+  const save = async () => {
+    if (!edit || !canSave) return;
+    const saved = await act((api) => api.assignInstructions(edit), (next) => {
+      setSavedHead(next.history[0]?.commit);
+      return { quiet: savedMessage };
+    });
+    if (saved) setDraft(null);
+  };
+  function question(id: string) {
+    const ref = hangar.targets.get(id);
+    return (
+      <span>
+        Which file should {ref ? <>{ref.target.name} on <span className="inline-block max-w-full">{ref.machine.name}</span></> : id} read?
+      </span>
+    );
+  }
+  function fileOptions(tool?: string, local?: string) {
+    const rank = (file: string) => file === tool ? 0 : file === local ? 1 : 2;
+    const files = tool && local ? instructions.toSorted((a, b) => rank(a.file) - rank(b.file)) : instructions;
+    return (
+      <>
+        <option value="" disabled>{tool && local ? "Choose a file before saving" : "Choose a file"}</option>
+        {files.map(({ file }) => <option key={file}>{file}</option>)}
+      </>
+    );
+  }
 
   return (
-    <form
-      className="flex flex-wrap items-end gap-3 border-t border-line bg-bg/50 px-4 py-4 sm:px-5"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!rule || !chosenFile) return;
-        void onAdd({ ...rule, file: chosenFile }, `Added. ${label} now reads ${chosenFile}`).then(
-          (added) => added && setWho(""),
-        );
-      }}
-    >
-      <label className="flex min-w-0 flex-col gap-1">
-        <span className="text-xs font-medium text-muted">Add an exception for</span>
-        <select value={who} onChange={(event) => setWho(event.target.value)} className={fieldLook}>
-          <option value="">Choose who</option>
-          {groups.map((group) => (
-            <optgroup key={group.label} label={group.label}>
-              {group.options
-                .filter((option) => !taken.includes(option.value))
-                .map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
+    <Page tab="library" title="Who reads what" intro="A rule for one tool on one machine takes priority.">
+      {!instructions.length ? <p><a className={inlineLink} href={href("library", "add")}>Add an instructions file</a> before setting rules.</p> : (
+        <div className="space-y-6">
+          {draft ? (
+            <form ref={editor} className="space-y-3 border-y border-line pt-3"
+              onSubmit={(event) => { event.preventDefault(); void save(); }}>
+              <h2 className="font-semibold">{adding || fixing ? "New rule" : existing?.label ?? choices.find(({ id }) => id === draft.id)?.label}</h2>
+              {stale && <p role="alert">The library changed. Cancel and review the latest rules before saving.</p>}
+              {draft.remove ? (
+                blockedRemoval ? (
+                  <p role="alert">The tool rule uses {blockedRemoval.tool} and the machine rule uses {blockedRemoval.local}. Change one of those rules before removing this one.</p>
+                ) : <p>Remove this rule? {draft.original} stays in the library.</p>
+              ) : (
+                <div className="grid gap-2 sm:grid-cols-2 sm:gap-3">
+                  {adding && (
+                    <label className={labelLook}>
+                      Applies to
+                      <select autoFocus value={draft.id} disabled={busy || !!stale} className={selectLook}
+                        onChange={(event) => setDraft({ ...draft, id: event.target.value, overrides: {} })}>
+                        <option value="">Choose a machine or tool</option>
+                        {groups.map((group) => (
+                          <optgroup key={group.label} label={group.label}>
+                            {group.options.filter((option) => !rules.some((rule) => rule.id === option.id)).map(({ id, label }) => (
+                              <option key={id} value={id}>{label}</option>
+                            ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <label className={labelLook}>
+                    {fixing ? question(fixing.target.id) : "Instructions file"}
+                    <select autoFocus={!adding} value={draft.file} disabled={busy || !!stale} className={selectLook}
+                      onChange={(event) => setDraft({ ...draft, file: event.target.value, overrides: {} })}>
+                      {draft.file && !available(draft.file) && <option disabled value={draft.file}>{draft.file} is missing</option>}
+                      {fileOptions(fixing?.tool, fixing?.local)}
+                    </select>
+                  </label>
+                </div>
+              )}
+              {conflicts.map(({ target, tool, local, file }) => (
+                <div key={target.id} className="grid gap-2 border-t border-line pt-3 text-sm sm:grid-cols-2 sm:items-center sm:gap-3">
+                  <div>
+                    <label htmlFor={target.id} className="font-medium">{question(target.id)}</label>
+                    <p id={`rules-${target.id}`} className="text-muted">{file
+                      ? `Saving also adds a rule for ${targetLabel(target.id, hangar)}.`
+                      : `The tool rule uses ${tool}. The machine rule uses ${local}.`}</p>
+                  </div>
+                  <select id={target.id} aria-describedby={`rules-${target.id}`} value={file ?? ""} disabled={busy} className={selectLook} required
+                    onChange={(event) => setDraft({ ...draft, overrides: { ...draft.overrides, [target.id]: event.target.value } })}>
+                    {fileOptions(tool, local)}
+                  </select>
+                </div>
+              ))}
+              <div data-action-bar className={cx(formActions, "bg-panel max-sm:[&_button]:px-2!", conflicts.length > 0 && "max-sm:static")}>
+                {draft.original && draft.id !== "default" && (
+                  <Button look="ghost" disabled={busy || !!stale} className="mr-auto px-2!" onClick={() => setDraft({ ...draft, remove: !draft.remove, overrides: {} })}>
+                    {draft.remove ? "Back" : "Remove"}
+                  </Button>
+                )}
+                <Button disabled={busy} onClick={() => setDraft(null)}>Cancel</Button>
+                {!blockedRemoval && (
+                  <Button type="submit" look="primary" disabled={!canSave}>
+                    {draft.remove ? "Remove rule" : "Save"}
+                  </Button>
+                )}
+              </div>
+            </form>
+          ) : (
+            <section ref={showSaved ? revealForm : undefined} className="space-y-2 sm:space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold">Rules</h2>
+                <Button icon={Plus} onClick={() => start("")}>Add rule</Button>
+              </div>
+              {showSaved && <p className="text-sm text-muted">{savedMessage}</p>}
+              <ul className="divide-y divide-line border-y border-line">
+                {rules.map((rule) => (
+                  <li key={rule.id} className="flex min-h-12 items-center justify-between gap-2 py-1 sm:py-1.5">
+                    <div className="min-w-0 flex-1 items-center gap-3 sm:grid sm:grid-cols-2">
+                      <p className="font-medium text-balance">{rule.label}</p>
+                      {available(rule.file)
+                        ? <a href={href("library", `instructions/${rule.file}`)} className={inlineLink}>{rule.file}</a>
+                        : <span className="text-muted">{rule.file ? `${rule.file} is missing` : "None"}</span>}
+                    </div>
+                    <Button look="ghost" aria-label={`Change ${rule.label}`} onClick={() => start(rule.id, rule.file)}>Change</Button>
+                  </li>
                 ))}
-            </optgroup>
-          ))}
-        </select>
-      </label>
-      <label className="flex min-w-0 flex-col gap-1">
-        <span className="text-xs font-medium text-muted">File it reads</span>
-        <select value={chosenFile} onChange={(event) => setFile(event.target.value)} className={fieldLook}>
-          {files.map((each) => (
-            <option key={each}>{each}</option>
-          ))}
-        </select>
-      </label>
-      <Button type="submit" icon={Plus} disabled={!rule || hangar.busy}>
-        Add exception
-      </Button>
-    </form>
+              </ul>
+            </section>
+          )}
+          {results.length > 0 && (
+            <section>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold">Files by tool</h2>
+                {defaults.length > 0 && (
+                  <Button size="sm" look="ghost" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+                    {showAll ? "Show fewer" : `Show all ${results.length}`}
+                  </Button>
+                )}
+              </div>
+              <ul className="divide-y divide-line text-sm">
+                {visible.map(({ target, label, file, tool, local, before, changed, behind, own, affected }) => (
+                  <li key={target.id} className="grid gap-x-3 py-2 sm:grid-cols-2 sm:items-baseline">
+                    <p>{label}</p>
+                    {file === null ? (
+                      affected ? <p className="text-warn">{blockedRemoval ? "Needs this rule" : "Choose a file above"}</p> : (
+                        <div>
+                          <p className="text-warn">No shared instructions</p>
+                          <p>The {toolNames[target.tool]} rule says {tool}. The {hangar.targets.get(target.id)?.machine.name} rule says {local}.</p>
+                          {!draft && <Button size="sm" className="mt-1" aria-label={`Fix ${label}`} onClick={() => start(`target:${target.id}`)}>Fix</Button>}
+                        </div>
+                      )
+                    ) : own ? (
+                      <div>
+                        <p>Uses its own instructions</p>
+                        <p className="text-muted">{file ? `Rule assigns ${file}` : "No shared file assigned"}</p>
+                      </div>
+                    ) : (
+                      <div>
+                        <p className={cx(changed && "font-semibold", (!file || !available(file)) && "text-warn")}>
+                          {!file ? "No shared instructions" : available(file) ? file : `${file} is missing`}
+                        </p>
+                        {changed ? <p className="text-muted">{before ? `Was ${before}` : "No file assigned yet"}</p>
+                          : behind && <p className="text-muted">{target.instructions ? `Last reported ${target.instructions}` : "No shared file reported"}</p>}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {!showAll && defaults.length > 0 && (
+                <p className="mt-2 text-sm text-muted">
+                  {plural(defaults.length, exceptions.length ? "other tool" : "tool")} {defaults.length === 1 ? "uses" : "use"} {planned.default}.
+                </p>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+    </Page>
   );
 }

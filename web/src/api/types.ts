@@ -24,6 +24,19 @@ export interface Overview {
   history: HistoryEntry[];
 }
 
+export interface LinkImport extends Overview {
+  importedSkill: string;
+}
+
+/** Local backup and access details, fetched only while Settings is open. */
+export interface Dashboard {
+  libraryDir: string;
+  backup: string;
+  backedUpAt: string | null;
+  shared: boolean;
+  devices: { name: string; paired: string; current: boolean }[];
+}
+
 export interface Machine {
   id: string;
   name: string;
@@ -36,8 +49,6 @@ export interface Machine {
   /** True when the machine has not applied the newest accepted commit yet. */
   behind: boolean;
   version: string;
-  /** Stable colour slot for this machine's tag, 0 to 5. */
-  tag: number;
   targets: Target[];
   /** Things on this machine that need the owner, in plain sentences. */
   problems: string[];
@@ -45,7 +56,7 @@ export interface Machine {
   kept: string[];
   /** Files a tool reads through a link to a folder outside Agent Hangar, such as "~/.claude/skills/review links to ~/dotfiles/review". */
   leftAlone: string[];
-  /** The kept files an offer was sent for. Each leaves `kept` at the machine's next sync. */
+  /** Kept files awaiting another review at the machine's next sync. */
   offered: string[];
 }
 
@@ -63,6 +74,10 @@ export interface Target {
   instructions: string | null;
   skills: string[];
   agents: string[];
+  /** Library folders where Hangar can't change any links for this target. */
+  blockedDirs?: ("instructions" | "skills" | "agents")[];
+  /** Paths where Hangar can't replace the tool's file or link. */
+  blockedItems?: string[];
   /**
    * Library paths of the items this target reads a copy of its own of: one that waits for a
    * decision, one kept on this machine, or one that matches the library. Null in a report from an
@@ -71,6 +86,8 @@ export interface Target {
   own: string[] | null;
   /** The items in own that this machine keeps. */
   kept: string[];
+  /** Kept copies that would appear in Changes if the owner asked. */
+  offerable?: string[];
 }
 
 /** A difference between one machine and the library that waits for a decision. */
@@ -106,6 +123,12 @@ export interface Change {
   next: string[];
   /** Machine ids that get this content once it is accepted. */
   reaches: string[];
+  /** Receiving tools on the machines named in reaches. */
+  receivingTargets?: string[];
+  /** Accepting the edit removes SKILL.md but keeps the rest of its folder. */
+  removesSkill?: boolean;
+  /** Other tools on the originating machine that receive the accepted copy. */
+  localTargets: string[];
   /** A decision already sent to the machine that it has not carried out yet. */
   request: "discard" | "keep-local" | null;
   /**
@@ -114,6 +137,14 @@ export interface Change {
    * on what the owner looked at. Its first part is "deleted" when the machine removed the item.
    */
   version: string;
+  /** Display only. Found copies with the same text can have different exact versions. */
+  comparison?: string;
+  /** The snapshot left out files that matter for matching local copies. */
+  incomplete?: boolean;
+  /** An older machine reported files without checking for skipped entries. */
+  unverified?: boolean;
+  /** Tools where removing the local copy leaves no library copy. */
+  unassigned?: string[];
 }
 
 interface Check {
@@ -185,18 +216,33 @@ export interface HistoryEntry {
   machine: string | null;
   items: string[];
   kind: "accept" | "rollback" | "assign" | "other";
+  /** The change this entry undoes, even if a later entry redid it. */
+  rollbackOf?: string;
   /** True once a later entry rolled this one back. */
   rolledBack: boolean;
   /** The commit that started the library. It can't be rolled back. */
   first: boolean;
 }
 
+/** A null file means there was no explicit rule for this scope. */
+export interface RuleChange {
+  target: string;
+  before: string | null;
+  after: string | null;
+  /** File inherited on the side without a target rule. Empty means no file. */
+  inherited?: string;
+}
+
 /** From GET /api/changes/diff and GET /api/history/diff. */
 export interface Diff {
+  instructions?: RuleChange;
+  additionalRules?: RuleChange[];
   files: DiffFile[];
 }
 
 export interface DiffFile {
+  /** SKILL.md was added to a folder that already contained other files. */
+  existingFolder?: boolean;
   path: string;
   status: FileStatus;
   binary: boolean;

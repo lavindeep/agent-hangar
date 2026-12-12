@@ -177,10 +177,13 @@ type placement struct {
 	Instructions string
 	Skills       []string
 	Agents       []string
+	BlockedDirs  []string
+	BlockedItems []string
 	// Own lists the items this target reads a copy of its own of, not the library's. Kept lists
 	// those this machine keeps.
-	Own  []string
-	Kept []string
+	Own       []string
+	Kept      []string
+	Offerable []string
 }
 
 // found is a real file or folder in a tool's config folder that did not come from the library.
@@ -244,6 +247,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		}
 	}
 	ownBy, keptBy := map[string][]string{}, map[string][]string{}
+	offerableBy := map[string][]string{}
 	library := d.placer.Library
 	if resolved, err := filepath.EvalSymlinks(library); err == nil {
 		library = resolved
@@ -277,14 +281,6 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			*placed = append(*placed, name)
 		}
 	}
-	// readsLibrary counts a library file a tool reaches through another link.
-	readsLibrary := func(t target, placed *[]string, root, file string) bool {
-		name, found := fromLibrary(root, file)
-		if found && readable(file) {
-			count(t, placed, root+"/"+name, strings.TrimSuffix(name, ".md"))
-		}
-		return found
-	}
 	own := func(item string, t target, path string) {
 		file := path
 		if strings.HasPrefix(item, "skills/") {
@@ -304,6 +300,9 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	addFound := func(item, source string, inLibrary bool, t target) {
 		own(item, t, source)
 		if kept(item, t, source) {
+			if slices.Contains(keptBy[t.ID], item) && !place.IsLink(source) {
+				offerableBy[t.ID] = append(offerableBy[t.ID], item)
+			}
 			return
 		}
 		if place.IsLink(source) {
@@ -358,14 +357,15 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			return false
 		}
 		claimed[key] = item
+		state := d.placer.Inspect(dest, source)
 		// A kept item stays this machine's own, even once the library's copy matches it.
 		if kept(item, t, dest) {
-			if _, err := os.Lstat(dest); err == nil && !d.placer.Owns(dest) {
+			switch state {
+			case place.Same, place.SameText, place.Foreign, place.Inside:
 				own(item, t, dest)
 				return false
 			}
 		}
-		state := d.placer.Inspect(dest, source)
 		// The clone holds this machine's own version, which no tool here read before, so
 		// no tool reads it until a person accepts it. A real file of the owner's is handled
 		// below as before.
@@ -422,6 +422,9 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		p := placement{Target: t}
 		// Instructions.
 		dest := t.Layout.InstructionsPath(t.Dir)
+		if place.IsLink(dest) && !d.placer.Owns(dest) {
+			p.BlockedDirs = append(p.BlockedDirs, "instructions")
+		}
 		file, err := lib.Manifest.InstructionsFor(ref)
 		switch {
 		case err != nil:
@@ -430,7 +433,10 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			problem("%s is set to read instructions/%s, which isn't in the library.", t.Name, file)
 			file = ""
 		}
-		if file != "" {
+		if blocksFile(dest) {
+			p.BlockedDirs = append(p.BlockedDirs, "instructions")
+			problem("%s needs to be a file. Move it aside, then run hangar sync.", d.placer.Show(dest))
+		} else if file != "" {
 			if link(t, dest, "instructions/"+file) {
 				p.Instructions = file
 			} else if name, found := fromLibrary("instructions", dest); found && readable(dest) {
@@ -438,7 +444,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			}
 		} else if d.placer.Owns(dest) {
 			os.Remove(dest)
-		} else if ownFile(dest, dest) && !blank(dest) {
+		} else if ownFile(dest, dest) {
 			if name, found := fromLibrary("instructions", dest); found {
 				p.Instructions = name // a link of the owner's into the library
 			}
@@ -448,10 +454,24 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				named = resolved
 			}
 			item := d.proposeInstructions(lib, l, t, named, result.Found)
-			if err != nil {
-				own(item, t, dest) // which file this tool gets is the owner's to settle first
+			// A blank file still blocks delivery, but has nothing to offer.
+			if err != nil || blank(dest) {
+				own(item, t, dest)
 			} else {
 				addFound(item, dest, false, t)
+			}
+		}
+
+		blockedItems := map[string]bool{}
+		// Settings apply to the tool's own file. Hangar never writes through a link.
+		switch t.Layout.Tool {
+		case tools.Claude:
+			if place.IsLink(filepath.Join(t.Dir, "settings.json")) {
+				blockedItems["settings/claude.json"] = true
+			}
+		case tools.Codex:
+			if place.IsLink(filepath.Join(t.Dir, "config.toml")) {
+				blockedItems["settings/codex.toml"] = true
 			}
 		}
 
@@ -470,39 +490,65 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			if group.dir == "" {
 				continue
 			}
-			if blocked := d.placer.ForeignParent(t.Dir, filepath.Join(group.dir, "x")); blocked != "" {
+			blocked := d.placer.ForeignParent(t.Dir, filepath.Join(group.dir, "x"))
+			// An owner's link reserves its name even when it dangles. If it leads
+			// to a library item under another name, that item stays linked too.
+			readsLibrary := func(path string) bool {
+				if blocked == "" && place.IsLink(path) && !d.placer.Owns(path) {
+					blockedItems[group.root+"/"+filepath.Base(path)] = true
+				}
+				file := path
+				if group.isFolder {
+					file = filepath.Join(path, "SKILL.md")
+				}
+				name, found := fromLibrary(group.root, file)
+				if found && readable(file) {
+					item := group.root + "/" + name
+					_, limitName := kindOf(item)
+					count(t, group.placed, item, limitName)
+					if blocked == "" && !d.viaManagedLink(path, filepath.Join(group.dir, name)) {
+						blockedItems[item] = true
+					}
+				}
+				return found
+			}
+			if blocked != "" {
+				p.BlockedDirs = append(p.BlockedDirs, group.root)
 				problem("%s links to %s, so Agent Hangar won't write into it.", d.placer.Show(blocked), place.LinkTarget(blocked))
 				// The tool still reads what is in there.
 				entries, _ := os.ReadDir(group.dir)
 				for _, entry := range entries {
 					name, path := entry.Name(), filepath.Join(group.dir, entry.Name())
-					file := path
-					if group.isFolder {
-						file = filepath.Join(path, "SKILL.md")
-					}
 					switch {
 					case place.Ignored(name) || !group.isFolder && !strings.HasSuffix(name, ".md"):
-					case readsLibrary(t, group.placed, group.root, file):
+					case readsLibrary(path):
 					default:
 						own(group.root+"/"+name, t, path)
 					}
 				}
 				continue
 			}
+			if blocked := blockedFolder(t.Dir, group.dir); blocked != "" {
+				p.BlockedDirs = append(p.BlockedDirs, group.root)
+				problem("Agent Hangar can't use %s as a folder. Check the path and run hangar sync.", d.placer.Show(blocked))
+				continue
+			}
 			wanted := map[string]bool{}
 			for _, name := range sortedKeys(group.names) {
-				limitName := strings.TrimSuffix(name, ".md")
+				item := group.root + "/" + name
+				_, limitName := kindOf(item)
 				if !manifest.Matches(group.limits[limitName].Only, ref) {
 					continue
 				}
 				wanted[name] = true
 				dest := filepath.Join(group.dir, name)
-				if link(t, dest, group.root+"/"+name) {
-					count(t, group.placed, group.root+"/"+name, limitName)
-				} else if group.isFolder {
-					readsLibrary(t, group.placed, group.root, filepath.Join(dest, "SKILL.md"))
+				if !group.isFolder && blocksFile(dest) {
+					blockedItems[item] = true
+					problem("%s needs to be a file. Move it aside, then run hangar sync.", d.placer.Show(dest))
+				} else if link(t, dest, item) {
+					count(t, group.placed, item, limitName)
 				} else {
-					readsLibrary(t, group.placed, group.root, dest)
+					readsLibrary(dest)
 				}
 			}
 			d.placer.Prune(group.dir, wanted)
@@ -513,15 +559,15 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 					continue
 				}
 				item := group.root + "/" + name
-				file := path
-				if group.isFolder {
-					file = filepath.Join(path, "SKILL.md")
-				}
 				switch {
 				case !group.isFolder && !strings.HasSuffix(name, ".md"):
-				case readsLibrary(t, group.placed, group.root, file):
+				case readsLibrary(path):
 				default:
 					own(item, t, path)
+				}
+				if !group.isFolder && blocksFile(path) {
+					blockedItems[item] = true
+					continue
 				}
 				if group.isFolder {
 					if !ownFile(path, filepath.Join(path, "SKILL.md")) {
@@ -537,11 +583,50 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				addFound(item, path, inLibrary, t)
 			}
 		}
-		p.Own, p.Kept = ownBy[t.ID], keptBy[t.ID]
+		p.BlockedItems = sortedKeys(blockedItems)
+		p.Own, p.Kept, p.Offerable = ownBy[t.ID], keptBy[t.ID], offerableBy[t.ID]
 		result.Placements = append(result.Placements, p)
 	}
 	sort.Slice(result.Found, func(a, b int) bool { return result.Found[a].Item < result.Found[b].Item })
 	return result
+}
+
+// An alias that depends on Hangar's own link stops working when it is pruned.
+func (d *Hangar) viaManagedLink(path, managed string) bool {
+	if !d.placer.Owns(managed) {
+		return false
+	}
+	seen := map[string]bool{}
+	for path != "" && !seen[path] {
+		if path == managed {
+			return true
+		}
+		seen[path] = true
+		path = place.LinkTarget(path)
+	}
+	return false
+}
+
+// Git could mistake a folder of ignored files for a deletion. Inspect handles links.
+func blocksFile(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && !info.Mode().IsRegular() && !place.IsLink(path)
+}
+
+// Windows can report config/skills as missing when config is a file.
+func blockedFolder(root, dir string) string {
+	rel, _ := filepath.Rel(root, dir)
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		root = filepath.Join(root, part)
+		info, err := os.Stat(root)
+		if os.IsNotExist(err) {
+			break
+		}
+		if err != nil || !info.IsDir() {
+			return root
+		}
+	}
+	return ""
 }
 
 // unread lists the items this machine changed in its clone that no tool here read before,

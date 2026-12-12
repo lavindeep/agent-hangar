@@ -44,11 +44,18 @@ type pendingItem struct {
 	Base string `json:"base"`
 	// Version is the id of the item's content in this machine's snapshot. A decision names
 	// the version it was made on, so it never lands on content the owner didn't see.
-	Version string `json:"version"`
+	Version    string `json:"version"`
+	Comparison string `json:"comparison,omitempty"`
+	Incomplete bool   `json:"incomplete,omitempty"`
+	Skipped    string `json:"skipped,omitempty"` // fingerprint of local entries the Git snapshot omits
 
 	source string    // for a found item, the real path
 	latest time.Time // when this machine first saw its current version
 }
+
+// Version 2 checks the reviewed tools and replacement before applying a
+// queued decision and includes the executable bit in single-file versions.
+const reportVersion = 2
 
 // machineState is state.json, one machine's report to the others.
 type machineState struct {
@@ -195,7 +202,7 @@ func (d *Hangar) saveSurvey(l *local, s survey) error {
 
 func (d *Hangar) noticeItem(l *local, head, item string) {
 	if seen, known := l.Seen[item]; item != "" && (!known || seen.Origin == "found") {
-		l.Seen[item] = noticed{At: d.env.Now(), Base: d.rev(head + ":" + item)}
+		l.Seen[item] = noticed{At: d.env.Now(), Base: d.itemVersion(head, item)}
 	}
 }
 
@@ -210,9 +217,30 @@ func (d *Hangar) recall(l *local) {
 		data, found := d.show(stateRef(d.id.ID), "state.json")
 		known = found && json.Unmarshal(data, &last) == nil
 	}
+	// Without a matching report a legacy blob could have either mode.
+	// Keep it stale even if the library has since dropped the execute bit.
+	if !known || last.Version < 2 {
+		for item, seen := range l.Seen {
+			if seen.Origin != "found" && !strings.HasPrefix(item, "skills/") && fullCommit.MatchString(seen.Base) {
+				seen.Base += "+?"
+				l.Seen[item] = seen
+			}
+		}
+	}
+	d.restoreReportModes(&last)
 	head := d.head()
 	for _, p := range last.Pending {
-		if _, seen := l.Seen[p.Item]; seen || !known || p.Origin != "edit" {
+		if !known || p.Origin != "edit" {
+			continue
+		}
+		if seen, ok := l.Seen[p.Item]; ok {
+			// Only restore a lost mode for the same edit. A newer local
+			// record may already describe a different base.
+			if seen.Origin != "found" && seen.At.Equal(p.Since) && seen.Version == p.Version &&
+				strings.TrimSuffix(seen.Base, "+?") == strings.TrimSuffix(p.Base, "+x") {
+				seen.Base = p.Base
+				l.Seen[p.Item] = seen
+			}
 			continue
 		}
 		// The report can be older than the library taking this machine's copy. A take
@@ -223,7 +251,7 @@ func (d *Hangar) recall(l *local) {
 			out, _ := d.repo.Run("log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
 			machine, took, _ := strings.Cut(out, "\x1f")
 			if strings.TrimSpace(machine) == d.id.ID && strings.TrimSpace(took) == p.Item+"@"+p.Version {
-				base = d.rev(head + ":" + p.Item)
+				base = d.itemVersion(head, p.Item)
 			}
 		}
 		l.Seen[p.Item] = noticed{At: p.Since, Base: base}
@@ -280,7 +308,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 		p.latest = seen.VersionAt
 	}
 	state := machineState{
-		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
+		Version: reportVersion, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
 		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal, Snapshot: snapshot,
 		LeftAlone: applied.LeftAlone,
@@ -290,6 +318,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 			ID: p.Target.ID, Tool: string(p.Target.Layout.Tool), Name: p.Target.Name,
 			Dir: d.placer.Show(p.Target.Dir), Standard: p.Target.Standard,
 			Skills: orEmpty(p.Skills), Agents: orEmpty(p.Agents), Own: orEmpty(p.Own), Kept: orEmpty(p.Kept),
+			BlockedDirs: p.BlockedDirs, BlockedItems: p.BlockedItems, Offerable: p.Offerable,
 		}
 		if p.Instructions != "" {
 			file := p.Instructions
@@ -313,7 +342,7 @@ func orEmpty(list []string) []string {
 func (d *Hangar) dropConsumed(head string, pending []pendingItem, l *local) []pendingItem {
 	took := map[string]bool{}
 	if last, known := d.readState(d.id.ID); known {
-		_, took = d.taken(d.id.ID, last.Head, head)
+		took = d.taken(d.id.ID, last.Head, head).offers
 	}
 	consumed := map[string]string{}
 	kept := []pendingItem{}
@@ -447,7 +476,7 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		// A found file's record says when the machine's own copy was seen. An edit in the
 		// clone is a different change, so it starts its own.
 		if !known || first.Origin == "found" && p.Origin == "edit" {
-			first = noticed{At: now, Base: d.rev(head + ":" + item)}
+			first = noticed{At: now, Base: d.itemVersion(head, item)}
 		}
 		p.Since, p.Base = first.At, first.Base
 		seen[item] = first
@@ -470,7 +499,7 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		if reason := checks.Secret(scanned); reason != "" {
 			p.Held = true
 			p.Checks = append(p.Checks, api.Check{Name: "secrets", OK: false,
-				Detail: reason + ". It stays on this machine until that is removed."})
+				Detail: d.secretWarning(reason)})
 		} else {
 			p.Checks = append(p.Checks, api.Check{Name: "secrets", OK: true, Detail: "Nothing in it looks like a key or a password."})
 		}
@@ -585,11 +614,12 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	defer ix.close()
 	for index, p := range pending {
 		if p.Held {
+			pending[index].Comparison = ""
 			pending[index].Version = d.heldVersion(p)
 			continue
 		}
 		if p.Origin == "found" {
-			err = ix.addFolder(p.source, p.Item)
+			err = ix.addFolder(&pending[index])
 		} else {
 			err = ix.addItem(p.Item)
 		}
@@ -603,12 +633,17 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	}
 	if tree == d.rev(head+"^{tree}") {
 		// A queued Keep still needs to match the machine's exact copy.
+		var snapshot string
 		for i, p := range pending {
 			if !p.Held && p.Origin == "found" {
-				pending[i].Version = d.rev(head + ":" + p.Item)
+				pending[i].Version = d.itemVersion(head, p.Item)
+				if p.Incomplete {
+					// The files match, but a skipped entry keeps this offer open for review.
+					snapshot = head
+				}
 			}
 		}
-		return "", nil
+		return snapshot, nil
 	}
 	commit, err := d.commitTree(tree, []string{head}, "waiting changes", machineSignature)
 	if err != nil {
@@ -626,7 +661,7 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 			p.Held, heldMore = true, true
 			for at := range p.Checks {
 				if p.Checks[at].Name == "secrets" {
-					p.Checks[at] = api.Check{Name: "secrets", OK: false, Detail: reason + ". It stays on this machine until that is removed."}
+					p.Checks[at] = api.Check{Name: "secrets", OK: false, Detail: reason}
 				}
 			}
 		}
@@ -634,12 +669,16 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	if heldMore {
 		return d.snapshot(head, pending)
 	}
+	versions, err := d.itemVersions(commit)
+	if err != nil {
+		return "", err
+	}
 	for index := range pending {
 		p := &pending[index]
 		if p.Held {
 			continue
 		}
-		p.Version = d.rev(commit + ":" + p.Item)
+		p.Version = versions[p.Item]
 		if p.Version == "" {
 			p.Version = "deleted"
 		}
@@ -683,10 +722,14 @@ func (d *Hangar) heldVersion(p pendingItem) string {
 // scanLimit is the largest file Agent Hangar reads to look for secrets. A larger one is held.
 const scanLimit = 32 << 20
 
+func (d *Hangar) secretWarning(reason string) string {
+	return reason + ". Remove the possible secret on " + d.id.Name + " before sharing this file."
+}
+
 // secretIn checks what commit changes in item against head, reading the committed bytes.
 func (d *Hangar) secretIn(head, commit, item string) string {
 	// What can't be read can't be called clean, so every failure here holds the item.
-	const unreadable = " couldn't be read to check it for secrets"
+	unreadable := " couldn't be checked for secrets. Check that Hangar can read it on " + d.id.Name + "."
 	changed, err := d.diffFiles(head, commit, item)
 	if err != nil {
 		return item + unreadable
@@ -725,7 +768,7 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 				return path + unreadable
 			}
 			if reason := checks.Secret([]checks.File{{Path: path, Content: content}}); reason != "" {
-				return reason
+				return d.secretWarning(reason)
 			}
 		}
 		return ""
@@ -740,10 +783,10 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 			return cmp.Or(check(), file.Path+unreadable)
 		}
 		if e.mode == "120000" {
-			return cmp.Or(check(), file.Path+" is a link, so what it shows on each machine can't be checked")
+			return cmp.Or(check(), file.Path+" is a link. Replace it with a regular file on "+d.id.Name+" so Hangar can check it for secrets.")
 		}
 		if e.size > scanLimit {
-			return cmp.Or(check(), file.Path+" is too large to check for secrets")
+			return cmp.Or(check(), fmt.Sprintf("%s is too large to check for secrets. Reduce it to %d MiB or less on %s.", file.Path, scanLimit>>20, d.id.Name))
 		}
 		if total+e.size > scanLimit {
 			if reason := check(); reason != "" {

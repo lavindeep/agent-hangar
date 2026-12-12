@@ -84,17 +84,18 @@ func local(r *http.Request) bool {
 	return !forwarded(r) && Loopback(hostName(r.Host))
 }
 
-// paired reports whether the request carries the cookie of a paired device.
-func paired(r *http.Request, pairing *Pairing) bool {
+// deviceIndex returns -1 for an unpaired browser. Compare every device on every check.
+func deviceIndex(r *http.Request, pairing *Pairing) int {
 	cookie, err := r.Cookie(deviceCookie)
 	if err != nil {
-		return false
+		return -1
 	}
-	hash, found := []byte(hashed(cookie.Value)), 0
-	for _, device := range pairing.Devices {
-		found |= subtle.ConstantTimeCompare(hash, []byte(device.Hash))
+	hash, match := []byte(hashed(cookie.Value)), -1
+	for i, device := range pairing.Devices {
+		equal := subtle.ConstantTimeCompare(hash, []byte(device.Hash))
+		match = subtle.ConstantTimeSelect(equal, i, match)
 	}
-	return found == 1
+	return match
 }
 
 // deviceName names a device after what its browser says it runs on, so hangar devices can tell

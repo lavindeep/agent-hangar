@@ -322,7 +322,16 @@ func compareEntry(a, b string, inFolder bool) State {
 		}
 		return Differs
 	case infoA.Mode().IsRegular():
-		if inFolder && runtime.GOOS != "windows" && (infoA.Mode()&0o111 == 0) != (infoB.Mode()&0o111 == 0) {
+		// Git uses the owner's execute bit. Skill snapshots have always
+		// counted any execute bit for scripts inside the folder.
+		mask := fs.FileMode(0o100)
+		if runtime.GOOS == "windows" {
+			mask = 0
+		} else if inFolder {
+			mask = 0o111
+		}
+		executable := infoB.Mode()&mask != 0
+		if (infoA.Mode()&mask != 0) != executable {
 			return Differs
 		}
 		dataA, errA := os.ReadFile(a)
@@ -332,7 +341,7 @@ func compareEntry(a, b string, inFolder bool) State {
 			return Differs
 		case bytes.Equal(dataA, dataB):
 			return Same
-		case canLinkText(infoB, dataB) && sameText(dataA, dataB):
+		case canLinkText(infoB.Name(), executable, dataB) && sameText(dataA, dataB):
 			return SameText
 		}
 		return Differs
@@ -358,11 +367,11 @@ func compareEntry(a, b string, inFolder bool) State {
 
 // Unknown assets can contain valid UTF-8 bytes. A carriage return in an
 // executable's first line can change the interpreter the system looks for.
-func canLinkText(info fs.FileInfo, source []byte) bool {
-	if runtime.GOOS != "windows" && info.Mode()&0o111 != 0 {
+func canLinkText(name string, executable bool, source []byte) bool {
+	if executable {
 		return false
 	}
-	switch strings.ToLower(filepath.Ext(info.Name())) {
+	switch strings.ToLower(filepath.Ext(name)) {
 	case ".sh", ".bash", ".zsh":
 		// Even a non-executable script can be passed to a shell. Never
 		// substitute CRLF there, including under Git Bash on Windows.
@@ -373,6 +382,16 @@ func canLinkText(info fs.FileInfo, source []byte) bool {
 		return true
 	}
 	return false
+}
+
+// ComparisonBytes groups copies that are safe to substitute in either
+// direction. A decision and the backup still use the original bytes.
+func ComparisonBytes(name string, executable bool, content []byte) []byte {
+	if !bytes.Contains(content, []byte("\r\n")) || !canLinkText(name, executable, content) ||
+		bytes.IndexByte(content, 0) >= 0 || !utf8.Valid(content) {
+		return content
+	}
+	return bytes.ReplaceAll(content, []byte("\r\n"), []byte("\n"))
 }
 
 func sameText(a, b []byte) bool {

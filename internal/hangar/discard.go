@@ -348,30 +348,11 @@ func (r discardReset) checkParked(d *Hangar) (bool, error) {
 	var saved bool
 	for i, file := range r.Checkout.Files {
 		file.locations(filepath.Join(".git", r.Index+".files"), i)
-		installed, statErr := root.Lstat(file.installed)
+		_, statErr := root.Lstat(file.installed)
 		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
 			return false, statErr
 		}
 		file.done = statErr == nil
-		// Restoring the first editor's draft can leave a second editor
-		// writing into the displaced checkout through an open handle.
-		if file.done && file.InstalledVersion != "" {
-			path := string(file.Path)
-			now, err := root.Lstat(filepath.FromSlash(path))
-			if err != nil || !os.SameFile(installed, now) {
-				name := filepath.Join(d.repo.Dir, file.installed)
-				version, err := place.SavedVersion(name)
-				if err != nil {
-					return false, err
-				}
-				if version != file.InstalledVersion {
-					if err := d.placer.SaveAs(name, "interrupted-edits/"+path); err != nil {
-						return false, err
-					}
-					saved = true
-				}
-			}
-		}
 		changed, err := d.checkOriginal(root, r.Checkout, file)
 		if err != nil {
 			return false, err

@@ -320,6 +320,19 @@ func TestMoveKeepsWritesToBothVersions(t *testing.T) {
 			if got := b.read(".claude/" + path); got != want {
 				t.Fatalf("working file is %q, want %q", got, want)
 			}
+			if which == "original" {
+				// A second editor writes to the now displaced checkout.
+				const later = skill + "Edited after the original was restored.\n"
+				installed := filepath.Join(b.stagePath(), "done-0")
+				if _, err := os.Lstat(installed); err != nil {
+					t.Fatal(err)
+				}
+				write(t, installed, later)
+				b.sync()
+				if b.read(".claude/"+path) != old || !b.backupHolds(later) {
+					t.Fatal("the second save should be in the backup beside the restored original")
+				}
+			}
 			if which == "deletion" {
 				b.must(os.Remove(b.libraryPath(path)))
 				b.sync()

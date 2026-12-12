@@ -699,10 +699,45 @@ func (d *Hangar) finalizeMove(root *os.Root, m move, l *local, pending, planned 
 	return os.Link(filepath.Join(dir, "owner"), filepath.Join(dir, "checked"))
 }
 
+// Restoring a draft can leave another editor writing into the displaced
+// checkout. Check its retained link before retiring either version.
+func (d *Hangar) saveDisplaced(root *os.Root, m move, file moveFile) error {
+	if !file.done || file.Remove || len(file.Members) != 0 {
+		return nil
+	}
+	installed, err := root.Lstat(file.installed)
+	if err != nil {
+		return err
+	}
+	path := string(file.Path)
+	if now, err := root.Lstat(filepath.FromSlash(path)); err == nil && os.SameFile(installed, now) {
+		return nil
+	}
+	version, err := m.parkedVersion(root, file.installed)
+	if err != nil {
+		return err
+	}
+	if file.InstalledVersion != "" {
+		if version == file.InstalledVersion {
+			return nil
+		}
+	} else {
+		file.parked = file.installed
+		file.Before = d.entryAt(m.To, path, m.Modes)
+		if version == file.Before || d.cleanCheckout(m.To, file, version) {
+			return nil
+		}
+	}
+	return d.placer.SaveAs(filepath.Join(root.Name(), file.installed), "interrupted-edits/"+path)
+}
+
 // Some editors hold the old file open while its name is replaced. A save
 // through that handle changes the parked file, not the new working file.
 // If both versions were edited, keep the working file and archive the other.
 func (d *Hangar) checkOriginal(root *os.Root, m move, file moveFile) (bool, error) {
+	if err := d.saveDisplaced(root, m, file); err != nil {
+		return false, err
+	}
 	if file.Before == "" {
 		return false, nil
 	}

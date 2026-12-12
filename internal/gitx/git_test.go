@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -10,18 +11,23 @@ func TestOnlyExplicitIndexesOverrideTheLibraryIndex(t *testing.T) {
 	if _, err := repo.Run("init", "-q"); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GIT_INDEX_FILE", filepath.Join(repo.Dir, "other"))
-	for _, private := range []bool{false, true} {
-		cmd := Cmd{}
-		want := filepath.Join(repo.Dir, ".git", "index")
-		if private {
-			want = filepath.Join(repo.Dir, "private")
-			cmd.Env = []string{"GIT_INDEX_FILE=" + want}
+	other := filepath.Join(repo.Dir, "other")
+	t.Setenv("GIT_INDEX_FILE", other)
+	private := filepath.Join(repo.Dir, "private")
+	if _, err := repo.Run("read-tree", "--empty"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := Cmd{Env: []string{"GIT_INDEX_FILE=" + private}}
+	if _, err := repo.RunWith(cmd, "read-tree", "--empty"); err != nil {
+		t.Fatal(err)
+	}
+	for _, index := range []string{filepath.Join(repo.Dir, ".git", "index"), private} {
+		if _, err := os.Stat(index); err != nil {
+			t.Fatal(err)
 		}
-		got, err := repo.RunWith(cmd, "rev-parse", "--path-format=absolute", "--git-path", "index")
-		if err != nil || filepath.Clean(got) != want {
-			t.Fatalf("index = %q, %v, want %q", got, err, want)
-		}
+	}
+	if _, err := os.Stat(other); !os.IsNotExist(err) {
+		t.Fatalf("unexpected index at %s: %v", other, err)
 	}
 }
 

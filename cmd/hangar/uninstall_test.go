@@ -8,6 +8,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/lavindeep/agent-hangar/internal/api"
 	"github.com/lavindeep/agent-hangar/internal/hangar"
 	"github.com/lavindeep/agent-hangar/internal/server"
 )
@@ -100,6 +101,35 @@ func TestServeRecordsItsPortDuringSyncAndRechecksAfterCleanup(t *testing.T) {
 		}
 		if _, err := os.Stat(servePortPath(env)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("the old port came back: %v", err)
+		}
+	})
+}
+
+func TestChangesListsDuringSyncAndRechecksAfterCleanup(t *testing.T) {
+	env, d := configSetup(t)
+	overview := api.Overview{Changes: []api.Change{{ID: "edit", Version: "v1"}}}
+	list := func() error { return changes(env, d, overview) }
+	synctest.Test(t, func(t *testing.T) {
+		if err := d.WithSetupLock(list); err != nil {
+			t.Fatal(err)
+		}
+		if rows := listedRows(env); len(rows) != 1 || rows[0] != (listedRow{ID: "edit", Version: "v1"}) {
+			t.Fatalf("wrong list during sync: %v", rows)
+		}
+		unlock, err := removeOwnFiles(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- list() }()
+		synctest.Wait()
+		write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"new"}`)
+		unlock()
+		if err := <-done; err == nil {
+			t.Fatal("the old setup listed its changes after cleanup")
+		}
+		if _, err := os.Stat(listedPath(env)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the old list came back: %v", err)
 		}
 	})
 }

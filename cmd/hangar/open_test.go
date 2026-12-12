@@ -19,10 +19,10 @@ import (
 
 func TestServePublishesTheAssignedPort(t *testing.T) {
 	t.Setenv("SSH_TTY", "/dev/pts/9")
-	for _, blocked := range []bool{false, true} {
+	for _, blocked := range []string{"", "serve.port", "config.guard"} {
 		env, d := configSetup(t)
-		if blocked {
-			if err := os.Mkdir(servePortPath(env), 0o700); err != nil {
+		if blocked != "" {
+			if err := os.Mkdir(filepath.Join(env.Dir, blocked), 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -37,13 +37,34 @@ func TestServePublishesTheAssignedPort(t *testing.T) {
 		if addr.Port == 0 || !addr.IP.IsLoopback() || !strings.Contains(out.String(), url) {
 			t.Errorf("expected the bound address %s, got %q", url, out.String())
 		}
-		if blocked {
+		if blocked == "config.guard" {
+			if _, err := os.Stat(servePortPath(env)); !os.IsNotExist(err) {
+				t.Errorf("serve wrote its port without the guard: %v", err)
+			}
+		}
+		if blocked != "" {
 			if !strings.Contains(warnings.String(), "hangar open") || !strings.Contains(warnings.String(), url) || !strings.Contains(warnings.String(), "ssh -L 14747:"+addr.String()) {
 				t.Errorf("missing warning and address: %q", warnings.String())
 			}
 		} else if data, err := os.ReadFile(servePortPath(env)); err != nil || string(data) != fmt.Sprint(addr.Port) || warnings.Len() != 0 {
 			t.Errorf("saved port %q, error %v, warnings %q", data, err, warnings.String())
 		}
+	}
+}
+
+func TestServeRefusesAStaleSetupWithoutTheConfigGuard(t *testing.T) {
+	env, d := configSetup(t)
+	if err := os.Mkdir(filepath.Join(env.Dir, "config.guard"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"new"}`)
+	var out, warnings strings.Builder
+	listener, err := listenDashboard(env, d, []string{"--port", "0"}, &out, &warnings)
+	if listener != nil {
+		listener.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "set up again") || out.Len() != 0 || warnings.Len() != 0 {
+		t.Fatalf("expected only a stale setup error, got %v, %q, %q", err, out.String(), warnings.String())
 	}
 }
 

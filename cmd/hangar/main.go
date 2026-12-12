@@ -212,6 +212,20 @@ func lockConfig(env hangar.Env) (func(), error) {
 	return nil, errors.New("another Agent Hangar run on this machine is changing its settings. Try again in a moment")
 }
 
+// The list and dashboard port can be written during sync. Uninstall holds
+// the config lock until it has removed the setup's identity.
+func writeSetupFile(env hangar.Env, d *hangar.Hangar, path string, data []byte) error {
+	unlock, err := lockConfig(env)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := d.CheckSetup(); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
 // saveConfig replaces config.json whole, because the background program reads it on every
 // request from another device.
 func saveConfig(env hangar.Env, c config) error {
@@ -1123,9 +1137,7 @@ func changes(env hangar.Env, d *hangar.Hangar, overview api.Overview) error {
 		rows = append(rows, listedRow{ID: change.ID, Version: change.Version})
 	}
 	data, _ := json.Marshal(rows)
-	if err := d.WithSetupLock(func() error {
-		return os.WriteFile(listedPath(env), data, 0o600)
-	}); err != nil {
+	if err := writeSetupFile(env, d, listedPath(env), data); err != nil {
 		return err
 	}
 	if summary := changeSummary(overview); summary != "" {
@@ -1447,18 +1459,12 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 
 func servePortPath(env hangar.Env) string { return filepath.Join(env.Dir, "serve.port") }
 
-// The dashboard must answer while a sync holds the setup lock. Only cleanup
-// needs to exclude this write, and it holds the config lock.
 func recordServePort(env hangar.Env, d *hangar.Hangar, port int, warnings io.Writer) error {
-	unlock, err := lockConfig(env)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := d.CheckSetup(); err != nil {
-		return err
-	}
-	if err := os.WriteFile(servePortPath(env), []byte(strconv.Itoa(port)), 0o600); err != nil {
+	if err := writeSetupFile(env, d, servePortPath(env), []byte(strconv.Itoa(port))); err != nil {
+		// Even if the config lock was unavailable, only the current setup can serve.
+		if setupErr := d.CheckSetup(); setupErr != nil {
+			return setupErr
+		}
 		fmt.Fprintf(warnings, "Couldn't save the dashboard port: %v. If hangar open fails, use http://127.0.0.1:%d on this machine.\n", err, port)
 		if needsTunnel() {
 			showTunnel(warnings, port)

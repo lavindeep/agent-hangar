@@ -49,6 +49,11 @@ func (d *Hangar) UninstallWith(unreachable bool, before func() error, cleanup fu
 			return nil, err
 		}
 	}
+	// An editor may have saved through a parked original while the service
+	// stopped. Recheck it and retire the journal before copying any links.
+	if err := d.settleCheckout(&l, true); err != nil {
+		return nil, fmt.Errorf("couldn't finish the previous sync: %w", err)
+	}
 	problems, err := d.uninstall(l, unreachable)
 	if err != nil || len(problems) != 0 {
 		return problems, err
@@ -241,7 +246,7 @@ func (d *Hangar) ignoredFiles() ([]string, error) {
 
 // removeIdentity goes last, so a run that stops early can be run again.
 func (d *Hangar) removeIdentity() error {
-	for _, name := range []string{"state.json", "local.json", "move.json", "machine.json"} {
+	for _, name := range []string{"state.json", "local.json", "machine.json"} {
 		if err := os.Remove(filepath.Join(d.env.Dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

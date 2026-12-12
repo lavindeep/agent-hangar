@@ -163,7 +163,7 @@ Agent Hangar sets keys and never removes one. When you take a key out of the lib
 
 ## Open the dashboard from another device
 
-The dashboard listens on `127.0.0.1:4747` only. When another program uses port 4747, first run `hangar share --off` if you shared the dashboard. Then create `config.json` in [Agent Hangar's folder](how-it-works.md#what-else-it-writes-on-each-machine) with a free port, such as `{"port": 4800}`. If the file is already there, change the number after `"port"` to the free port and keep its other keys. Then run `hangar service install`. On Windows, also sign out and back in. If you shared the dashboard, run `hangar share` and pair your devices again. You do not need Tailscale to use Agent Hangar. To reach the dashboard from your phone or laptop over Tailscale, run this on a machine that stays on, while Agent Hangar runs there:
+The dashboard listens on `127.0.0.1:4747` only. When another program uses port 4747, first run `hangar share --off` if you shared the dashboard. Then create `config.json` in [Agent Hangar's folder](how-it-works.md#what-else-it-writes-on-each-machine) with a free port, such as `{"port": 4800}`. If the file is already there, change the number after `"port"` to the free port and keep its other keys. Then run `hangar service install`. If you shared the dashboard, run `hangar share` and pair your devices again. You do not need Tailscale to use Agent Hangar. To reach the dashboard from your phone or laptop over Tailscale, run this on a machine that stays on, while Agent Hangar runs there:
 
 ```sh
 hangar share

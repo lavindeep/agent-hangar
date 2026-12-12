@@ -115,6 +115,9 @@ func Install(home, exe string) (string, error) {
 		if err := run("reg", "add", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar", "/t", "REG_SZ", "/d", command, "/f"); err != nil {
 			return "", fmt.Errorf("couldn't add Agent Hangar to the programs that start at login: %w", err)
 		}
+		// As systemd and launchd restart it, a program already running gives way, so the new
+		// one gets the port, and no older copy keeps syncing.
+		stopOthers()
 		kept, err := startNow(exe)
 		if err != nil {
 			return "", fmt.Errorf("Agent Hangar will start at your next login, but couldn't be started now: %w", err)
@@ -171,10 +174,14 @@ func Uninstall(home string) error {
 		}
 	case "windows":
 		_ = run("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar", "/f")
-		// Every hangar.exe but this one, which is the command doing the uninstall.
-		_ = run("taskkill", "/F", "/IM", "hangar.exe", "/FI", fmt.Sprintf("PID ne %d", os.Getpid()))
+		stopOthers()
 	}
 	return nil
+}
+
+// stopOthers stops every hangar.exe on Windows but this one, which is the command running.
+func stopOthers() {
+	_ = run("taskkill", "/F", "/IM", "hangar.exe", "/FI", fmt.Sprintf("PID ne %d", os.Getpid()))
 }
 
 func writeFile(path, content string) error {

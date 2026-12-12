@@ -164,6 +164,7 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	get("/api/overview", func(*http.Request) (any, error) { return s.d.Overview(), nil })
+	get("/api/self", func(*http.Request) (any, error) { return api.Self{Self: s.d.MachineID()}, nil })
 	get("/api/changes/diff", func(r *http.Request) (any, error) {
 		return s.d.ChangeDiff(r.URL.Query().Get("id"), r.URL.Query().Get("version"))
 	})

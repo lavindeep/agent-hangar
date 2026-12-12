@@ -57,7 +57,7 @@ func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
 	}
 
 	// skills/review isn't waiting, so its diff answers at once that there is nothing to show.
-	for path, want := range map[string]int{"/api/overview": 200, "/api/changes/diff?id=" + d.MachineID() + ":skills/review": 400} {
+	for path, want := range map[string]int{"/api/overview": 200, "/api/self": 200, "/api/changes/diff?id=" + d.MachineID() + ":skills/review": 400} {
 		answered := make(chan int, 1)
 		go func() {
 			w := httptest.NewRecorder()

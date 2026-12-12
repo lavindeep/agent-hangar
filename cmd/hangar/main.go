@@ -1240,20 +1240,18 @@ func dashboardPort(env hangar.Env, d *hangar.Hangar) (int, error) {
 			ports = append([]int{served}, ports...)
 		}
 	}
-	// The overview runs a git command per item, which takes seconds on Windows. The dashboard
-	// gives it 10 seconds too.
 	client := http.Client{
-		Timeout:       10 * time.Second,
+		Timeout:       2 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	for _, port := range ports {
-		var overview api.Overview
-		response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/overview", port))
+		var self api.Self
+		response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/self", port))
 		if err == nil {
-			err = json.NewDecoder(response.Body).Decode(&overview)
+			err = json.NewDecoder(response.Body).Decode(&self)
 			response.Body.Close()
 		}
-		if err == nil && response.StatusCode == http.StatusOK && overview.Self == d.MachineID() {
+		if err == nil && response.StatusCode == http.StatusOK && self.Self == d.MachineID() {
 			return port, nil
 		}
 	}

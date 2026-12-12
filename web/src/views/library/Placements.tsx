@@ -15,6 +15,7 @@ export function Placement({ item }: { item: Placed }) {
 
   function copyHint({ target, machine }: TargetRef) {
     if (target.kept.includes(path)) {
+      if (!target.offerable?.includes(path)) return null;
       return machine.offered.includes(path)
         ? " It returns to Changes at the next sync."
         : <> Choose <span className="font-medium text-fg">Review again</span> on that machine's page.</>;
@@ -127,6 +128,13 @@ function LimitEditor({ item, local, onClose }: { item: Placed; local: Set<string
   const only = everywhere ? null : [...picked];
   const changed = only ? only.length > 0 && (!item.only || only.length !== item.only.length || item.only.some((id) => !picked.has(id))) : !!item.only;
   const matches = new Set(destinations(item, hangar, only));
+  // Sharing rules can't add or remove links in a blocked folder.
+  const folder = item.kind === "skill" ? "skills" : "agents";
+  for (const { target } of targets.values()) {
+    if (!target.blockedDirs?.includes(folder)) continue;
+    if (item.recipients.includes(target.id)) matches.add(target.id);
+    else matches.delete(target.id);
+  }
   const recipients = [...matches].filter((id) => !local.has(id));
   const exceptions = [...local].filter((id) => matches.has(id));
   const localMachines = new Set(exceptions.map((id) => targets.get(id)?.machine));

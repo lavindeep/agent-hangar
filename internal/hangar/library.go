@@ -85,6 +85,28 @@ func (d *Hangar) rev(name string) string {
 
 func (d *Hangar) head() string { return d.rev("HEAD") }
 
+// A skill's tree includes the mode of each file. A single file's blob
+// does not. Keep ordinary blob IDs compatible with existing reports.
+func entryVersion(meta string) string {
+	fields := strings.Fields(meta)
+	if len(fields) != 3 {
+		return ""
+	}
+	if fields[0] == "100755" {
+		return fields[2] + "+x"
+	}
+	return fields[2]
+}
+
+func (d *Hangar) itemVersion(commit, item string) string {
+	record, err := d.repo.Run("ls-tree", "-z", commit, "--", item)
+	if err != nil {
+		return ""
+	}
+	meta, _, _ := strings.Cut(record, "\t")
+	return entryVersion(meta)
+}
+
 func short(commit string) string {
 	if len(commit) > 7 {
 		return commit[:7]
@@ -635,7 +657,7 @@ func compareFile(dst io.Writer, name string, executable bool, content []byte) {
 // Older reports lack the line-ending comparison. Read only the exact
 // snapshot they identify. If it can't be checked, keep the copies separate.
 func (d *Hangar) snapshotComparison(source string, p pendingItem) string {
-	if source == "" || p.Version == "" || d.rev(source+":"+p.Item) != p.Version {
+	if source == "" || p.Version == "" || d.itemVersion(source, p.Item) != p.Version {
 		return ""
 	}
 	listing, err := d.repo.Run("ls-tree", "-rlz", source, "--", p.Item)
@@ -667,6 +689,11 @@ func (d *Hangar) snapshotComparison(source string, p pendingItem) string {
 	if err != nil {
 		return ""
 	}
+	// WalkDir sorts each directory separately. Git sorts a directory
+	// as if its name ended in a slash, putting notes.md before notes/a.
+	slices.SortFunc(entries, func(a, b entry) int {
+		return slices.Compare(strings.Split(a.name, "/"), strings.Split(b.name, "/"))
+	})
 	comparison := sha256.New()
 	for _, e := range entries {
 		content, ok := blobs[e.blob]

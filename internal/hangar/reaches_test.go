@@ -187,6 +187,42 @@ func TestDeletionReachesAToolReadingADraftInItsClone(t *testing.T) {
 	}
 }
 
+func TestReviewIncludesEachToolOnAReceivingMachine(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	id := ChangeID(a.MachineID(), "skills/review")
+	write(t, a.libraryPath("skills/review/SKILL.md"), skill+"Edit.\n")
+	a.sync()
+	before := a.changes()[id]
+	write(t, b.path(".codex/x"), "")
+	b.sync()
+	if err := a.AcceptAt(a.head(), []string{id}, map[string]string{id: before.Version}, false); err == nil {
+		t.Fatal("accepted without reviewing beta's new Codex target")
+	}
+	after := a.changes()[id]
+	if before.Version == after.Version || !slices.Equal(before.Reaches, []string{b.MachineID()}) || !slices.Equal(after.Reaches, before.Reaches) {
+		t.Fatalf("both reviews should name beta once and cover different tools: %+v, %+v", before, after)
+	}
+}
+
+func TestFilesInPlaceOfToolFoldersBlockDelivery(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{
+		".claude/skills": "file", ".claude/agents": "file", ".codex/skills": "file", ".gemini/config": "file",
+	})
+	write(t, a.libraryPath("skills/review/SKILL.md"), skill+"Edit.\n")
+	write(t, a.libraryPath("agents/reviewer.md"), "Review the diff.\n")
+	a.sync()
+	changes := a.changes()
+	for _, item := range []string{"skills/review", "agents/reviewer.md"} {
+		if c := changes[ChangeID(a.MachineID(), item)]; c.Item == "" || slices.Contains(c.Reaches, b.MachineID()) {
+			t.Errorf("beta has no folder for %s: %+v", item, c)
+		}
+	}
+}
+
 func TestForeignSkillsFolderAllowsUpdatesThroughExistingLinksOnly(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
@@ -208,5 +244,35 @@ func TestForeignSkillsFolderAllowsUpdatesThroughExistingLinksOnly(t *testing.T) 
 	addition := changes[ChangeID(a.MachineID(), "skills/lint")]
 	if addition.Item == "" || len(addition.Reaches) != 0 {
 		t.Errorf("Hangar can't link lint in the shared folder, got %+v", addition)
+	}
+
+	write(t, b.libraryPath("skills/review/SKILL.md"), skill+"Beta's draft.\n")
+	b.sync()
+	a.must(os.RemoveAll(a.libraryPath("skills/review")))
+	a.sync()
+	deletion := a.changes()[update.ID]
+	if deletion.Item == "" || len(deletion.Reaches) != 0 {
+		t.Fatalf("Codex will keep reading its draft through the alias: %+v", deletion)
+	}
+}
+
+func TestReviewAgainLeavesAKeptForeignLinkAlone(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	const item, dir = "skills/review", ".claude/skills/review"
+	b := w.machine("beta", map[string]string{dir + "/SKILL.md": skill + "Local.\n"})
+	b.must(b.KeepLocal([]string{ChangeID(b.MachineID(), item)}, nil))
+	a.must(a.OfferAgain(b.MachineID(), item))
+	relink(t, b, b.path("dotfiles"), dir)
+	if err := b.OfferAgain(b.MachineID(), item); err == nil {
+		t.Fatal("offered a link that replaced the kept folder since the last sync")
+	}
+	b.sync()
+	state, _ := b.readState(b.MachineID())
+	if !slices.Contains(state.Kept, item) || canOffer(state, item) || !b.isLink(dir) || b.read(dir+"/SKILL.md") != skill+"Local.\n" {
+		t.Fatalf("the queued request should leave the link kept and unavailable for review: %+v", state)
+	}
+	if err := a.OfferAgain(b.MachineID(), item); err == nil {
+		t.Fatal("sent a request after beta reported the foreign link")
 	}
 }

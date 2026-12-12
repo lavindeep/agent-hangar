@@ -67,6 +67,35 @@ func TestDiscardBacksUpAllFoundCopiesBeforeLinking(t *testing.T) {
 	}
 }
 
+func TestDiscardReportsWhatFinishedBeforeAPushFailed(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	c := w.machine("gamma", map[string]string{".claude/x": ""})
+	if b.MachineID() > c.MachineID() {
+		b, c = c, b
+	}
+	const local = "instructions/default.md"
+	const remote = "skills/review"
+	write(t, a.libraryPath(local), "Local draft.\n")
+	for _, other := range []*machine{b, c} {
+		write(t, other.libraryPath(remote+"/SKILL.md"), skill+"Draft.\n")
+		other.sync()
+	}
+	a.sync()
+	hook := filepath.Join(w.remote, "hooks", "pre-receive")
+	write(t, hook, "#!/bin/sh\nread old new ref\ntest \"$ref\" != "+requestsRef(c.MachineID())+"\n")
+	a.must(os.Chmod(hook, 0o755))
+	ids := []string{ChangeID(a.MachineID(), local), ChangeID(b.MachineID(), remote), ChangeID(c.MachineID(), remote)}
+	err := a.Discard(ids, nil)
+	if err == nil || !strings.Contains(err.Error(), local) || !strings.Contains(err.Error(), remote+" on "+b.Name()) {
+		t.Fatalf("expected a local discard and the first successful send, got %v", err)
+	}
+	if a.read(".claude/CLAUDE.md") != "Be brief.\n" || len(a.readRequests(b.MachineID())) != 1 || len(a.readRequests(c.MachineID())) != 0 {
+		t.Fatal("the report didn't match the changes that took effect")
+	}
+}
+
 func TestQueuedDiscardWaitsForAllBackups(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

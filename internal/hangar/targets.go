@@ -180,8 +180,9 @@ type placement struct {
 	BlockedDirs  []string
 	// Own lists the items this target reads a copy of its own of, not the library's. Kept lists
 	// those this machine keeps.
-	Own  []string
-	Kept []string
+	Own       []string
+	Kept      []string
+	Offerable []string
 }
 
 // found is a real file or folder in a tool's config folder that did not come from the library.
@@ -245,6 +246,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 		}
 	}
 	ownBy, keptBy := map[string][]string{}, map[string][]string{}
+	offerableBy := map[string][]string{}
 	library := d.placer.Library
 	if resolved, err := filepath.EvalSymlinks(library); err == nil {
 		library = resolved
@@ -307,6 +309,9 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	addFound := func(item, source string, inLibrary bool, t target) {
 		own(item, t, source)
 		if kept(item, t, source) {
+			if slices.Contains(keptBy[t.ID], item) && !place.IsLink(source) {
+				offerableBy[t.ID] = append(offerableBy[t.ID], item)
+			}
 			return
 		}
 		if place.IsLink(source) {
@@ -361,14 +366,15 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			return false
 		}
 		claimed[key] = item
+		state := d.placer.Inspect(dest, source)
 		// A kept item stays this machine's own, even once the library's copy matches it.
 		if kept(item, t, dest) {
-			if _, err := os.Lstat(dest); err == nil && !d.placer.Owns(dest) {
+			switch state {
+			case place.Same, place.SameText, place.Foreign, place.Inside:
 				own(item, t, dest)
 				return false
 			}
 		}
-		state := d.placer.Inspect(dest, source)
 		// The clone holds this machine's own version, which no tool here read before, so
 		// no tool reads it until a person accepts it. A real file of the owner's is handled
 		// below as before.
@@ -494,6 +500,11 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				}
 				continue
 			}
+			if blocked := blockedFolder(t.Dir, group.dir); blocked != "" {
+				p.BlockedDirs = append(p.BlockedDirs, group.root)
+				problem("Agent Hangar can't use %s as a folder. Check the path and run hangar sync.", d.placer.Show(blocked))
+				continue
+			}
 			wanted := map[string]bool{}
 			for _, name := range sortedKeys(group.names) {
 				item := group.root + "/" + name
@@ -543,11 +554,27 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				addFound(item, path, inLibrary, t)
 			}
 		}
-		p.Own, p.Kept = ownBy[t.ID], keptBy[t.ID]
+		p.Own, p.Kept, p.Offerable = ownBy[t.ID], keptBy[t.ID], offerableBy[t.ID]
 		result.Placements = append(result.Placements, p)
 	}
 	sort.Slice(result.Found, func(a, b int) bool { return result.Found[a].Item < result.Found[b].Item })
 	return result
+}
+
+// Windows can report config/skills as missing when config is a file.
+func blockedFolder(root, dir string) string {
+	rel, _ := filepath.Rel(root, dir)
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		root = filepath.Join(root, part)
+		info, err := os.Stat(root)
+		if os.IsNotExist(err) {
+			break
+		}
+		if err != nil || !info.IsDir() {
+			return root
+		}
+	}
+	return ""
 }
 
 // unread lists the items this machine changed in its clone that no tool here read before,

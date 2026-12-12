@@ -81,8 +81,51 @@ func TestReviewedCopyRequiresTheSameTools(t *testing.T) {
 	if err := a.AcceptAt(head, []string{id}, map[string]string{id: version}, false); err == nil {
 		t.Fatal("accepted a copy after a new tool started using it")
 	}
+	if err := a.KeepLocal([]string{id}, map[string]string{id: version}); err == nil {
+		t.Fatal("kept the copy in a tool the owner never reviewed")
+	}
 	if a.head() != head || a.read(".claude/skills/review/SKILL.md") != skill {
 		t.Fatal("the stale review changed the library")
+	}
+}
+
+func TestQueuedKeepNeedsTheSameToolsAndBlocksAccept(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	const file = "skills/review/SKILL.md"
+	b := w.machine("beta", map[string]string{".claude/" + file: skill + "Draft.\n"})
+	a.sync()
+	id := ChangeID(b.MachineID(), "skills/review")
+	a.must(a.KeepLocal([]string{id}, map[string]string{id: a.changes()[id].Version}))
+	queued := a.changes()[id]
+	if queued.Request == nil || a.AcceptAt(a.head(), []string{id}, map[string]string{id: queued.Version}, false) == nil {
+		t.Fatal("a pending Keep should prevent accepting the same offer")
+	}
+	write(t, b.path(".codex/"+file), skill+"Draft.\n")
+	b.sync()
+	if c := b.changes()[id]; c.Request != nil || len(c.LiveOn) != 2 {
+		t.Fatalf("both copies should wait for a new decision: %+v", c)
+	}
+}
+
+func TestQueuedRemovalCannotTurnIntoAReplacement(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	const item = "instructions/extra.md"
+	write(t, b.libraryPath(item), "Draft.\n")
+	b.sync()
+	a.sync()
+	id := ChangeID(b.MachineID(), item)
+	a.must(a.Discard([]string{id}, map[string]string{id: a.changes()[id].Version}))
+	write(t, a.libraryPath(item), "Published elsewhere.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
+	b.sync()
+	data, err := os.ReadFile(b.libraryPath(item))
+	b.must(err)
+	if string(data) != "Draft.\n" || b.changes()[id].Request != nil {
+		t.Fatal("the replacement needs a new decision")
 	}
 }
 
@@ -119,5 +162,28 @@ func TestUseLibraryCopyCannotTurnIntoRemoval(t *testing.T) {
 				t.Fatal("the local draft should wait for review again")
 			}
 		})
+	}
+}
+
+func TestProposalReviewedFromARecipientAfterItsLocalCopyAppears(t *testing.T) {
+	w := newWorld(t)
+	const file = ".claude/skills/review/SKILL.md"
+	a := w.machine("alpha", map[string]string{file: skill})
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	b.sync()
+	id := ChangeID(a.MachineID(), "skills/review")
+	change := b.changes()[id]
+	if !slices.Contains(change.Reaches, b.MachineID()) {
+		t.Fatalf("expected the original preview to include beta: %+v", change)
+	}
+	before := b.head()
+	write(t, b.path(file), skill+"My own work.\n")
+	var stale *StaleChangeError
+	err := b.AcceptAt(before, []string{id}, map[string]string{id: change.Version}, false)
+	if !errors.As(err, &stale) {
+		t.Errorf("expected stale, got %v, library moved %v, tool linked %v", err, b.head() != before, b.isLink(".claude/skills/review"))
+	}
+	if b.read(file) != skill+"My own work.\n" || b.head() != before {
+		t.Fatal("changed the library or local file despite a changed recipient list")
 	}
 }

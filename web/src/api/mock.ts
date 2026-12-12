@@ -3,7 +3,7 @@
 
 import { type Api, type Decided, type LibraryFile, planInstructions, unpaired } from "./client";
 import type { Change, Diff, DiffFile, HistoryEntry, Machine, Overview, RuleChange, Skill, Target, Tool } from "./types";
-import { parseSelector } from "../lib/words";
+import { isRemoval, parseSelector } from "../lib/words";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -131,7 +131,7 @@ function initialState(now: number) {
       head: "8a6d0b7",
       behind: true,
       version: "0.1.0",
-      targets: [{ ...target(GAMING, "claude"), own: ["skills/unity"], kept: ["skills/unity"] }, target(GAMING, "codex")],
+      targets: [{ ...target(GAMING, "claude"), own: ["skills/unity"], kept: ["skills/unity"], offerable: ["skills/unity"] }, target(GAMING, "codex")],
       problems: [
         "Close Codex on gaming-pc so Hangar can update its settings. Hangar tries again every minute.",
       ],
@@ -957,7 +957,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   const { overview: state, changeDiffs, historyDiffs } = initialState(Date.now());
   settle(state);
 
-  // Keep the removed row for Redo, including its source and sharing limits.
+  // Each deletion keeps its row for Undo, including its source and sharing limits.
   const restoreItem = new Map<string, () => void>();
   function removeItem(item: string) {
     function remove<T>(rows: T[], matches: (row: T) => boolean) {
@@ -970,9 +970,10 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         rows.splice(index, 0, row);
       };
     }
-    const { skills, agents, instructions } = state.library;
+    const { skills, agents, instructions, settings } = state.library;
     if (item.startsWith("skills/")) return remove(skills, (skill) => `skills/${skill.name}` === item);
     if (item.startsWith("agents/")) return remove(agents, (agent) => `agents/${agent.name}.md` === item);
+    if (item.startsWith("settings/")) return remove(settings, (entry) => `settings/${entry.file}` === item);
     return remove(instructions, (entry) => `instructions/${entry.file}` === item);
   }
 
@@ -994,8 +995,10 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   const record = (
     entry: Pick<HistoryEntry, "subject" | "kind" | "items"> & Partial<Pick<HistoryEntry, "machine" | "by" | "rollbackOf">>,
     diff: Diff = { files: [] },
+    restore?: () => void,
   ) => {
     const commit = commitId();
+    if (restore) restoreItem.set(commit, restore);
     state.history.unshift({
       commit,
       at: new Date().toISOString(),
@@ -1023,7 +1026,10 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
     });
   const unkeep = (machine: Machine, items: string[]) => {
     machine.kept = machine.kept.filter((item) => !items.includes(item));
-    for (const target of machine.targets) target.kept = target.kept.filter((item) => !items.includes(item));
+    for (const target of machine.targets) {
+      target.kept = target.kept.filter((item) => !items.includes(item));
+      target.offerable = target.offerable?.filter((item) => !items.includes(item));
+    }
   };
 
   // Kept changes, so an offer puts the same files and checks back. Others become a plain skill.
@@ -1077,8 +1083,12 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
     const machine = state.machines.find((each) => each.id === change.machine);
     for (const target of machine?.targets ?? []) {
       if (!change.liveOn.includes(target.id)) continue;
-      if (keep) target.kept.push(change.item);
-      else if (target.own) target.own = target.own.filter((item) => item !== change.item);
+      if (keep) {
+        target.kept.push(change.item);
+        (target.offerable ??= []).push(change.item);
+      } else if (target.own) {
+        target.own = target.own.filter((item) => item !== change.item);
+      }
     }
     if (keep) machine?.kept.push(change.item);
     if (keep) keptChanges.set(`${change.machine}:${change.item}`, change);
@@ -1143,10 +1153,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
     }
   }
 
-  const acceptChange = (change: Change, by = "you") => {
-    if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
-    drop(change);
-    updateFoundCopies(change.item, true);
+  function addItem(change: Change) {
     if (change.kind === "skill" && !state.library.skills.some((skill) => skill.name === change.name)) {
       state.library.skills.push({
         name: change.name,
@@ -1162,6 +1169,14 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
     if (change.kind === "instructions" && !state.library.instructions.some((each) => each.file === change.name)) {
       state.library.instructions.push({ file: change.name, bytes: imported[change.id]?.bytes ?? 0, usedBy: [] });
     }
+  }
+
+  const acceptChange = (change: Change, by = "you") => {
+    if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
+    const restore = isRemoval(change) ? removeItem(change.item) : undefined;
+    if (!restore) addItem(change);
+    drop(change);
+    updateFoundCopies(change.item, !restore);
     const files = changeDiffs[change.id]?.files ?? [];
     record(
       {
@@ -1176,6 +1191,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         path: pathInLibrary(change, each.path),
         status: change.origin === "found" && change.inLibrary && each.status === "added" ? "modified" : each.status,
       })) },
+      restore,
     );
   };
 
@@ -1235,15 +1251,17 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         if (!entry) throw new Error("That entry is not in the history any more. Reload the page.");
         const diff = reverseDiff(state, historyDiffs[commit] ?? { files: [] });
         const path = entry.items[0];
-        if (path && /^(skills|agents|instructions)\//.test(path)) {
+        let restore: (() => void) | undefined;
+        if (path && /^(skills|agents|instructions|settings)\//.test(path)) {
           const main = path.startsWith("skills/") ? `${path}/SKILL.md` : path;
-          const status = diff.files.find((file) => file.path === main)?.status;
-          if (status === "deleted") {
-            restoreItem.set(commit, removeItem(path));
-            updateFoundCopies(path, false);
-          } else if (status === "added" && entry.rollbackOf) {
-            restoreItem.get(entry.rollbackOf)?.();
+          const undoDeletion = restoreItem.get(commit);
+          const redoDeletion = entry.rollbackOf && restoreItem.has(entry.rollbackOf);
+          if (undoDeletion) {
+            undoDeletion();
             updateFoundCopies(path, true);
+          } else if (redoDeletion || diff.files.some((file) => file.path === main && file.status === "deleted")) {
+            restore = removeItem(path);
+            updateFoundCopies(path, false);
           }
         }
         for (let item: HistoryEntry | undefined = entry; item; ) {
@@ -1251,7 +1269,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
           const id: string | undefined = item.rollbackOf;
           item = id ? state.history.find((each) => each.commit === id) : undefined;
         }
-        return record({ rollbackOf: commit, subject: `Roll back: ${entry.subject}`, kind: "rollback", items: entry.items }, diff);
+        return record({ rollbackOf: commit, subject: `Roll back: ${entry.subject}`, kind: "rollback", items: entry.items }, diff, restore);
       }),
 
     setMode: (mode) =>
@@ -1365,6 +1383,13 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
 
     libraryFile: (path) =>
       respond((): LibraryFile => {
+        const { skills, agents, instructions, settings } = state.library;
+        const found = path === "hangar.toml" ||
+          skills.some((skill) => path.startsWith(`skills/${skill.name}/`)) ||
+          agents.some((agent) => path === `agents/${agent.name}.md`) ||
+          instructions.some((entry) => path === `instructions/${entry.file}`) ||
+          settings.some((entry) => path === `settings/${entry.file}`);
+        if (!found) throw new Error(`${path} isn't in the library.`);
         if (path.endsWith(".png")) return { path, content: "", binary: true };
         const content =
           libraryText[path] ??

@@ -119,7 +119,7 @@ func invalidRequest(r request) bool {
 	}
 }
 
-// An offer compares a skill's whole tree, but a single blob for instructions or agents.
+// Read the library side of all the offers in one Git call.
 func (d *Hangar) itemVersions(commit string) (map[string]string, error) {
 	versions := map[string]string{}
 	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-t", "-z", commit)
@@ -128,9 +128,7 @@ func (d *Hangar) itemVersions(commit string) (map[string]string, error) {
 		if !ok || itemOf(path) != path {
 			continue
 		}
-		if fields := strings.Fields(meta); len(fields) == 3 {
-			versions[path] = fields[2]
-		}
+		versions[path] = entryVersion(meta)
 	}
 	return versions, err
 }
@@ -295,17 +293,17 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 			out.Changes = append(out.Changes, change)
 		}
 	}
-	previewDelivery(&out, lib.Manifest)
+	remoteTargets := previewDelivery(&out, lib.Manifest)
 	for i := range out.Changes {
 		c := &out.Changes[i]
 		// Keep the file versions first for diffs and matching copies. A
 		// decision also names the tools and machines the owner reviewed.
-		data, _ := json.Marshal([]any{c.Origin, c.LiveOn, c.Next, c.Reaches, c.LocalTargets, c.Unassigned,
+		data, _ := json.Marshal([]any{c.Origin, c.LiveOn, c.Next, c.Reaches, remoteTargets[i], c.LocalTargets, c.Unassigned,
 			c.Held, c.Stale, c.Request, c.Incomplete, c.Unverified, skipped[c.ID]})
 		c.Version += fmt.Sprintf(":%x", sha256.Sum256(data))
 	}
 	if review {
-		return out, errors.Join(reportErr, acceptedErr, localErr)
+		return out, errors.Join(reportErr, acceptedErr, localErr, originErr)
 	}
 	var libraryErr, historyErr error
 	out.Library, libraryErr = d.library(head, lib, states)
@@ -317,8 +315,11 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 }
 
 // A machine's own file blocks only the tool reading it. An edit in its
-// library clone blocks updates for every tool there, but not link removal.
-func previewDelivery(out *api.Overview, m manifest.Manifest) {
+// library clone blocks updates for every tool there, but not removal of
+// managed links. Keep each remote target for review even when Reaches
+// summarizes several targets as one machine.
+func previewDelivery(out *api.Overview, m manifest.Manifest) [][]string {
+	remoteTargets := make([][]string, len(out.Changes))
 	pending := make(map[string]*api.Change, len(out.Changes))
 	for i := range out.Changes {
 		c := &out.Changes[i]
@@ -329,6 +330,8 @@ func previewDelivery(out *api.Overview, m manifest.Manifest) {
 		c.Reaches, c.LocalTargets, c.Unassigned = []string{}, []string{}, nil
 		deleting := strings.HasPrefix(c.Version, "deleted:")
 		linked := c.Kind != "settings" && c.Kind != "manifest"
+		removing := deleting && linked
+		root, _, _ := strings.Cut(c.Item, "/")
 		reads := func(t api.Target) bool {
 			switch c.Kind {
 			case "instructions":
@@ -355,23 +358,24 @@ func previewDelivery(out *api.Overview, m manifest.Manifest) {
 			if here && deleting {
 				continue
 			}
-			if deleting && linked {
-				if slices.ContainsFunc(machine.Targets, reads) {
-					c.Reaches = append(c.Reaches, machine.ID)
-				}
-				continue
-			}
 			other := pending[ChangeID(machine.ID, c.Item)]
-			if !here && other != nil && other.Origin == "edit" && (other.Held || other.Version != c.Version) {
+			edited := other != nil && other.Origin == "edit"
+			if !here && !removing && edited && (other.Held || other.Version != c.Version) {
 				continue
 			}
+			before := len(remoteTargets[i])
 			for _, t := range machine.Targets {
 				if here && slices.Contains(c.LiveOn, t.ID) {
 					continue
 				}
 				// An existing link can reach the library outside the assignment rules.
 				reader := reads(t)
-				if !reader && !receives(*c, machine.ID, t, m) {
+				if removing {
+					// A link inside a foreign folder keeps reading the local draft.
+					if !reader || edited && slices.Contains(t.BlockedDirs, root) {
+						continue
+					}
+				} else if !reader && !receives(*c, machine.ID, t, m) {
 					continue
 				}
 				if !reader && linked {
@@ -398,12 +402,15 @@ func previewDelivery(out *api.Overview, m manifest.Manifest) {
 				if here {
 					c.LocalTargets = append(c.LocalTargets, t.ID)
 				} else {
-					c.Reaches = append(c.Reaches, machine.ID)
-					break
+					remoteTargets[i] = append(remoteTargets[i], t.ID)
 				}
+			}
+			if len(remoteTargets[i]) > before {
+				c.Reaches = append(c.Reaches, machine.ID)
 			}
 		}
 	}
+	return remoteTargets
 }
 
 // Preview the assignment after acceptance, including rules made before a
@@ -555,7 +562,7 @@ func offered(state machineState, requests []request) []string {
 		return out
 	}
 	for _, req := range requests {
-		if req.Action == "offer" && slices.Contains(state.Kept, req.Item) {
+		if req.Action == "offer" && canOffer(state, req.Item) {
 			out = append(out, req.Item)
 		}
 	}
@@ -669,12 +676,12 @@ func (d *Hangar) Offered(id string) (api.Diff, string, error) {
 	if base == "" {
 		base = d.head()
 	}
-	offered := d.rev(source + ":" + item)
+	offered := d.itemVersion(source, item)
 	if offered == "" {
 		offered = "deleted"
 	}
 	diff, err := d.diff(base, source, item)
-	return diff, offerVersion(offered, d.rev(base+":"+item)), err
+	return diff, offerVersion(offered, d.itemVersion(base, item)), err
 }
 
 // HistoryDiff shows what one accepted commit changed.

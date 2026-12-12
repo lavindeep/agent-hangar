@@ -198,7 +198,7 @@ func (d *Hangar) saveSurvey(l *local, s survey) error {
 
 func (d *Hangar) noticeItem(l *local, head, item string) {
 	if seen, known := l.Seen[item]; item != "" && (!known || seen.Origin == "found") {
-		l.Seen[item] = noticed{At: d.env.Now(), Base: d.rev(head + ":" + item)}
+		l.Seen[item] = noticed{At: d.env.Now(), Base: d.itemVersion(head, item)}
 	}
 }
 
@@ -226,7 +226,7 @@ func (d *Hangar) recall(l *local) {
 			out, _ := d.repo.Run("log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
 			machine, took, _ := strings.Cut(out, "\x1f")
 			if strings.TrimSpace(machine) == d.id.ID && strings.TrimSpace(took) == p.Item+"@"+p.Version {
-				base = d.rev(head + ":" + p.Item)
+				base = d.itemVersion(head, p.Item)
 			}
 		}
 		l.Seen[p.Item] = noticed{At: p.Since, Base: base}
@@ -293,7 +293,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 			ID: p.Target.ID, Tool: string(p.Target.Layout.Tool), Name: p.Target.Name,
 			Dir: d.placer.Show(p.Target.Dir), Standard: p.Target.Standard,
 			Skills: orEmpty(p.Skills), Agents: orEmpty(p.Agents), Own: orEmpty(p.Own), Kept: orEmpty(p.Kept),
-			BlockedDirs: p.BlockedDirs,
+			BlockedDirs: p.BlockedDirs, Offerable: p.Offerable,
 		}
 		if p.Instructions != "" {
 			file := p.Instructions
@@ -451,7 +451,7 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		// A found file's record says when the machine's own copy was seen. An edit in the
 		// clone is a different change, so it starts its own.
 		if !known || first.Origin == "found" && p.Origin == "edit" {
-			first = noticed{At: now, Base: d.rev(head + ":" + item)}
+			first = noticed{At: now, Base: d.itemVersion(head, item)}
 		}
 		p.Since, p.Base = first.At, first.Base
 		seen[item] = first
@@ -611,7 +611,7 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 		var snapshot string
 		for i, p := range pending {
 			if !p.Held && p.Origin == "found" {
-				pending[i].Version = d.rev(head + ":" + p.Item)
+				pending[i].Version = d.itemVersion(head, p.Item)
 				if p.Incomplete {
 					// The files match, but a skipped entry keeps this offer open for review.
 					snapshot = head
@@ -644,12 +644,16 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	if heldMore {
 		return d.snapshot(head, pending)
 	}
+	versions, err := d.itemVersions(commit)
+	if err != nil {
+		return "", err
+	}
 	for index := range pending {
 		p := &pending[index]
 		if p.Held {
 			continue
 		}
-		p.Version = d.rev(commit + ":" + p.Item)
+		p.Version = versions[p.Item]
 		if p.Version == "" {
 			p.Version = "deleted"
 		}

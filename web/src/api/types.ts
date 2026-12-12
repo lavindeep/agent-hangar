@@ -56,7 +56,7 @@ export interface Machine {
   kept: string[];
   /** Files a tool reads through a link to a folder outside Agent Hangar, such as "~/.claude/skills/review links to ~/dotfiles/review". */
   leftAlone: string[];
-  /** The kept files an offer was sent for. Each leaves `kept` at the machine's next sync. */
+  /** Kept files awaiting another review at the machine's next sync. */
   offered: string[];
 }
 
@@ -84,6 +84,8 @@ export interface Target {
   own: string[] | null;
   /** The items in own that this machine keeps. */
   kept: string[];
+  /** Kept copies that would appear in Changes if the owner asked. */
+  offerable?: string[];
 }
 
 /** A difference between one machine and the library that waits for a decision. */

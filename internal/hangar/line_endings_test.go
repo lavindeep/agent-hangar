@@ -72,10 +72,14 @@ func TestMatchingTextOnTwoNewMachinesHasOneDeliveryPlan(t *testing.T) {
 
 func TestLegacyCopyUsesTheDigestOfItsExactMatch(t *testing.T) {
 	w := newWorld(t)
-	const file = ".claude/skills/review/SKILL.md"
-	a := w.machine("alpha", map[string]string{file: skill})
-	b := w.machine("beta", map[string]string{file: skill})
-	g := w.machine("gamma", map[string]string{file: strings.ReplaceAll(skill, "\n", "\r\n")})
+	// Git and WalkDir visit notes.md and notes/a.md in opposite orders.
+	const dir = ".claude/skills/review/"
+	files := func(content string) map[string]string {
+		return map[string]string{dir + "SKILL.md": content, dir + "notes.md": "One", dir + "notes/a.md": "Two"}
+	}
+	a := w.machine("alpha", files(skill))
+	b := w.machine("beta", files(skill))
+	g := w.machine("gamma", files(strings.ReplaceAll(skill, "\n", "\r\n")))
 	a.sync()
 	var old machineState
 	a.must(readJSON(a.statePath(), &old))

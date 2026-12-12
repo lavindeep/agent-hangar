@@ -398,6 +398,11 @@ func run(args []string) error {
 		if err := ownerOnly("accept"); err != nil {
 			return err
 		}
+		for _, change := range overview.Changes {
+			if change.Request != nil && slices.Contains(ids, change.ID) {
+				return fmt.Errorf("%s already has a pending decision. Wait for its machine to sync", change.Item)
+			}
+		}
 		// The accept lands on what these diffs show, or is refused.
 		versions := map[string]string{}
 		for index, id := range ids {

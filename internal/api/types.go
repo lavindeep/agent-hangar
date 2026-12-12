@@ -37,7 +37,7 @@ type Machine struct {
 	Kept []string `json:"kept"`
 	// LeftAlone names files a tool reads through a link to a folder outside Agent Hangar.
 	LeftAlone []string `json:"leftAlone"`
-	// Offered lists the kept files an offer was sent for. Each leaves Kept at the machine's next sync.
+	// Offered lists the kept files awaiting another review at the machine's next sync.
 	Offered []string `json:"offered"`
 }
 
@@ -57,6 +57,8 @@ type Target struct {
 	// Null in a report from an older version. Kept lists those this machine keeps.
 	Own  []string `json:"own"`
 	Kept []string `json:"kept"`
+	// Offerable lists kept copies that would appear in Changes if the owner asked.
+	Offerable []string `json:"offerable,omitempty"`
 }
 
 type FileChange struct {

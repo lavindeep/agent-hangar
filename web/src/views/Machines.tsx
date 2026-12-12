@@ -270,7 +270,7 @@ function LocalFiles({ machine, changes }: { machine: Machine; changes: Change[] 
                 <FileName item={item} targets={machine.targets.filter((target) => target.kept.includes(item))} />
                 {machine.offered.includes(item) ? (
                   <span className="text-right text-caption text-muted">Review requested</span>
-                ) : (
+                ) : machine.targets.some((target) => target.offerable?.includes(item)) && (
                   <Button
                     look="ghost"
                     size="sm"

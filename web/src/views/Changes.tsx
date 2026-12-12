@@ -671,7 +671,7 @@ function DecideConfirm({ asked, onClose }: { asked: Asked; onClose: () => void }
           Already deleted on {only ?? "the machines below"}.
           {!many && who && ` This also removes ${count === 1 ? "it" : "them"} from ${who}.`}
         </p>
-      ) : restoring ? <p>Each machine gets the files it deleted back from the library.</p>
+      ) : restoring ? <p>Each machine saves any staged Git edits in backup.zip before restoring its files from the library.</p>
         : decision === "keepLocal" ? <p>Each copy stays in the tools that have it. Other tools keep their current files.</p>
         : decision === "discard" ? <p>Each machine saves a copy in backup.zip before discarding its changes.</p>
         : !many && who && <p>{count === 1 ? "This file also goes" : "These files also go"} to {who}.</p>}
@@ -836,7 +836,6 @@ function actionsFor(change: Change, origin: string, hangar: Hangar): Action[] {
     icon,
     decision: "discard",
     done: (overview) => {
-      // The machine saves what it removes to its backup.zip first. A discarded deletion removes nothing.
       const sent = stillWaiting(overview);
       if (removal) return sent ? `Sent to ${origin}.` : <>Restored. {origin} has the library's version of {name} again.</>;
       if (change.origin === "found") {
@@ -874,7 +873,7 @@ function actionsFor(change: Change, origin: string, hangar: Hangar): Action[] {
     const discardEdit = removal
       ? discard(`Restore on ${origin}`, Undo2, {
           title: `Restore ${change.name} on ${origin}?`,
-          body: <>{origin} gets the library's version of {name} back.</>,
+          body: <>{origin} saves any staged Git edits in backup.zip before restoring {name} from the library.</>,
         })
       : discard(change.stale && change.inLibrary ? "Use library copy" : "Discard change", Undo2, {
           title: change.stale && change.inLibrary ? `Use the library copy on ${origin}?` : "Discard this change?",

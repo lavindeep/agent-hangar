@@ -153,85 +153,88 @@ export function Changes({ selected }: { selected: string | null }) {
   }
 
   return (
-    <TwoPane
-      label="Waiting changes"
-      picked={picked !== undefined}
-      list={
-        <>
-          <PaneHeader>
-            <h1 tabIndex={-1} className="font-semibold outline-none">
-              {mode === "auto"
-                ? `Auto mode left ${plural(waiting - open.filter((change) => autoSoon(change, hangar)).length, "change")} for you`
-                : waiting === 0
-                  ? "Nothing waits for you"
-                  : open.every((change) => change.origin === "found")
-                    ? plural(waiting, "file from a machine waits for you", "files from your machines wait for you")
-                    : plural(waiting, "change waits for you", "changes wait for you")}
-            </h1>
-          </PaneHeader>
-          {gone && (
-            <div className="border-b border-line px-4 py-3 lg:hidden">
-              <Callout icon={CircleCheck}>
-                <p>
-                  <strong className="font-medium">{gone}.</strong>
-                  {reason && ` ${reason}`}
-                </p>
-              </Callout>
-            </div>
-          )}
-          <AddAll onAsk={setAsked} />
-          {ticking && (
-            <label className="flex h-11 items-center gap-3 border-b border-line px-4 text-sm text-muted select-none">
-              <input
-                type="checkbox"
-                ref={(box) => {
-                  if (box) box.indeterminate = selection.length > 0 && selection.length < waiting;
-                }}
-                checked={selection.length === waiting}
-                onChange={(event) => setChosen(new Set(event.currentTarget.checked ? open.map(tickKey) : []))}
-                className="ml-0.5 size-4 rounded accent-accent"
-              />
-              Select all {waiting}
-            </label>
-          )}
-          <ul className="py-1.5">
-            {open.map((change) => (
-              <ChangeRow
-                key={change.id}
-                change={change}
-                current={change === shown}
-                tick={ticking ? { on: chosen.has(tickKey(change)), set: (on, range) => tick(tickKey(change), on, range) } : undefined}
-              />
-            ))}
-          </ul>
-          {/* A decision sent to a machine waits on that machine, not on the owner. */}
-          {sent.length > 0 && (
-            <section aria-label="Sent to machines" className="border-t border-line">
-              <h2 className="px-4 pt-3 text-xs font-medium text-faint">Sent to machines</h2>
-              <ul className="py-1.5">
-                {sent.map((change) => (
-                  <ChangeRow key={change.id} change={change} current={change === shown} />
-                ))}
-              </ul>
-            </section>
-          )}
-          {selection.length > 0 && <SelectionBar selection={selection} onAsk={setAsked} />}
-          {/* A decided change leaves the list, and with it the selection, so other ticks stay. */}
-          {asked && <DecideConfirm asked={asked} onClose={() => setAsked(null)} />}
-        </>
-      }
-      detail={
-        shown ? (
-          <ChangeDetail key={shown.id} change={shown} picked={picked !== undefined} />
-        ) : (
-          gone && (
-            <Direction icon={CircleCheck} title={gone}>
-              <p>{reason && `${reason} `}Pick another change from the list.</p>
-            </Direction>
+    <>
+      <TwoPane
+        label="Waiting changes"
+        picked={picked !== undefined}
+        list={
+          <>
+            <PaneHeader>
+              <h1 tabIndex={-1} className="font-semibold outline-none">
+                {mode === "auto"
+                  ? `Auto mode left ${plural(waiting - open.filter((change) => autoSoon(change, hangar)).length, "change")} for you`
+                  : waiting === 0
+                    ? "Nothing waits for you"
+                    : open.every((change) => change.origin === "found")
+                      ? plural(waiting, "file from a machine waits for you", "files from your machines wait for you")
+                      : plural(waiting, "change waits for you", "changes wait for you")}
+              </h1>
+            </PaneHeader>
+            {gone && (
+              <div className="border-b border-line px-4 py-3 lg:hidden">
+                <Callout icon={CircleCheck}>
+                  <p>
+                    <strong className="font-medium">{gone}.</strong>
+                    {reason && ` ${reason}`}
+                  </p>
+                </Callout>
+              </div>
+            )}
+            <AddAll onAsk={setAsked} />
+            {ticking && (
+              <label className="flex h-11 items-center gap-3 border-b border-line px-4 text-sm text-muted select-none">
+                <input
+                  type="checkbox"
+                  ref={(box) => {
+                    if (box) box.indeterminate = selection.length > 0 && selection.length < waiting;
+                  }}
+                  checked={selection.length === waiting}
+                  onChange={(event) => setChosen(new Set(event.currentTarget.checked ? open.map(tickKey) : []))}
+                  className="ml-0.5 size-4 rounded accent-accent"
+                />
+                Select all {waiting}
+              </label>
+            )}
+            <ul className="py-1.5">
+              {open.map((change) => (
+                <ChangeRow
+                  key={change.id}
+                  change={change}
+                  current={change === shown}
+                  tick={ticking ? { on: chosen.has(tickKey(change)), set: (on, range) => tick(tickKey(change), on, range) } : undefined}
+                />
+              ))}
+            </ul>
+            {/* A decision sent to a machine waits on that machine, not on the owner. */}
+            {sent.length > 0 && (
+              <section aria-label="Sent to machines" className="border-t border-line">
+                <h2 className="px-4 pt-3 text-xs font-medium text-faint">Sent to machines</h2>
+                <ul className="py-1.5">
+                  {sent.map((change) => (
+                    <ChangeRow key={change.id} change={change} current={change === shown} />
+                  ))}
+                </ul>
+              </section>
+            )}
+            {selection.length > 0 && <SelectionBar selection={selection} onAsk={setAsked} />}
+          </>
+        }
+        detail={
+          shown ? (
+            <ChangeDetail key={shown.id} change={shown} picked={picked !== undefined} />
+          ) : (
+            gone && (
+              <Direction icon={CircleCheck} title={gone}>
+                <p>{reason && `${reason} `}Pick another change from the list.</p>
+              </Direction>
+            )
           )
-        )
-      }
-    />
+        }
+      />
+      {/* Outside the list, which a narrower window hides while a change is open. A decided change
+          leaves the list, and with it the selection, so other ticks stay. */}
+      {asked && <DecideConfirm asked={asked} onClose={() => setAsked(null)} />}
+    </>
   );
 }
 
@@ -882,6 +885,8 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
     if (!main) return;
     const onKey = (event: KeyboardEvent) => {
       if (!isMainKey(event) || event.repeat || busy || opening || diff.status !== "ready") return;
+      // An open dialog is about something else, even one a narrower window hides.
+      if (document.querySelector("dialog[open]")) return;
       // A focused link opens in a new tab on these keys, so it keeps them, and the list's checkboxes and
       // buttons are about other changes. The row of the open change is where focus rests after picking
       // it, so there the keys take the action.

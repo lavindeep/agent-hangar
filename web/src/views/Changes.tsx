@@ -214,7 +214,8 @@ export function Changes({ selected }: { selected: string | null }) {
             </section>
           )}
           {selection.length > 0 && <SelectionBar selection={selection} onAsk={setAsked} />}
-          {asked && <DecideConfirm asked={asked} onClose={() => setAsked(null)} onDone={() => setChosen(new Set())} />}
+          {/* A decided change leaves the list, and with it the selection, so other ticks stay. */}
+          {asked && <DecideConfirm asked={asked} onClose={() => setAsked(null)} />}
         </>
       }
       detail={
@@ -413,7 +414,7 @@ function SelectionBar({ selection, onAsk }: { selection: Change[]; onAsk: (asked
 }
 
 /** Asks before several changes are decided at once, then decides them on the versions shown. */
-function DecideConfirm({ asked, onClose, onDone }: { asked: Asked; onClose: () => void; onDone: () => void }) {
+function DecideConfirm({ asked, onClose }: { asked: Asked; onClose: () => void }) {
   const hangar = useHangar();
   const { act, overview } = hangar;
   const { decision, changes } = asked;
@@ -475,10 +476,7 @@ function DecideConfirm({ asked, onClose, onDone }: { asked: Asked; onClose: () =
       action={`${decision === "accept" ? (adding ? "Add" : "Accept") : decision === "keepLocal" ? "Keep" : "Discard"}${count > 1 ? ` all ${count}` : ""}`}
       onCancel={onClose}
       onConfirm={() =>
-        void act((api) => api[decision](changes), done).then((decided) => {
-          onClose();
-          if (decided) onDone();
-        })
+        void act((api) => api[decision](changes), done).then(onClose)
       }
     >
       <p>

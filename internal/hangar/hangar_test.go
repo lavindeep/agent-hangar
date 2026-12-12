@@ -853,3 +853,15 @@ func TestADiscardOfSeveralChangesDecidesNoneWhenOneIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestADecisionThatNamesAChangeTwiceDecidesItOnce(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, a.path(".claude/skills/deploy/SKILL.md"), "---\nname: deploy\ndescription: Ship it.\n---\n")
+	a.sync()
+	id := ChangeID(a.MachineID(), "skills/deploy")
+	a.must(a.KeepLocal([]string{id, id}, nil))
+	if _, waiting := a.changes()[id]; waiting {
+		t.Fatal("the kept skill still waits")
+	}
+}

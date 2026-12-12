@@ -330,6 +330,8 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 	if err != nil {
 		return err
 	}
+	// The command line can name one change twice, by its number and by its path.
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	for _, check := range []bool{true, false} {
 		if err := d.decideEach(ids, action, versions, &l, check); err != nil {
 			return err

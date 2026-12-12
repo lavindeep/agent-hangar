@@ -326,6 +326,7 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 	inTable := len(entry.Table) == 0
 	found := inTable
 	insert, firstHeader := -1, -1
+	keyName := tomlPart(entry.Key)
 	for _, statement := range scanTOML(lines) {
 		if statement.header {
 			if firstHeader == -1 {
@@ -341,7 +342,8 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 		if statement.key == nil || opaque {
 			continue
 		}
-		if slices.Equal(append(slices.Clone(table), statement.key...), want) {
+		path := append(slices.Clone(table), statement.key...)
+		if slices.Equal(path, want) {
 			first := lines[statement.start]
 			_, rest, _ := tomlKey(first)
 			key := strings.TrimRight(first[:len(first)-len(rest)], " \t")
@@ -354,9 +356,15 @@ func setTOML(text string, entry TOMLEntry, value string) string {
 		}
 		if inTable {
 			insert = statement.end
+		} else if !found && len(statement.key) > 1 && slices.Equal(path[:len(path)-1], entry.Table) {
+			// Dotted keys already define this table. A new header would redefine it.
+			found, insert = true, statement.end
+			for i := len(statement.key) - 2; i >= 0; i-- {
+				keyName = tomlPart(statement.key[i]) + "." + keyName
+			}
 		}
 	}
-	line := tomlPart(entry.Key) + " = " + value + eol
+	line := keyName + " = " + value + eol
 	if !found {
 		names := make([]string, len(entry.Table))
 		for index, part := range entry.Table {

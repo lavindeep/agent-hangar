@@ -76,3 +76,21 @@ func TestRemovingATOMLTableKeepsTheEndingsOfTheRest(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexAddsASettingBesideADottedKey(t *testing.T) {
+	for _, header := range []string{"", "[profiles]\n"} {
+		p := placer(t)
+		prefix := "work."
+		if header == "" {
+			prefix = "profiles.work."
+		}
+		local := header + prefix + "model = \"local\" # keep\n"
+		path := write(t, filepath.Join(p.Home, ".codex", "config.toml"), local+"[other]\nx = 1\n")
+		s := Settings{Placer: p}
+		s.Codex("", path, []byte("[profiles.work]\nmodel_reasoning_effort = \"high\"\n"), nil)
+		want := local + prefix + "model_reasoning_effort = \"high\"\n[other]\nx = 1\n"
+		if got := read(t, path); len(s.Problems) > 0 || got != want {
+			t.Errorf("got %q with %v, want %q", got, s.Problems, want)
+		}
+	}
+}

@@ -119,6 +119,38 @@ func TestReachHonoursAnAssignmentWhenAFileReturns(t *testing.T) {
 	}
 }
 
+func TestSharedSettingsReachToolsWithDrafts(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	const item = "settings/claude.json"
+	id := ChangeID(a.MachineID(), item)
+	write(t, a.libraryPath(item), "{\"model\":\"first\"}\n")
+	a.sync()
+	a.must(a.Accept([]string{id}, nil))
+	b.sync()
+	write(t, b.libraryPath(item), "{\"model\":\"draft\"}\n")
+	b.sync()
+	write(t, a.libraryPath(item), "{\"model\":\"second\"}\n")
+	a.sync()
+	if !slices.Contains(a.changes()[id].ReceivingTargets, b.MachineID()+"/claude") {
+		t.Fatal("the tool applies accepted settings even with a draft in its library clone")
+	}
+}
+
+func TestDeliveryIgnoresAManagedLinkOutsideTheNewRule(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	a.must(a.AssignOnly("skill", "review", []string{"machine:" + a.MachineID()}))
+	write(t, a.libraryPath("skills/review/SKILL.md"), skill+"Revised.\n")
+	a.sync()
+	c := a.changes()[ChangeID(a.MachineID(), "skills/review")]
+	if c.ID == "" || slices.Contains(c.Reaches, b.MachineID()) {
+		t.Fatalf("beta's old link will be removed at sync: %+v", c)
+	}
+}
+
 func TestLegacyMachineKeepBlocksDelivery(t *testing.T) {
 	w := newWorld(t)
 	a := w.machine("alpha", map[string]string{".claude/skills/review/SKILL.md": skill})

@@ -248,15 +248,18 @@ func (d *Hangar) RollbackAt(head, commit string) error {
 		if tree == d.rev(base+"^{tree}") {
 			return "", errors.New("there is nothing left to roll back. A later change already undid it")
 		}
-		// Git can undo a skill's addition cleanly while leaving files added later
-		// in its folder. Without SKILL.md no tool could read that skill.
+		// Undoing a new skill must not strand files added later. A folder
+		// already present in the parent can return to its notes-only state.
 		files, err := d.diffFiles(base, tree, "skills")
 		if err != nil {
 			return "", err
 		}
 		for _, file := range files {
 			item := itemOf(file.Path)
-			if file.Status == "deleted" && file.Path == item+"/SKILL.md" && d.rev(tree+":"+item) != "" {
+			if file.Status != "deleted" || file.Path != item+"/SKILL.md" {
+				continue
+			}
+			if d.rev(tree+":"+item) != "" && d.rev(parent+":"+item) == "" {
 				return "", fmt.Errorf("rolling this back would leave %s without its SKILL.md. Remove the other files in that skill or roll back their changes first", item)
 			}
 		}

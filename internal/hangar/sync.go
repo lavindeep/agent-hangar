@@ -227,6 +227,7 @@ func (d *Hangar) recall(l *local) {
 			}
 		}
 	}
+	d.restoreReportModes(&last)
 	head := d.head()
 	for _, p := range last.Pending {
 		if !known || p.Origin != "edit" {
@@ -237,7 +238,7 @@ func (d *Hangar) recall(l *local) {
 			// record may already describe a different base.
 			if seen.Origin != "found" && seen.At.Equal(p.Since) && seen.Version == p.Version &&
 				strings.TrimSuffix(seen.Base, "+?") == strings.TrimSuffix(p.Base, "+x") {
-				seen.Base = d.reportBase(last, p)
+				seen.Base = p.Base
 				l.Seen[p.Item] = seen
 			}
 			continue
@@ -245,7 +246,7 @@ func (d *Hangar) recall(l *local) {
 		// The report can be older than the library taking this machine's copy. A take
 		// counts only while the library still holds what it wrote: the newest commit that
 		// touched the item is that take.
-		base := d.reportBase(last, p)
+		base := p.Base
 		if base == "" && d.rev(head+":"+p.Item) != "" {
 			out, _ := d.repo.Run("log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
 			machine, took, _ := strings.Cut(out, "\x1f")

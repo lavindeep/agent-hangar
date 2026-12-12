@@ -39,12 +39,16 @@ type request struct {
 }
 
 func (d *Hangar) readRequests(machine string) []request {
-	data, found := d.show(requestsRef(machine), "requests.json")
-	if !found {
+	data, _ := d.show(requestsRef(machine), "requests.json")
+	return decodeRequests(data)
+}
+
+// A valid empty queue is []. A missing or unreadable one returns nil.
+func decodeRequests(data []byte) []request {
+	var list []request
+	if json.Unmarshal(data, &list) != nil || slices.ContainsFunc(list, invalidRequest) {
 		return nil
 	}
-	var list []request
-	_ = json.Unmarshal(data, &list)
 	return list
 }
 
@@ -120,7 +124,7 @@ func (d *Hangar) sendRequests(machine string, add ...request) (requestResult, er
 		}
 		result = requestResult{}
 		var ready []request
-		replaced := make(map[string]bool)
+		replaced := make(map[string]string)
 		for _, req := range add {
 			if req.Action == "offer" && !canOffer(state, req.Item) {
 				result.skipped = append(result.skipped, req.Item+" on "+state.Name)
@@ -139,13 +143,25 @@ func (d *Hangar) sendRequests(machine string, add ...request) (requestResult, er
 			}
 			req.At, req.Batch = at, batch
 			ready = append(ready, req)
-			replaced[req.Item] = true
+			replaced[req.Item] = req.Version
 		}
 		if len(ready) == 0 {
 			return result, nil
 		}
 		old := d.rev(ref)
-		list := slices.DeleteFunc(d.readRequests(machine), func(r request) bool { return replaced[r.Item] })
+		list := d.readRequests(machine)
+		if old != "" && list == nil {
+			return result, fmt.Errorf("couldn't read the pending decisions for %s. Run hangar sync, then try again", state.Name)
+		}
+		for _, pending := range list {
+			if version, ok := replaced[pending.Item]; ok && version == pending.Version {
+				return result, staleChange("%s on %s already has a pending decision. Wait for it to sync", pending.Item, state.Name)
+			}
+		}
+		list = slices.DeleteFunc(list, func(r request) bool {
+			_, ok := replaced[r.Item]
+			return ok
+		})
 		sent, err := d.pushRequests(ref, old, append(list, ready...))
 		if sent {
 			for _, req := range ready {
@@ -190,6 +206,9 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 		return false, nil
 	}
 	list := d.readRequests(d.id.ID)
+	if list == nil {
+		return false, []string{"couldn't read this machine's pending decisions. Hangar will try again at the next sync."}
+	}
 	retry := make(map[string]bool)
 	var batches [][]pendingItem
 	batchIndex := make(map[string]int)
@@ -750,6 +769,7 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 	var p pendingItem
 	var source, from string
 	var targets []api.Target
+	var uploaded string
 	waiting := false
 	if machine == d.id.ID {
 		if *own == nil {
@@ -769,6 +789,10 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 		state, _ := d.readState(machine)
 		p, waiting = findPending(state.Pending, item)
 		source, from, targets = d.rev(pendingRef(machine)), state.Name, state.Targets
+		if source != "" && waiting && !p.Held {
+			uploaded = d.itemVersion(source, item)
+			p.restoreOfferMode(state.Version, uploaded)
+		}
 		// The library took this offer after the machine last reported.
 		if d.taken(machine, state.Head, base).offers[item+"@"+p.Version] {
 			waiting = false
@@ -787,7 +811,10 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 		return "", staleChange("the library's copy of %s changed after you opened it, so the diff you read is out of date. Look at it again, then accept", item)
 	}
 	// The report and the upload are two refs. Copy only the content the report describes.
-	if uploaded := d.itemVersion(source, item); uploaded != p.Version && (uploaded != "" || p.Version != "deleted") {
+	if machine == d.id.ID {
+		uploaded = d.itemVersion(source, item)
+	}
+	if uploaded != p.Version && (uploaded != "" || p.Version != "deleted") {
 		return "", fmt.Errorf("%s's report and its upload of %s are out of step. Try again after its next sync", from, item)
 	}
 	if by == Auto {

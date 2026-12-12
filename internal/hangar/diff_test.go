@@ -81,6 +81,8 @@ func TestBlobOnlyBaseNeedsAnUnambiguousMode(t *testing.T) {
 	oldReport()
 	if c := b.changes()[id]; c.Stale || c.Version == "" {
 		t.Fatalf("the older report should still match the executable file: %+v", c)
+	} else if _, err := b.ChangeDiff(id, c.Version); err != nil {
+		t.Fatalf("couldn't open the unchanged executable upload: %v", err)
 	}
 	b.sync()
 	if c := b.changes()[id]; c.Stale || c.Version == "" {

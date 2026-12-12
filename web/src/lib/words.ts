@@ -231,12 +231,14 @@ export function filesOnDisk(change: Change, index: Index) {
   }).filter(Boolean));
 }
 
-/** Where a batch sends a file, including machines that are away. */
+export const manyRecipients = (change: Change) => change.reaches.filter((id) => id !== change.machine).length > 6;
+
+/** Where a decision sends a file, including machines that are away. */
 export function delivery(change: Change, index: Index, full = false) {
   const others = change.reaches.filter((id) => id !== change.machine);
   const machines: string[] = [];
   const tools: string[] = [];
-  if (!full && others.length > 6) {
+  if (!full && manyRecipients(change)) {
     machines.push(plural(others.length, "other machine"));
   } else {
     const receiving = new Set(change.receivingTargets);

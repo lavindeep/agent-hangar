@@ -45,6 +45,7 @@ import {
   isAway,
   isReady,
   isRemoval,
+  manyRecipients,
   kindNames,
   list,
   machineName,
@@ -570,17 +571,20 @@ function SelectionBar({ selection, kind, onAsk, onClear }: {
   );
 }
 
-function Destination({ change, deleting }: { change: Change; deleting: boolean }) {
+function Destination({ change, deleting }: { change: Change; deleting?: boolean }) {
   const index = useHangar();
+  const many = manyRecipients(change);
+  // The individual review already says where the file goes. Expand a count there.
+  if (deleting === undefined && !many) return null;
+  const label = deleting ? "Also removed from" : "Also goes to";
   const names = delivery(change, index, true);
   if (!names) return <p className="text-muted">Library only</p>;
-  const label = deleting ? "Also removed from" : "Also goes to";
-  if (change.reaches.length <= 6) return <p className="text-muted">{label} {names}</p>;
+  if (!many) return <p className="text-muted">{label} {names}</p>;
   return (
-    <details className="text-muted">
+    <details className="text-muted [overflow-wrap:anywhere]">
       <summary className="flex min-h-11 items-center gap-1 hover:text-fg">
         <ChevronRight aria-hidden="true" className="size-4 shrink-0 in-open:rotate-90" />
-        {label} {delivery(change, index)}
+        {deleting === undefined ? "Affected machines and tools" : `${label} ${delivery(change, index)}`}
       </summary>
       <p>{names}</p>
     </details>
@@ -609,7 +613,7 @@ function DecideConfirm({ asked, onClose }: { asked: Asked; onClose: () => void }
   const sameDestination = new Set(recipients).size === 1;
   const common = sameDestination && changes[0];
   const who = common && delivery(common, hangar, true);
-  const many = common && common.reaches.length > 6;
+  const many = common && manyRecipients(common);
   const sleeping = decision === "accept" ? arrivals(changes, hangar, hangar.now, overview.checkedAt).away : [];
   const action = deleting ? "Delete" : restoring ? "Restore" : decision === "keepLocal" ? "Keep"
     : decision === "discard" ? "Discard" : adding ? "Add" : "Accept";
@@ -817,7 +821,7 @@ function actionsFor(change: Change, origin: string, hangar: Hangar): Action[] {
               body: (
                 <>
                   {origin} deleted an older version of {name}. This also deletes the newer version in the library.
-                  You can undo this in History.
+                  {whereSentence(change, index, hangar.now, hangar.overview.checkedAt)} You can undo this in History.
                 </>
               ),
             }
@@ -825,7 +829,7 @@ function actionsFor(change: Change, origin: string, hangar: Hangar): Action[] {
               title: `${label} and replace the newer version?`,
               body: (
                 <>
-                  {origin} edited an older version of {name}. This replaces the newer library copy. {reach("the change")} You can undo this in History.
+                  {origin} edited an older version of {name}. {whereSentence(change, index, hangar.now, hangar.overview.checkedAt)} You can undo this in History.
                 </>
               ),
             }
@@ -1072,6 +1076,7 @@ function ChangeDetail({ change, options, picked, selecting, tick, guarded, guard
       ) : needsReaders(change) ? (
         <p>After accepting, <a className="underline underline-offset-4" href={href("library", "rules")}>choose who reads it</a> in Library.</p>
       ) : <p className={compare && change.stale ? "text-warn" : undefined}>{whereSentence(change, hangar, now, hangar.overview.checkedAt)}</p>}
+      {!extras && <Destination change={change} />}
       {match && !compare && (
         <p className="text-sm text-muted">{matchingNew
           ? `If you keep ${origin}'s copy local, the others stay in Changes.`
@@ -1286,6 +1291,7 @@ function ChangeDetail({ change, options, picked, selecting, tick, guarded, guard
           <Confirm title={asking.action.confirm.title} action={asking.action.label}
             onCancel={() => setAsking(null)} onConfirm={() => void run(asking.action, asking.change, asking.head)}>
             <p>{asking.action.confirm.body}</p>
+            {asking.action.decision === "accept" && <Destination change={asking.change} />}
           </Confirm>
         )
       )}

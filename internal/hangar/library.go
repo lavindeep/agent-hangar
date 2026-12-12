@@ -107,41 +107,69 @@ func (d *Hangar) itemVersion(commit, item string) string {
 	return entryVersion(meta)
 }
 
-// A blob-only report can predate a chmod or already include it. Recover
-// the mode only if this path had just one mode for that blob through
-// the reported head. An unknown mode must match neither Git version.
-func (d *Hangar) reportBase(state machineState, p pendingItem) string {
-	if state.Version >= 2 || !fullCommit.MatchString(p.Base) || strings.HasPrefix(p.Item, "skills/") {
-		return p.Base
+// An older report names only the blob. Restore its mode only from an
+// upload that contains exactly those bytes.
+func (p *pendingItem) restoreOfferMode(version int, uploaded string) {
+	if version < 2 && uploaded == p.Version+"+x" {
+		p.Version = uploaded
 	}
-	unknown := p.Base + "+?"
-	if !fullCommit.MatchString(state.Head) {
-		return unknown
+}
+
+// A blob-only report can predate a chmod or already include it. Check
+// the history once per report. If the same file had both modes at this
+// path, its base must match neither Git version.
+func (d *Hangar) restoreReportModes(state *machineState) {
+	if state.Version >= 2 {
+		return
 	}
-	log, err := d.repo.Run("log", "--format=", "--raw", "--no-abbrev", "--no-renames",
-		"--full-history", "-m", "--root", "-z", state.Head, "--", p.Item)
-	if err != nil {
-		return unknown
+	type lookup struct {
+		item *pendingItem
+		mode string
 	}
-	mode := ""
+	waiting := map[string]*lookup{}
+	for i := range state.Pending {
+		p := &state.Pending[i]
+		if p.Origin == "edit" && fullCommit.MatchString(p.Base) && !strings.HasPrefix(p.Item, "skills/") {
+			waiting[p.Item] = &lookup{item: p}
+		}
+	}
+	if len(waiting) == 0 {
+		return
+	}
+	var log string
+	if fullCommit.MatchString(state.Head) {
+		var err error
+		log, err = d.repo.Run("log", "--format=", "--raw", "--no-abbrev", "--no-renames",
+			"--full-history", "-m", "--root", "-z", state.Head, "--", "instructions", "agents", "settings", "hangar.toml")
+		if err != nil {
+			log = ""
+		}
+	}
 	fields := strings.Split(log, "\x00")
 	for i := 0; i+1 < len(fields); i += 2 {
-		meta := strings.Fields(fields[i])
-		if fields[i+1] != p.Item || len(meta) != 5 || meta[3] != p.Base {
+		match := waiting[fields[i+1]]
+		if match == nil {
 			continue
 		}
-		if mode != "" && mode != meta[1] {
-			return unknown
+		meta := strings.Fields(fields[i])
+		if len(meta) != 5 || meta[3] != match.item.Base {
+			continue
 		}
-		mode = meta[1]
+		if match.mode != "" && match.mode != meta[1] {
+			match.mode = "ambiguous"
+		} else {
+			match.mode = meta[1]
+		}
 	}
-	switch mode {
-	case "100755":
-		return p.Base + "+x"
-	case "100644":
-		return p.Base
+	for _, match := range waiting {
+		switch match.mode {
+		case "100644":
+		case "100755":
+			match.item.Base += "+x"
+		default:
+			match.item.Base += "+?"
+		}
 	}
-	return unknown
 }
 
 func short(commit string) string {

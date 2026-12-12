@@ -77,6 +77,16 @@ function file(path: string, status: DiffFile["status"], patch: string): DiffFile
   return { path, status, binary: false, patch: patch.trim(), mode: "" };
 }
 
+function addition(path: string, content: string): DiffFile {
+  const added = file(path, "added", "");
+  if (content.includes("\0")) return { ...added, binary: true };
+  if (!content) return added;
+  const lines = content.replace(/\n$/, "").split("\n");
+  added.patch = `@@ -0,0 +1,${lines.length} @@\n+${lines.join("\n+")}`;
+  if (!content.endsWith("\n")) added.patch += "\n\\ No newline at end of file";
+  return added;
+}
+
 function initialState(now: number) {
   const at = (msAgo: number) => new Date(now - msAgo).toISOString();
 
@@ -956,6 +966,9 @@ function reverseDiff(state: Overview, diff: Diff): Diff {
 // Demo hunks use illustrative line numbers. Match their context against
 // the sample text and keep the rest of the file intact.
 function editedSample(text: string, patch: string) {
+  const noNewline = "\n\\ No newline at end of file";
+  const terminated = !patch.endsWith(noNewline);
+  if (!terminated) patch = patch.slice(0, -noNewline.length);
   for (const hunk of patch.split(/^@@ .*$/m).slice(1)) {
     const lines = hunk.replace(/^\n|\n$/g, "").split("\n");
     const side = (skip: string) => lines.filter((line) => !line.startsWith(skip)).map((line) => line.slice(1)).join("\n");
@@ -963,7 +976,7 @@ function editedSample(text: string, patch: string) {
     const after = side("-");
     text = before && text.includes(before) ? text.replace(before, () => after) : after + "\n";
   }
-  return text;
+  return terminated ? text : text.replace(/\n$/, "");
 }
 
 export function createMockApi({ down = false, paired = true } = {}): Api {
@@ -1102,6 +1115,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   // A decided change is no longer its tools' own copy, unless it is kept there.
   const drop = (change: Change, keep = false) => {
     state.changes = state.changes.filter((other) => other !== change);
+    change.request = null;
     // A copy that waited behind this one comes back as its own change. The engine shows it at that machine's next report.
     const [following, ...rest] = change.next;
     if (following) {
@@ -1134,8 +1148,8 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   // An import waits in Changes on this machine until someone accepts it, as in the engine.
   const imported: Record<string, { source: Skill["source"]; bytes: number }> = {};
   const waitHere = (
-    { kind, item, name, paths, source = null, bytes = 0 }:
-      { kind: Change["kind"]; item: string; name: string; paths: string[]; source?: Skill["source"]; bytes?: number },
+    { kind, item, name, files, source = null, bytes = 0 }:
+      { kind: Change["kind"]; item: string; name: string; files: DiffFile[]; source?: Skill["source"]; bytes?: number },
   ) => {
     const id = `${state.self}:${item}`;
     const { library } = state;
@@ -1146,7 +1160,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
     if (accepted) throw new Error(`${item} is already in the library. Edit it in place, and the edit will wait here for you.`);
     if (state.changes.some((change) => change.id === id)) throw new Error(`${item} is already waiting for your review on this machine.`);
     imported[id] = { source, bytes };
-    changeDiffs[id] = { files: paths.map((path) => file(path, "added", "@@ -0,0 +1 @@\n+…")) };
+    changeDiffs[id] = { files };
     const checks: Change["checks"] = [{ name: "secrets", ok: true, detail: "Nothing in it looks like a key or a password." }];
     if (source) {
       checks.push({ name: "import", ok: false, detail: `Imported from ${source.url} at commit ${source.commit}. Someone else wrote it, so it waits for you in auto mode too.` });
@@ -1159,7 +1173,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
       name,
       origin: "edit",
       inLibrary: false,
-      files: paths.map((path) => ({ path, status: "added" })),
+      files: files.map(({ path, status }) => ({ path, status })),
       since: new Date().toISOString(),
       stale: false,
       held: false,
@@ -1226,6 +1240,29 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   // A skill is a folder. Every other kind is one file.
   const pathInLibrary = ({ kind, item }: Change, path: string) => (kind === "skill" ? `${item}/${path}` : item);
 
+  function acceptSeparate(change: Change) {
+    const machine = state.machines.find((m) => m.id === change.machine);
+    const first = machine?.targets.find((target) => target.id === change.liveOn[0]);
+    if (!first || !machine || change.kind !== "instructions" || change.origin !== "found" || !change.inLibrary) {
+      throw new Error("Choose a machine's own instructions file to add it separately.");
+    }
+    const stem = `${machine.name}-${first.standard ? first.tool : first.name}`.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    let name = `${stem}.md`;
+    for (let n = 2; state.library.instructions.some((row) => row.file === name); n++) name = `${stem}-${n}.md`;
+    const item = `instructions/${name}`;
+    const content = editedSample(text.get(change.item) ?? "", changeDiffs[change.id]?.files[0]?.patch ?? "");
+    const rules = state.library.assignment.target;
+    const [instructions, ...additionalRules] = change.liveOn.map((id) => {
+      const before = rules[id] ?? null;
+      rules[id] = name;
+      return { target: `target:${id}`, before, after: name };
+    });
+    state.library.instructions.push({ file: name, bytes: new Blob([content]).size, usedBy: [] });
+    drop(change);
+    record({ subject: `Add ${item} from ${machine.name}`, kind: "accept", items: [item], machine: machine.id },
+      { files: [addition(item, content)], instructions, additionalRules });
+  }
+
   return {
     dashboard: () => respond(() => ({
       libraryDir: "~/.config/agent-hangar/library",
@@ -1253,7 +1290,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
 
     acceptSeparate: (decided) =>
       respond(() => {
-        for (const change of take(decided)) drop(change);
+        for (const change of take(decided)) acceptSeparate(change);
         return state;
       }),
 
@@ -1381,17 +1418,20 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         });
       }),
 
-    importFiles: ({ kind, name, files }) =>
-      respond(() => {
+    importFiles: async ({ kind, name, files }) => {
+      const base = name.replace(/\.md$/, "");
+      const fileName = `${base}.md`;
+      const additions = await Promise.all(files.map(async ({ path, file }) =>
+        addition(kind === "skill" ? path : fileName, await file.text())));
+      return respond(() => {
         if (kind === "skill" && !files.some(({ path }) => path === "SKILL.md")) {
           throw new Error("A skill needs a SKILL.md at the top of its folder. Drop the folder that holds it.");
         }
-        const base = name.replace(/\.md$/, "");
-        if (kind === "skill") return waitHere({ kind, item: `skills/${base}`, name: base, paths: files.map(({ path }) => path) });
-        const fileName = `${base}.md`;
+        if (kind === "skill") return waitHere({ kind, item: `skills/${base}`, name: base, files: additions });
         const folder = kind === "agent" ? "agents" : "instructions";
-        return waitHere({ kind, item: `${folder}/${fileName}`, name: kind === "agent" ? base : fileName, paths: [fileName], bytes: files[0]?.file.size ?? 0 });
-      }),
+        return waitHere({ kind, item: `${folder}/${fileName}`, name: kind === "agent" ? base : fileName, files: additions, bytes: files[0]?.file.size ?? 0 });
+      });
+    },
 
     importLink: (url) =>
       respond(() => {
@@ -1403,7 +1443,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
           kind: "skill",
           item: `skills/${name}`,
           name,
-          paths: ["SKILL.md", ".hangar-source.json"],
+          files: [addition("SKILL.md", `# ${name}\n`), addition(".hangar-source.json", JSON.stringify(link))],
           source: { url: repoURL, path, commit: commitId() },
         });
         return { ...updated, importedSkill: name };
@@ -1433,10 +1473,13 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         for (const machine of state.machines) {
           if (machine.id === THINKPAD) continue;
           Object.assign(machine, { seenAt: now, head: state.head, behind: false });
+          for (const change of state.changes) {
+            if (change.machine === machine.id && change.request) drop(change, change.request === "keep-local");
+          }
           reoffer(machine, machine.offered);
           machine.offered = [];
         }
-        return state;
+        return settle(state);
       }),
 
     // Any code with eight letters or digits pairs. The page reloads, so the mock drops its setting.

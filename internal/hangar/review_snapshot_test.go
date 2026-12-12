@@ -168,6 +168,49 @@ func TestReviewedCopyRequiresTheSameTools(t *testing.T) {
 	}
 }
 
+func TestConcurrentDecisionsKeepTheFirstRequest(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	const item = "skills/review"
+	b := w.machine("beta", map[string]string{".claude/" + item + "/SKILL.md": skill + "Local draft.\n"})
+	c := w.machine("gamma", map[string]string{".codex/x": ""})
+	a.sync()
+	state, err := a.receiver(b.MachineID())
+	a.must(err)
+	p, ok := findPending(state.Pending, item)
+	if !ok {
+		t.Fatal("missing local draft")
+	}
+	keep := request{Action: "keep-local", Item: item, Version: p.Version}
+	keep.Review, err = a.requestReview(originRef, keep, p)
+	a.must(err)
+
+	// The other dashboard sent its decision between review and push.
+	c.must(c.Discard([]string{ChangeID(b.MachineID(), item)}, nil))
+	if _, err := a.sendRequests(b.MachineID(), keep); err == nil || !strings.Contains(err.Error(), "pending") {
+		t.Fatalf("expected the sender to report the pending decision, got %v", err)
+	}
+	if sent := a.readRequests(b.MachineID()); len(sent) != 1 || sent[0].Action != "discard" {
+		t.Fatalf("replaced the other dashboard's decision: %+v", sent)
+	}
+
+	// A broken queue must not look empty to either writer.
+	ref := requestsRef(b.MachineID())
+	sent, err := a.pushRequests(ref, a.rev(ref), []request{{}})
+	a.must(err)
+	if !sent {
+		t.Fatal("couldn't set up the unreadable queue")
+	}
+	broken := a.rev(ref)
+	if _, err := a.sendRequests(b.MachineID(), keep); err == nil || a.rev(ref) != broken {
+		t.Fatalf("sender replaced an unreadable queue: %v", err)
+	}
+	b.must(b.fetch())
+	if _, problems := b.runRequests(&local{}, survey{}); len(problems) == 0 || b.rev(ref) != broken {
+		t.Fatalf("receiver cleared an unreadable queue: %v", problems)
+	}
+}
+
 func TestQueuedKeepNeedsTheSameToolsAndBlocksAccept(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

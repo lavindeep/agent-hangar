@@ -71,8 +71,7 @@ func (d *Hangar) states() ([]machineState, map[string][]request, error) {
 	for _, name := range names {
 		data := reports[name]
 		if ref, ok := strings.CutSuffix(name, ":requests.json"); ok {
-			var list []request
-			if json.Unmarshal(data, &list) == nil && list != nil && !slices.ContainsFunc(list, invalidRequest) {
+			if list := decodeRequests(data); list != nil {
 				queue[strings.TrimPrefix(ref, requestsRef(""))] = list
 			} else if problem == nil {
 				problem = fmt.Errorf("couldn't read the pending decisions in %s. Run hangar sync to refresh them", ref)
@@ -119,16 +118,17 @@ func invalidRequest(r request) bool {
 	}
 }
 
-// Read the library side of all the offers in one Git call.
+// Read all item versions and skill entry points in one Git call.
 func (d *Hangar) itemVersions(commit string) (map[string]string, error) {
 	versions := map[string]string{}
 	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-t", "-z", commit)
 	for record := range bytes.SplitSeq(listing, []byte{0}) {
 		meta, path, ok := strings.Cut(string(record), "\t")
-		if !ok || itemOf(path) != path {
-			continue
+		item := itemOf(path)
+		entry := path == item+"/SKILL.md" && !strings.HasPrefix(meta, "040000 ")
+		if ok && (path == item || entry) {
+			versions[path] = entryVersion(meta)
 		}
-		versions[path] = entryVersion(meta)
 	}
 	return versions, err
 }
@@ -224,6 +224,27 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 		if versions == nil && originErr == nil {
 			versions, originErr = d.itemVersions(origin)
 		}
+		d.restoreReportModes(&state)
+		source := pendingRef(state.ID)
+		if state.ID == d.id.ID {
+			source = state.Snapshot
+		}
+		var snapshot map[string]string
+		if source != "" && slices.ContainsFunc(state.Pending, func(p pendingItem) bool {
+			if p.Held || p.Version == "deleted" {
+				return false
+			}
+			if strings.HasPrefix(p.Item, "skills/") {
+				return p.Origin == "edit" && versions[p.Item+"/SKILL.md"] != ""
+			}
+			return state.Version < 2
+		}) {
+			var err error
+			snapshot, err = d.itemVersions(source)
+			if err != nil {
+				reportErr = errors.Join(reportErr, fmt.Errorf("couldn't check the files from %s: %w. Run hangar sync to refresh them", state.Name, err))
+			}
+		}
 		requests := map[string]string{}
 		for _, req := range queue[state.ID] {
 			requests[req.Item+"@"+req.Version] = req.Action
@@ -234,15 +255,13 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 		}
 		for _, p := range state.Pending {
 			current := versions[p.Item]
+			reported := p.Item + "@" + p.Version
+			p.restoreOfferMode(state.Version, snapshot[p.Item])
 			offer := p.Item + "@" + p.Version
 			legacy := p.Origin == "found" && !p.Held && !p.Incomplete && p.Comparison == ""
 			unverified := legacy && strings.HasPrefix(p.Item, "skills/")
 			if legacy && copies[p.Item] > 1 {
 				if _, known := comparisons[offer]; !known {
-					source := pendingRef(state.ID)
-					if state.ID == d.id.ID {
-						source = state.Snapshot
-					}
 					comparisons[offer] = d.snapshotComparison(source, p)
 				}
 				p.Comparison = comparisons[offer]
@@ -251,7 +270,7 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 				p.InLibrary = current != ""
 				// A snapshot that skipped local entries can match the library even
 				// though the machine still has its own copy after sync.
-				if !p.Held && !p.Incomplete && !unverified && requests[offer] == "" {
+				if !p.Held && !p.Incomplete && !unverified && requests[reported] == "" {
 					if current == p.Version || (current == "" && p.Version == "deleted") || took.offers[offer] {
 						continue
 					}
@@ -272,12 +291,14 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 			if change.Files == nil {
 				change.Files = []api.FileChange{}
 			}
-			// Deleting just the entry point leaves a real tree to accept,
-			// but tools stop reading it as a skill.
-			change.RemovesSkill = kind == "skill" && p.Origin == "edit" && p.Version != "deleted" &&
-				slices.Contains(change.Files, api.FileChange{Path: p.Item + "/SKILL.md", Status: "deleted"})
+			// A notes-only draft can predate the restoration of SKILL.md.
+			// Compare the reported tree with the library the owner sees now.
+			if kind == "skill" && p.Origin == "edit" && !p.Held && p.Version != "deleted" {
+				entry := p.Item + "/SKILL.md"
+				change.RemovesSkill = versions[entry] != "" && snapshot[p.Item] == p.Version && snapshot[entry] == ""
+			}
 			// The accepted version moved on after this machine made its edit.
-			if p.Origin == "edit" && originErr == nil && current != d.reportBase(state, p) {
+			if p.Origin == "edit" && originErr == nil && current != p.Base {
 				change.Stale = true
 				detail := "The library has a newer version than the one this edit was made to. Accepting replaces it."
 				switch {
@@ -288,7 +309,7 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 				}
 				change.Checks = append(change.Checks, api.Check{Name: "stale", OK: false, Detail: detail})
 			}
-			if action, sent := requests[offer]; sent {
+			if action, sent := requests[reported]; sent {
 				change.Request = &action
 			}
 			if p.Skipped != "" {
@@ -363,7 +384,7 @@ func previewDelivery(out *api.Overview, m manifest.Manifest) {
 			}
 			other := pending[ChangeID(machine.ID, c.Item)]
 			edited := other != nil && other.Origin == "edit"
-			if !here && !removing && edited && (other.Held || other.Version != c.Version) {
+			if linked && !here && !removing && edited && (other.Held || other.Version != c.Version) {
 				continue
 			}
 			before := len(c.ReceivingTargets)
@@ -371,14 +392,23 @@ func previewDelivery(out *api.Overview, m manifest.Manifest) {
 				if here && slices.Contains(c.LiveOn, t.ID) {
 					continue
 				}
-				// An existing link can reach the library outside the assignment rules.
+				// Only a link outside Hangar's control can outlive a change in sharing.
 				reader := reads(t)
+				foreign := slices.Contains(t.BlockedDirs, root) || slices.Contains(t.BlockedItems, c.Item)
 				if removing {
-					// A link Hangar can't remove keeps reading the local draft.
-					if !reader || edited && (slices.Contains(t.BlockedDirs, root) || slices.Contains(t.BlockedItems, c.Item)) {
+					if !reader {
 						continue
 					}
-				} else if !reader && !receives(*c, machine.ID, t, m) {
+					if edited && foreign {
+						// A full deletion keeps the whole draft behind an alias.
+						// A partial removal still deletes an untouched SKILL.md.
+						if !c.RemovesSkill || slices.ContainsFunc(other.Files, func(f api.FileChange) bool {
+							return f.Path == c.Item+"/SKILL.md"
+						}) {
+							continue
+						}
+					}
+				} else if !(reader && foreign) && !receives(*c, machine.ID, t, m) {
 					continue
 				}
 				if !reader && linked {

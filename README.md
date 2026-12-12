@@ -17,7 +17,7 @@
 
 Ask Claude Code on your laptop to add a regression check to your review skill. Read the diff, accept it, and Codex on your desktop will use the updated skill too.
 
-Agent Hangar keeps your skills and global instructions in a private Git repository called your **library**. Edits to linked files take effect on that machine right away. In review mode, the default, you decide when it reaches the rest.
+Agent Hangar keeps your skills and global instructions in a private Git repository called your **library**. Edits to linked files take effect on that machine right away. In review mode, the default, you decide when they reach the rest.
 
 - **Changes** shows the diff, where the edit is already live, and which machines will get it. Once you accept, online machines usually pick it up within a minute.
 - **Machines** shows what each tool reads. Keep a laptop's instructions local or share them everywhere.
@@ -35,7 +35,7 @@ You need Git 2.40 or newer. Open each agent tool once so Agent Hangar can find i
 curl -fsSLo hangar-install.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/install.sh && sh hangar-install.sh && rm hangar-install.sh
 ```
 
-**Windows x64** · Turn on Developer Mode so Hangar can create links. Download `hangar-windows-amd64.exe` from [Releases](https://github.com/lavindeep/agent-hangar/releases), rename it to `hangar.exe`, and put it in a folder on your `PATH`.
+**Windows x64** · Turn on Developer Mode so Agent Hangar can create links. Download `hangar-windows-amd64.exe` from [Releases](https://github.com/lavindeep/agent-hangar/releases), rename it to `hangar.exe`, and put it in a folder on your `PATH`.
 
 ### Build from source
 

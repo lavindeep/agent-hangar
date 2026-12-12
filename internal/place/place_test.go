@@ -296,3 +296,15 @@ func TestRemovingCodexHooksLeavesHooksAloneWhenConfigCantBeRead(t *testing.T) {
 		t.Fatalf("hooks.json should stay as it was until config.toml can be read, got %v", s.Problems)
 	}
 }
+
+func TestFailedLinkCreationLeavesTheOwnersCopyInPlace(t *testing.T) {
+	p := placer(t)
+	dest := write(t, filepath.Join(p.Home, ".claude", "CLAUDE.md"), "mine\n")
+	// A NUL makes symlink creation fail even on a machine that supports links.
+	if err := p.Replace(dest, p.Library+"\x00"); err == nil {
+		t.Fatal("expected link creation to fail")
+	}
+	if got := read(t, dest); got != "mine\n" {
+		t.Fatalf("the tool lost its instructions: %q", got)
+	}
+}

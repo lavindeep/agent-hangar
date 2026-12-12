@@ -495,7 +495,7 @@ export function Confirm({
   const sending = busy && sent;
   return (
     <Dialog title={title} onClose={onCancel} locked={sending} describedBy={bodyId}>
-      <div id={bodyId} className="space-y-3 px-5 pt-2 text-muted">
+      <div id={bodyId} className="space-y-3 px-5 pt-2 text-muted [overflow-wrap:anywhere]">
         {children}
       </div>
       <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-line bg-bg/50 px-5 py-3.5">

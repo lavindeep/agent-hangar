@@ -1893,7 +1893,7 @@ function NoticeBar({ notice, onDismiss }: { notice: Notice; onDismiss: (id: numb
       }}
       style={{ "--bar": `${bar}px`, "--right": `${right}px`, "--gap": bar ? "1.3125rem" : "2.5rem" } as CSSProperties}
       className={cx(
-        "rise fixed inset-x-4 [view-transition-name:toast] bottom-[calc(var(--bar)+1rem)] z-30 lg:bottom-[calc(var(--bar)+var(--gap))] flex items-start gap-3 rounded-xl border bg-raised py-3 pr-3.5 pl-3.5 shadow-(--shadow-pop) sm:left-auto sm:right-4 sm:w-[24rem] lg:right-(--right)",
+        "rise fixed inset-x-4 [view-transition-name:toast] bottom-[calc(max(var(--bar),var(--selection-room,0px))+1rem)] z-30 lg:bottom-[calc(var(--bar)+var(--gap))] flex items-start gap-3 rounded-xl border bg-raised py-3 pr-3.5 pl-3.5 shadow-(--shadow-pop) sm:left-auto sm:right-4 sm:w-[24rem] lg:right-(--right)",
         notice.tone === "error" ? "border-bad/35" : "border-line",
         // A check's rows name a kind and a machine, which fit on one line from xl up.
         notice.findings && "xl:w-[27rem]",

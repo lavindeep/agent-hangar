@@ -53,6 +53,10 @@ type pendingItem struct {
 	latest time.Time // when this machine first saw its current version
 }
 
+// Version 2 checks the reviewed tools and replacement before applying a
+// queued decision and includes the executable bit in single-file versions.
+const reportVersion = 2
+
 // machineState is state.json, one machine's report to the others.
 type machineState struct {
 	Version   int           `json:"version"`
@@ -213,15 +217,35 @@ func (d *Hangar) recall(l *local) {
 		data, found := d.show(stateRef(d.id.ID), "state.json")
 		known = found && json.Unmarshal(data, &last) == nil
 	}
+	// Without a matching report a legacy blob could have either mode.
+	// Keep it stale even if the library has since dropped the execute bit.
+	if !known || last.Version < 2 {
+		for item, seen := range l.Seen {
+			if seen.Origin != "found" && !strings.HasPrefix(item, "skills/") && fullCommit.MatchString(seen.Base) {
+				seen.Base += "+?"
+				l.Seen[item] = seen
+			}
+		}
+	}
 	head := d.head()
 	for _, p := range last.Pending {
-		if _, seen := l.Seen[p.Item]; seen || !known || p.Origin != "edit" {
+		if !known || p.Origin != "edit" {
+			continue
+		}
+		if seen, ok := l.Seen[p.Item]; ok {
+			// Only restore a lost mode for the same edit. A newer local
+			// record may already describe a different base.
+			if seen.Origin != "found" && seen.At.Equal(p.Since) && seen.Version == p.Version &&
+				strings.TrimSuffix(seen.Base, "+?") == strings.TrimSuffix(p.Base, "+x") {
+				seen.Base = d.reportBase(last, p)
+				l.Seen[p.Item] = seen
+			}
 			continue
 		}
 		// The report can be older than the library taking this machine's copy. A take
 		// counts only while the library still holds what it wrote: the newest commit that
 		// touched the item is that take.
-		base := p.Base
+		base := d.reportBase(last, p)
 		if base == "" && d.rev(head+":"+p.Item) != "" {
 			out, _ := d.repo.Run("log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
 			machine, took, _ := strings.Cut(out, "\x1f")
@@ -283,7 +307,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 		p.latest = seen.VersionAt
 	}
 	state := machineState{
-		Version: 1, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
+		Version: reportVersion, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
 		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal, Snapshot: snapshot,
 		LeftAlone: applied.LeftAlone,
@@ -293,7 +317,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 			ID: p.Target.ID, Tool: string(p.Target.Layout.Tool), Name: p.Target.Name,
 			Dir: d.placer.Show(p.Target.Dir), Standard: p.Target.Standard,
 			Skills: orEmpty(p.Skills), Agents: orEmpty(p.Agents), Own: orEmpty(p.Own), Kept: orEmpty(p.Kept),
-			BlockedDirs: p.BlockedDirs, Offerable: p.Offerable,
+			BlockedDirs: p.BlockedDirs, BlockedItems: p.BlockedItems, Offerable: p.Offerable,
 		}
 		if p.Instructions != "" {
 			file := p.Instructions

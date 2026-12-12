@@ -50,8 +50,10 @@ type Target struct {
 	Instructions *string  `json:"instructions"`
 	Skills       []string `json:"skills"`
 	Agents       []string `json:"agents"`
-	// BlockedDirs lists "skills" or "agents" where Hangar can't place new links.
+	// BlockedDirs lists library folders where Hangar can't change any links for this target.
 	BlockedDirs []string `json:"blockedDirs,omitempty"`
+	// BlockedItems lists individual library paths whose links the owner controls.
+	BlockedItems []string `json:"blockedItems,omitempty"`
 	// Own lists library paths of the items this target reads a copy of its own of: one that
 	// waits for a decision, one kept on this machine, or one that matches what the library has.
 	// Null in a report from an older version. Kept lists those this machine keeps.
@@ -83,11 +85,13 @@ type Change struct {
 	// Next lists the targets on the same machine that hold other versions of the item.
 	// Each comes back as a change of its own once this one is decided.
 	Next []string `json:"next"`
-	// Reaches names other machines. LocalTargets names additional tools on the
-	// originating machine, excluding those already reading this copy.
-	Reaches      []string `json:"reaches"`
-	LocalTargets []string `json:"localTargets"`
-	Request      *string  `json:"request"`
+	// Reaches names other machines and ReceivingTargets names affected tools
+	// there. LocalTargets names additional tools on the originating machine.
+	Reaches          []string `json:"reaches"`
+	ReceivingTargets []string `json:"receivingTargets,omitempty"`
+	RemovesSkill     bool     `json:"removesSkill,omitempty"`
+	LocalTargets     []string `json:"localTargets"`
+	Request          *string  `json:"request"`
 	// Version identifies the content this change holds right now and the library's copy it
 	// is compared with. Sending it back with a decision makes sure the decision lands on
 	// what the owner looked at. Its first part is "deleted" when the machine removed the item.

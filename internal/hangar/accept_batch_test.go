@@ -77,6 +77,27 @@ func TestABatchWithTwoChangesToOneItemAcceptsNothing(t *testing.T) {
 	}
 }
 
+func TestSharingRulesNeedTheirOwnReview(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, a.libraryPath("skills/review/SKILL.md"), skill+"Draft.\n")
+	m, err := a.readManifest(a.head())
+	a.must(err)
+	a.must(m.SetOnly("skill", "review", []string{"tool:claude"}))
+	write(t, a.libraryPath(manifest.File), string(m.Encode()))
+	a.sync()
+	head := a.head()
+	var ids []string
+	versions := map[string]string{}
+	for id, change := range a.changes() {
+		ids = append(ids, id)
+		versions[id] = change.Version
+	}
+	if err := a.AcceptAt(head, ids, versions, false); err == nil || !strings.Contains(err.Error(), manifest.File) || a.head() != head {
+		t.Fatalf("the rule can change the skill's recipients, expected the whole batch to be refused, got %v", err)
+	}
+}
+
 // A manifest edit and a new instructions file can both assign a tool, so a selection with
 // both is refused whole, in either order.
 func TestAManifestEditAndANewInstructionsFileAreRefusedTogether(t *testing.T) {

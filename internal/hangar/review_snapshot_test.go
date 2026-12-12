@@ -4,8 +4,87 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestRemoteDecisionRequiresAReceiverThatChecksTheReview(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": skill + "Local draft.\n"})
+	var old machineState
+	b.must(readJSON(b.statePath(), &old))
+	old.Version = 1
+	l := b.readLocal()
+	b.must(b.report(survey{State: old, Snapshot: old.Snapshot}, &l))
+	const local = "instructions/default.md"
+	write(t, a.libraryPath(local), "Keep this draft.\n")
+	a.sync()
+	id := ChangeID(b.MachineID(), "skills/review")
+	if _, ok := a.changes()[id]; !ok {
+		t.Fatal("the older report should still be readable")
+	}
+	check := func(err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "beta") || !strings.Contains(err.Error(), "Update") {
+			t.Fatalf("expected an update instruction for beta, got %v", err)
+		}
+	}
+	check(a.KeepLocal([]string{id}, nil))
+	check(a.Discard([]string{id, ChangeID(a.MachineID(), local)}, nil))
+	_, err := a.sendRequests(b.MachineID(), request{Action: "discard", Item: "skills/review"})
+	check(err)
+	if len(a.readRequests(b.MachineID())) != 0 || a.read(".claude/CLAUDE.md") != "Keep this draft.\n" {
+		t.Fatal("a decision took effect before the receiver was checked")
+	}
+	b.sync()
+	a.must(a.KeepLocal([]string{id}, nil))
+	b.sync()
+	if _, waiting := b.changes()[id]; waiting {
+		t.Fatal("the updated receiver should be able to carry out the request")
+	}
+}
+
+func TestOfferAgainChecksTheLatestLibraryBeforeClearingAKeep(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	const item = "skills/review"
+	const copy = skill + "New version.\n"
+	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": copy})
+	b.must(b.KeepLocal([]string{ChangeID(b.MachineID(), item)}, nil))
+	write(t, a.libraryPath(item+"/SKILL.md"), copy)
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
+	if err := b.OfferAgain(b.MachineID(), item); err == nil {
+		t.Fatal("the matching file cannot generate another offer")
+	}
+	if !slices.Contains(b.readLocal().KeepLocal, item) || b.isLink(".claude/skills/review") || b.head() != a.head() {
+		t.Fatal("the newest library should leave the matching kept copy in place")
+	}
+}
+
+func TestDeletingSkillEntryPointLeavesOtherFilesAndRemovesLinks(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	const item = "skills/review"
+	id := ChangeID(a.MachineID(), item)
+	write(t, a.libraryPath(item+"/notes.md"), "Keep these notes.\n")
+	a.sync()
+	a.must(a.Accept([]string{id}, nil))
+	b.sync()
+	a.must(os.Remove(a.libraryPath(item + "/SKILL.md")))
+	a.sync()
+	c := a.changes()[id]
+	if !c.RemovesSkill || strings.HasPrefix(c.Version, "deleted:") || !slices.Contains(c.ReceivingTargets, b.MachineID()+"/claude") {
+		t.Fatalf("expected removal of the skill link but not the folder: %+v", c)
+	}
+	a.must(a.AcceptAt(a.head(), []string{id}, map[string]string{id: c.Version}, false))
+	b.sync()
+	if b.isLink(".claude/skills/review") || b.rev(b.head()+":"+item+"/notes.md") == "" {
+		t.Fatal("the result should match the preview")
+	}
+}
 
 func TestReviewedBatchRefusesChangedSharing(t *testing.T) {
 	w := newWorld(t)

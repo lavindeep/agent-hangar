@@ -4,7 +4,7 @@ import { isRemoval } from "./words";
 // A checkmark or confirmation covers the copy and the recipients the owner saw.
 export const tickKey = (change: Change) => JSON.stringify([
   change.id, change.version, change.incomplete, change.unverified, change.origin, change.inLibrary, change.stale, change.held, change.request,
-  change.liveOn, change.reaches, change.localTargets, change.next, change.unassigned,
+  change.liveOn, change.reaches, change.receivingTargets, change.localTargets, change.next, change.unassigned, change.removesSkill,
 ]);
 
 export const batchNames = {
@@ -16,7 +16,7 @@ export const batchNames = {
 export type Batch = keyof typeof batchNames;
 
 function batch(change: Change): Batch | null {
-  if (change.held || change.incomplete || change.unverified || change.stale || change.request || change.next.length ||
+  if (change.held || change.incomplete || change.unverified || change.stale || change.request || change.removesSkill || change.next.length ||
       change.kind === "manifest" || change.kind === "settings" || change.checks.some((check) => !check.ok)) {
     return null;
   }

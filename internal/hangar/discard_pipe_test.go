@@ -88,7 +88,7 @@ func TestDiscardReportsWhatFinishedBeforeAPushFailed(t *testing.T) {
 	a.must(os.Chmod(hook, 0o755))
 	ids := []string{ChangeID(a.MachineID(), local), ChangeID(b.MachineID(), remote), ChangeID(c.MachineID(), remote)}
 	err := a.Discard(ids, nil)
-	if err == nil || !strings.Contains(err.Error(), local) || !strings.Contains(err.Error(), remote+" on "+b.Name()) {
+	if err == nil || !strings.Contains(err.Error(), local) || !strings.Contains(err.Error(), remote+" on "+b.Name()) || !strings.Contains(err.Error(), c.Name()) {
 		t.Fatalf("expected a local discard and the first successful send, got %v", err)
 	}
 	if a.read(".claude/CLAUDE.md") != "Be brief.\n" || len(a.readRequests(b.MachineID())) != 1 || len(a.readRequests(c.MachineID())) != 0 {

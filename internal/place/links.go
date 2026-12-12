@@ -322,7 +322,16 @@ func compareEntry(a, b string, inFolder bool) State {
 		}
 		return Differs
 	case infoA.Mode().IsRegular():
-		if inFolder && runtime.GOOS != "windows" && (infoA.Mode()&0o111 == 0) != (infoB.Mode()&0o111 == 0) {
+		// Git uses the owner's execute bit. Skill snapshots have always
+		// counted any execute bit for scripts inside the folder.
+		mask := fs.FileMode(0o100)
+		if runtime.GOOS == "windows" {
+			mask = 0
+		} else if inFolder {
+			mask = 0o111
+		}
+		executable := infoB.Mode()&mask != 0
+		if (infoA.Mode()&mask != 0) != executable {
 			return Differs
 		}
 		dataA, errA := os.ReadFile(a)
@@ -332,7 +341,7 @@ func compareEntry(a, b string, inFolder bool) State {
 			return Differs
 		case bytes.Equal(dataA, dataB):
 			return Same
-		case canLinkText(infoB.Name(), runtime.GOOS != "windows" && infoB.Mode()&0o111 != 0, dataB) && sameText(dataA, dataB):
+		case canLinkText(infoB.Name(), executable, dataB) && sameText(dataA, dataB):
 			return SameText
 		}
 		return Differs

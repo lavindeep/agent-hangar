@@ -231,20 +231,31 @@ export function filesOnDisk(change: Change, index: Index) {
   }).filter(Boolean));
 }
 
-const alsoOnOrigin = (change: Change, index: Index) =>
-  change.localTargets.map((id) => index.targets.get(id)?.target.name ?? id);
-
 /** Where a batch sends a file, including machines that are away. */
 export function delivery(change: Change, index: Index, full = false) {
-  const others = change.reaches.filter((id) => id !== change.machine).map((id) => machineName(id, index));
-  return destinations(change, index, others, full);
-}
-
-function destinations(change: Change, index: Index, others: string[], full: boolean) {
-  const machines = !full && others.length > 6 ? plural(others.length, "other machine") : list(others);
-  const local = alsoOnOrigin(change, index);
-  const tools = local.length ? `${list(local)} on ${machineName(change.machine, index)}` : "";
-  return [machines, tools].filter(Boolean).join(", plus ");
+  const others = change.reaches.filter((id) => id !== change.machine);
+  const machines: string[] = [];
+  const tools: string[] = [];
+  if (!full && others.length > 6) {
+    machines.push(plural(others.length, "other machine"));
+  } else {
+    const receiving = new Set(change.receivingTargets);
+    for (const id of others) {
+      const targets = index.machines.get(id)?.targets ?? [];
+      const selected = targets.filter((target) => receiving.has(target.id));
+      const name = machineName(id, index);
+      if (selected.length && selected.length < targets.length) {
+        tools.push(`${list(selected.map((target) => target.name))} on ${name}`);
+      } else {
+        machines.push(name);
+      }
+    }
+  }
+  if (change.localTargets.length) {
+    const local = change.localTargets.map((id) => index.targets.get(id)?.target.name ?? id);
+    tools.push(`${list(local)} on ${machineName(change.machine, index)}`);
+  }
+  return [list(machines), list(tools)].filter(Boolean).join(", plus ");
 }
 
 /**
@@ -322,6 +333,10 @@ export function whereSentence(
   const who = delivery(change, index);
   const later = offlineUpdate(away);
 
+  if (change.removesSkill) {
+    const from = who ? ` from ${who}` : "";
+    return [`Deleting SKILL.md removes the skill${from}. The other files stay in the library.`, later].filter(Boolean).join(" ");
+  }
   if (removal && change.kind === "settings") {
     return "Deleting this file from the library leaves its keys in each tool's settings file.";
   }

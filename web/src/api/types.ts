@@ -74,8 +74,10 @@ export interface Target {
   instructions: string | null;
   skills: string[];
   agents: string[];
-  /** Folders where Hangar can't place new links. */
-  blockedDirs?: ("skills" | "agents")[];
+  /** Library folders where Hangar can't change any links for this target. */
+  blockedDirs?: ("instructions" | "skills" | "agents")[];
+  /** Individual library paths whose links the owner controls. */
+  blockedItems?: string[];
   /**
    * Library paths of the items this target reads a copy of its own of: one that waits for a
    * decision, one kept on this machine, or one that matches the library. Null in a report from an
@@ -121,6 +123,10 @@ export interface Change {
   next: string[];
   /** Machine ids that get this content once it is accepted. */
   reaches: string[];
+  /** Receiving tools on the machines named in reaches. */
+  receivingTargets?: string[];
+  /** Accepting the edit removes SKILL.md but keeps the rest of its folder. */
+  removesSkill?: boolean;
   /** Other tools on the originating machine that receive the accepted copy. */
   localTargets: string[];
   /** A decision already sent to the machine that it has not carried out yet. */

@@ -29,10 +29,104 @@ func TestSingleFileReviewIncludesTheExecutableBit(t *testing.T) {
 	}
 	write(t, path, "Edited.\n")
 	a.sync()
-	version = a.changes()[id].Version
+	// The previous report still names the executable base if the
+	// machine's local record has only the blob.
+	l, err := a.loadLocal()
+	a.must(err)
+	seen := l.Seen[item]
+	seen.Base = a.rev(a.head() + ":" + item)
+	l.Seen[item] = seen
+	a.must(a.saveLocal(l))
+	a.sync()
+	change := a.changes()[id]
+	if change.Stale || change.Version == "" {
+		t.Fatalf("the executable base has not changed: %+v", change)
+	}
 	a.must(os.Chmod(path, 0o644))
-	if err := a.AcceptAt(a.head(), []string{id}, map[string]string{id: version}, false); err == nil {
+	if err := a.AcceptAt(a.head(), []string{id}, map[string]string{id: change.Version}, false); err == nil {
 		t.Fatal("accepted a mode change that was missing from the reviewed edit")
+	}
+}
+
+func TestBlobOnlyBaseNeedsAnUnambiguousMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no executable bit")
+	}
+	w := newWorld(t)
+	a := w.library()
+	const item = "instructions/default.md"
+	path := a.libraryPath(item)
+	write(t, path, "Executable instructions.\n")
+	a.must(os.Chmod(path, 0o755))
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	id := ChangeID(b.MachineID(), item)
+	write(t, b.libraryPath(item), "Beta's draft.\n")
+	b.sync()
+	blob := b.rev(b.head() + ":" + item)
+	oldReport := func() {
+		var state machineState
+		b.must(readJSON(b.statePath(), &state))
+		state.Version = 1
+		state.Pending[0].Base = blob
+		state.Pending[0].Version = b.rev(state.Snapshot + ":" + item)
+		b.must(writeJSON(b.statePath(), state))
+		l := b.readLocal()
+		seen := l.Seen[item]
+		seen.Base, seen.Version = blob, state.Pending[0].Version
+		l.Seen[item] = seen
+		b.must(b.saveLocal(l))
+	}
+	oldReport()
+	if c := b.changes()[id]; c.Stale || c.Version == "" {
+		t.Fatalf("the older report should still match the executable file: %+v", c)
+	}
+	b.sync()
+	if c := b.changes()[id]; c.Stale || c.Version == "" {
+		t.Fatalf("the base only existed as an executable file: %+v", c)
+	}
+
+	a.must(os.Chmod(path, 0o644))
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
+	b.sync()
+	// A previous release could have reported the edit again after
+	// the library changed mode, with the same blob in both reports.
+	oldReport()
+	if !b.changes()[id].Stale {
+		t.Fatal("the blob alone cannot show whether the edit predates the chmod")
+	}
+	a.must(a.SetMode("auto"))
+	b.sync()
+	if c := b.changes()[id]; !c.Stale || b.head() != a.head() {
+		t.Fatalf("an ambiguous mode must still wait for review: %+v", c)
+	}
+}
+
+func TestFoundAgentNeedsReviewAgainAfterChmod(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no executable bit")
+	}
+	w := newWorld(t)
+	const file = ".claude/agents/reviewer.md"
+	a := w.machine("alpha", map[string]string{file: "Review the diff.\n"})
+	id := ChangeID(a.MachineID(), "agents/reviewer.md")
+	before := a.changes()[id]
+	a.must(os.Chmod(a.path(file), 0o755))
+	if err := a.AcceptAt(a.head(), []string{id}, map[string]string{id: before.Version}, false); err == nil {
+		t.Fatal("accepted an executable agent after reviewing a plain file")
+	}
+	a.sync()
+	after := a.changes()[id]
+	if after.Version == "" || after.Version == before.Version || after.Comparison == before.Comparison {
+		t.Fatalf("the chmod should change both the version and the comparison: %+v", after)
+	}
+	a.must(a.AcceptAt(a.head(), []string{id}, map[string]string{id: after.Version}, false))
+	info, err := os.Stat(a.path(file))
+	a.must(err)
+	if !a.isLink(file) || info.Mode()&0o100 == 0 {
+		t.Fatal("the accepted agent should link to an executable file")
 	}
 }
 

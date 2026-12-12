@@ -223,6 +223,55 @@ func TestFilesInPlaceOfToolFoldersBlockDelivery(t *testing.T) {
 	}
 }
 
+func TestDanglingLinksBlockOnlyTheirDestinations(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("alpha", map[string]string{".claude/CLAUDE.md": "Shared rules.\n"})
+	b := w.machine("beta", map[string]string{".claude/skills/x": "", ".claude/agents/x": ""})
+	for _, path := range []string{".claude/skills/review", ".claude/agents/reader.md", ".claude/CLAUDE.md"} {
+		b.must(os.Symlink(b.path("missing"), b.path(path)))
+	}
+	b.sync()
+	write(t, a.libraryPath("skills/review/SKILL.md"), skill)
+	write(t, a.libraryPath("skills/lint/SKILL.md"), "---\nname: lint\ndescription: Lint.\n---\n")
+	write(t, a.libraryPath("agents/reader.md"), "Read the diff.\n")
+	a.sync()
+	changes := a.changes()
+	for _, item := range []string{"skills/review", "agents/reader.md", "instructions/default.md"} {
+		if c := changes[ChangeID(a.MachineID(), item)]; c.Item == "" || len(c.Reaches) != 0 {
+			t.Errorf("beta's link blocks %s: %+v", item, c)
+		}
+	}
+	if c := changes[ChangeID(a.MachineID(), "skills/lint")]; !slices.Equal(c.Reaches, []string{b.MachineID()}) {
+		t.Errorf("beta can still receive lint: %+v", c)
+	}
+}
+
+func TestIndirectSkillLinkKeepsReadingADraftAfterDeletion(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".codex/x": ""})
+	const item = "skills/review"
+	b.must(os.Symlink(b.libraryPath(item), b.path("bridge")))
+	b.must(os.Symlink(b.path("bridge"), b.path(".codex/skills/alias")))
+	b.sync()
+	a.must(os.RemoveAll(a.libraryPath(item)))
+	a.sync()
+	state, _ := a.readState(b.MachineID())
+	if len(state.Targets) != 1 || !slices.Equal(state.Targets[0].BlockedItems, []string{"skills/alias", item}) {
+		t.Fatalf("the alias reserves its name and keeps review linked: %+v", state.Targets)
+	}
+	id := ChangeID(a.MachineID(), item)
+	if c := a.changes()[id]; !slices.Equal(c.Reaches, []string{b.MachineID()}) {
+		t.Fatalf("without a draft, beta loses the skill: %+v", c)
+	}
+	write(t, b.libraryPath(item+"/SKILL.md"), skill+"Local draft.\n")
+	b.sync()
+	a.sync()
+	if c := a.changes()[id]; c.Item == "" || len(c.Reaches) != 0 {
+		t.Fatalf("beta will keep reading its draft: %+v", c)
+	}
+}
+
 func TestForeignSkillsFolderAllowsUpdatesThroughExistingLinksOnly(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

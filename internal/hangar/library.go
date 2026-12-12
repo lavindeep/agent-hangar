@@ -107,6 +107,43 @@ func (d *Hangar) itemVersion(commit, item string) string {
 	return entryVersion(meta)
 }
 
+// A blob-only report can predate a chmod or already include it. Recover
+// the mode only if this path had just one mode for that blob through
+// the reported head. An unknown mode must match neither Git version.
+func (d *Hangar) reportBase(state machineState, p pendingItem) string {
+	if state.Version >= 2 || !fullCommit.MatchString(p.Base) || strings.HasPrefix(p.Item, "skills/") {
+		return p.Base
+	}
+	unknown := p.Base + "+?"
+	if !fullCommit.MatchString(state.Head) {
+		return unknown
+	}
+	log, err := d.repo.Run("log", "--format=", "--raw", "--no-abbrev", "--no-renames",
+		"--full-history", "-m", "--root", "-z", state.Head, "--", p.Item)
+	if err != nil {
+		return unknown
+	}
+	mode := ""
+	fields := strings.Split(log, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		meta := strings.Fields(fields[i])
+		if fields[i+1] != p.Item || len(meta) != 5 || meta[3] != p.Base {
+			continue
+		}
+		if mode != "" && mode != meta[1] {
+			return unknown
+		}
+		mode = meta[1]
+	}
+	switch mode {
+	case "100755":
+		return p.Base + "+x"
+	case "100644":
+		return p.Base
+	}
+	return unknown
+}
+
 func short(commit string) string {
 	if len(commit) > 7 {
 		return commit[:7]
@@ -728,7 +765,8 @@ func (ix *index) addFolder(p *pendingItem) error {
 		if err != nil {
 			return err
 		}
-		if err := put(item, content, false); err != nil {
+		executable := ix.d.env.OS != "windows" && info.Mode()&0o100 != 0
+		if err := put(item, content, executable); err != nil {
 			return err
 		}
 	} else if err := filepath.WalkDir(source, func(path string, entry os.DirEntry, err error) error {

@@ -86,19 +86,40 @@ func TestASkillThatHoldsALinkIsTheMachinesOwnVersion(t *testing.T) {
 	}
 }
 
-func TestAnExecutableInstructionsFileWithTheLibrarysContentIsLinked(t *testing.T) {
+func TestExecutableInstructionsWithTheLibrarysTextWaitForReview(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows files have no executable bit")
 	}
 	w := newWorld(t)
-	w.library()
-	home := filepath.Join(w.root, "beta", "home")
-	write(t, filepath.Join(home, ".claude/CLAUDE.md"), "Be brief.\n")
-	if err := os.Chmod(filepath.Join(home, ".claude/CLAUDE.md"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	a := w.library()
+	const file = ".claude/CLAUDE.md"
+	path := filepath.Join(w.root, "beta", "home", file)
+	write(t, path, "Be brief.\n")
+	a.must(os.Chmod(path, 0o755))
 	b := w.machine("beta", nil)
-	if !b.isLink(".claude/CLAUDE.md") || len(b.changes()) != 0 {
-		t.Fatalf("the library can't hold the executable bit of an instructions file, so it shouldn't wait, got %+v", b.changes())
+	id := ChangeID(b.MachineID(), "instructions/default.md")
+	change := b.changes()[id]
+	info, err := os.Lstat(path)
+	b.must(err)
+	if !info.Mode().IsRegular() || info.Mode()&0o100 == 0 || b.read(file) != "Be brief.\n" || change.Origin != "found" {
+		t.Fatalf("beta should keep its executable instructions until review, got %v and %+v", info.Mode(), change)
+	}
+	diff, err := b.ChangeDiff(id, change.Version)
+	b.must(err)
+	if len(diff.Files) != 1 || diff.Files[0].Mode != "+x" || diff.Files[0].Patch != "" {
+		t.Fatalf("expected only the executable bit to change: %+v", diff.Files)
+	}
+	a.sync()
+	a.must(a.AcceptSeparate([]string{id}, nil))
+	b.sync()
+	info, err = os.Stat(path)
+	b.must(err)
+	if !b.isLink(file) || info.Mode()&0o100 == 0 || b.read(file) != "Be brief.\n" || len(b.changes()) != 0 {
+		t.Fatalf("beta should link to its executable copy, got %v and %+v", info.Mode(), b.changes())
+	}
+	info, err = os.Stat(a.path(file))
+	a.must(err)
+	if info.Mode()&0o100 != 0 {
+		t.Fatal("adding a separate file changed the default instructions")
 	}
 }

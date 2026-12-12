@@ -272,8 +272,12 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 			if change.Files == nil {
 				change.Files = []api.FileChange{}
 			}
+			// Deleting just the entry point leaves a real tree to accept,
+			// but tools stop reading it as a skill.
+			change.RemovesSkill = kind == "skill" && p.Origin == "edit" && p.Version != "deleted" &&
+				slices.Contains(change.Files, api.FileChange{Path: p.Item + "/SKILL.md", Status: "deleted"})
 			// The accepted version moved on after this machine made its edit.
-			if p.Origin == "edit" && originErr == nil && current != p.Base {
+			if p.Origin == "edit" && originErr == nil && current != d.reportBase(state, p) {
 				change.Stale = true
 				detail := "The library has a newer version than the one this edit was made to. Accepting replaces it."
 				switch {
@@ -293,12 +297,12 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 			out.Changes = append(out.Changes, change)
 		}
 	}
-	remoteTargets := previewDelivery(&out, lib.Manifest)
+	previewDelivery(&out, lib.Manifest)
 	for i := range out.Changes {
 		c := &out.Changes[i]
 		// Keep the file versions first for diffs and matching copies. A
 		// decision also names the tools and machines the owner reviewed.
-		data, _ := json.Marshal([]any{c.Origin, c.LiveOn, c.Next, c.Reaches, remoteTargets[i], c.LocalTargets, c.Unassigned,
+		data, _ := json.Marshal([]any{c.Origin, c.LiveOn, c.Next, c.Reaches, c.ReceivingTargets, c.LocalTargets, c.Unassigned,
 			c.Held, c.Stale, c.Request, c.Incomplete, c.Unverified, skipped[c.ID]})
 		c.Version += fmt.Sprintf(":%x", sha256.Sum256(data))
 	}
@@ -318,8 +322,7 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 // library clone blocks updates for every tool there, but not removal of
 // managed links. Keep each remote target for review even when Reaches
 // summarizes several targets as one machine.
-func previewDelivery(out *api.Overview, m manifest.Manifest) [][]string {
-	remoteTargets := make([][]string, len(out.Changes))
+func previewDelivery(out *api.Overview, m manifest.Manifest) {
 	pending := make(map[string]*api.Change, len(out.Changes))
 	for i := range out.Changes {
 		c := &out.Changes[i]
@@ -327,8 +330,8 @@ func previewDelivery(out *api.Overview, m manifest.Manifest) [][]string {
 	}
 	for i := range out.Changes {
 		c := &out.Changes[i]
-		c.Reaches, c.LocalTargets, c.Unassigned = []string{}, []string{}, nil
-		deleting := strings.HasPrefix(c.Version, "deleted:")
+		c.Reaches, c.LocalTargets, c.Unassigned, c.ReceivingTargets = []string{}, []string{}, nil, nil
+		deleting := c.RemovesSkill || strings.HasPrefix(c.Version, "deleted:")
 		linked := c.Kind != "settings" && c.Kind != "manifest"
 		removing := deleting && linked
 		root, _, _ := strings.Cut(c.Item, "/")
@@ -363,7 +366,7 @@ func previewDelivery(out *api.Overview, m manifest.Manifest) [][]string {
 			if !here && !removing && edited && (other.Held || other.Version != c.Version) {
 				continue
 			}
-			before := len(remoteTargets[i])
+			before := len(c.ReceivingTargets)
 			for _, t := range machine.Targets {
 				if here && slices.Contains(c.LiveOn, t.ID) {
 					continue
@@ -371,8 +374,8 @@ func previewDelivery(out *api.Overview, m manifest.Manifest) [][]string {
 				// An existing link can reach the library outside the assignment rules.
 				reader := reads(t)
 				if removing {
-					// A link inside a foreign folder keeps reading the local draft.
-					if !reader || edited && slices.Contains(t.BlockedDirs, root) {
+					// A link Hangar can't remove keeps reading the local draft.
+					if !reader || edited && (slices.Contains(t.BlockedDirs, root) || slices.Contains(t.BlockedItems, c.Item)) {
 						continue
 					}
 				} else if !reader && !receives(*c, machine.ID, t, m) {
@@ -402,20 +405,23 @@ func previewDelivery(out *api.Overview, m manifest.Manifest) [][]string {
 				if here {
 					c.LocalTargets = append(c.LocalTargets, t.ID)
 				} else {
-					remoteTargets[i] = append(remoteTargets[i], t.ID)
+					c.ReceivingTargets = append(c.ReceivingTargets, t.ID)
 				}
 			}
-			if len(remoteTargets[i]) > before {
+			if len(c.ReceivingTargets) > before {
 				c.Reaches = append(c.Reaches, machine.ID)
 			}
 		}
 	}
-	return remoteTargets
 }
 
 // Preview the assignment after acceptance, including rules made before a
 // file was removed and tools that haven't synced yet.
 func receives(c api.Change, machine string, t api.Target, m manifest.Manifest) bool {
+	root, _, _ := strings.Cut(c.Item, "/")
+	if slices.Contains(t.BlockedDirs, root) || slices.Contains(t.BlockedItems, c.Item) {
+		return false
+	}
 	ref := manifest.Target{ID: t.ID, Machine: machine, Tool: tools.Tool(t.Tool)}
 	switch c.Kind {
 	case "manifest":
@@ -429,9 +435,9 @@ func receives(c api.Change, machine string, t api.Target, m manifest.Manifest) b
 		file, _ := m.InstructionsFor(ref)
 		return file == c.Name
 	case "skill":
-		return !slices.Contains(t.BlockedDirs, "skills") && manifest.Matches(m.Skills[c.Name].Only, ref)
+		return manifest.Matches(m.Skills[c.Name].Only, ref)
 	case "agent":
-		return ref.Tool == tools.Claude && !slices.Contains(t.BlockedDirs, "agents") && manifest.Matches(m.Agents[c.Name].Only, ref)
+		return ref.Tool == tools.Claude && manifest.Matches(m.Agents[c.Name].Only, ref)
 	}
 	return false
 }

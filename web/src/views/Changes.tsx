@@ -603,8 +603,8 @@ function DecideConfirm({ asked, onClose }: { asked: Asked; onClose: () => void }
   const removing = changes.every(isRemoval);
   const deleting = decision === "accept" && removing;
   const restoring = decision === "discard" && removing;
-  const recipients = changes.map(({ machine, reaches, localTargets }) =>
-    JSON.stringify([reaches.filter((id) => id !== machine).sort(), [...localTargets].sort()]),
+  const recipients = changes.map(({ machine, reaches, receivingTargets = [], localTargets }) =>
+    JSON.stringify([reaches.filter((id) => id !== machine).sort(), receivingTargets.toSorted(), localTargets.toSorted()]),
   );
   const sameDestination = new Set(recipients).size === 1;
   const common = sameDestination && changes[0];
@@ -709,6 +709,7 @@ function changeSummary(change: Change, index: Index) {
   if (change.request) return `Waiting for ${origin}`;
   if (change.origin === "found" && change.inLibrary) return `Different copy on ${origin}`;
   if (isRemoval(change)) return `Deleted on ${origin}`;
+  if (change.removesSkill) return `SKILL.md deleted on ${origin}`;
   return `${change.inLibrary ? "Edited" : "New"} on ${origin}`;
 }
 
@@ -803,7 +804,7 @@ function actionsFor(change: Change, origin: string, hangar: Hangar): Action[] {
 
   const accept = (label: string, done: ReactNode, confirm?: Action["confirm"], solid = true): Action => ({
     label,
-    icon: removal ? Trash2 : Check,
+    icon: removal || change.removesSkill ? Trash2 : Check,
     solid,
     decision: "accept",
     done: () => done,
@@ -895,6 +896,16 @@ function actionsFor(change: Change, origin: string, hangar: Hangar): Action[] {
         ? `Deleted. ${change.name} is out of the library. Keys it set stay in each tool's settings file.`
         : `Deleted. ${arrivalWords([change], change.name, index, hangar.now, hangar.overview.checkedAt, "leave") || `${change.name} is out of the library.`}`;
     if (change.held) return [discardEdit];
+    if (change.removesSkill) {
+      const publish = accept("Remove skill", "Skill removed. The other files stayed in the library.", {
+        title: `Remove ${change.name}?`,
+        body: <>
+          {change.stale && "This replaces a newer version of the skill. "}
+          {whereSentence(change, index, hangar.now, hangar.overview.checkedAt)} You can undo this in History.
+        </>,
+      }, false);
+      return [discardEdit, publish];
+    }
     const label = removal ? "Delete from library" : change.stale ? `Use ${origin}'s copy` : "Accept change";
     const confirm = removal && !change.stale ? {
       title: `Delete ${change.name} from the library?`,

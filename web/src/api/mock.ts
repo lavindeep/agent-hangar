@@ -953,9 +953,24 @@ function reverseDiff(state: Overview, diff: Diff): Diff {
   return { files, instructions, additionalRules };
 }
 
+// Demo hunks use illustrative line numbers. Match their context against
+// the sample text and keep the rest of the file intact.
+function editedSample(text: string, patch: string) {
+  for (const hunk of patch.split(/^@@ .*$/m).slice(1)) {
+    const lines = hunk.replace(/^\n|\n$/g, "").split("\n");
+    const side = (skip: string) => lines.filter((line) => !line.startsWith(skip)).map((line) => line.slice(1)).join("\n");
+    const before = side("+");
+    const after = side("-");
+    text = before && text.includes(before) ? text.replace(before, () => after) : after + "\n";
+  }
+  return text;
+}
+
 export function createMockApi({ down = false, paired = true } = {}): Api {
   const { overview: state, changeDiffs, historyDiffs } = initialState(Date.now());
   settle(state);
+  const text = new Map(Object.entries(libraryText));
+  const previous = new Map<string, Map<string, string | undefined>>();
 
   // Each deletion keeps its row for Undo, including its source and sharing limits.
   const restoreItem = new Map<string, () => void>();
@@ -999,6 +1014,19 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   ) => {
     const commit = commitId();
     if (restore) restoreItem.set(commit, restore);
+    if (entry.kind === "accept" || entry.kind === "rollback") {
+      const original = entry.rollbackOf ? previous.get(entry.rollbackOf) : undefined;
+      const saved = new Map<string, string | undefined>();
+      for (const { path, patch, status, binary } of diff.files) {
+        if (binary || path === "hangar.toml") continue;
+        saved.set(path, text.get(path));
+        const next = original?.has(path) ? original.get(path)
+          : status === "deleted" ? undefined : editedSample(text.get(path) ?? "", patch);
+        if (next === undefined) text.delete(path);
+        else text.set(path, next);
+      }
+      previous.set(commit, saved);
+    }
     state.history.unshift({
       commit,
       at: new Date().toISOString(),
@@ -1173,7 +1201,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
 
   const acceptChange = (change: Change, by = "you") => {
     if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
-    const restore = isRemoval(change) ? removeItem(change.item) : undefined;
+    const restore = isRemoval(change) || change.removesSkill ? removeItem(change.item) : undefined;
     if (!restore) addItem(change);
     drop(change);
     updateFoundCopies(change.item, !restore);
@@ -1392,7 +1420,7 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
         if (!found) throw new Error(`${path} isn't in the library.`);
         if (path.endsWith(".png")) return { path, content: "", binary: true };
         const content =
-          libraryText[path] ??
+          text.get(path) ??
           `# ${path.split("/").at(-1)}\n\nThe mock server has no text for ${path}.\nThe real one sends the file as it is in the library.\n`;
         return { path, content, binary: false };
       }),

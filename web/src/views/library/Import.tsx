@@ -55,7 +55,7 @@ const junk = new Set([
   ".mypy_cache",
 ]);
 const isJunk = (path: string) => path.toLowerCase() === ".hangar-source.json" ||
-  path.split("/").some((part) => junk.has(part) || /^\.git(ignore)?$/i.test(part) || /[. ]$/.test(part));
+  path.split("/").some((part) => junk.has(part) || /^\.git(ignore)?$/i.test(part));
 
 const isFolder = (entry: FileSystemEntry): entry is FileSystemDirectoryEntry => entry.isDirectory;
 const isFile = (entry: FileSystemEntry): entry is FileSystemFileEntry => entry.isFile;

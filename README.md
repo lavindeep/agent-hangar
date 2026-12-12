@@ -91,10 +91,10 @@ On the first machine, create an empty private repository on any git host, run `h
 
 ### Let git reach the repository
 
-Agent Hangar saves the library address on disk. Use the clone address without a password, token, query, or fragment. Git needs to sign in without a prompt.
+Agent Hangar runs git in the background, where nobody can type a password. To give a machine access:
 
-- For HTTPS, leave the username out of the address. Sign in with `gh auth login` and let it set up git, or use a credential helper.
-- For SSH, keep the username in the address and add the machine's SSH key to your account.
+- Over https, sign in with `gh auth login` and let it set up git, or use a credential helper.
+- Over ssh, add the machine's SSH key to your account.
 
 With the GitHub CLI, `hangar init` uses the protocol you chose in `gh auth login`.
 

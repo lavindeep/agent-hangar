@@ -365,7 +365,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				if err := os.Remove(dest); err != nil {
 					problem("couldn't remove the link at %s to an unaccepted %s: %v.", d.placer.Show(dest), item, err)
 				}
-			case place.Same:
+			case place.Same, place.SameText:
 				own(item, t, dest)
 			}
 			return false

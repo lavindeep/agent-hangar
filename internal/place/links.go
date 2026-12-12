@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Placer links into one library clone and saves what it replaces into one backup archive.
@@ -39,6 +40,8 @@ const (
 	Foreign
 	// Same: a real file or folder whose content equals the library's.
 	Same
+	// SameText: only LF and CRLF differ. Save the original bytes before linking.
+	SameText
 	// Differs: a real file or folder with its own content.
 	Differs
 	// Inside: the path is already inside the library through a linked parent folder.
@@ -111,14 +114,11 @@ func (p Placer) Inspect(dest, source string) State {
 			return Inside
 		}
 	}
-	if SameContent(dest, source) {
-		return Same
-	}
-	return Differs
+	return compareEntry(dest, source, false)
 }
 
-// Link makes dest a link to source. It replaces only what Inspect calls Missing, Owned or
-// Same. Anything else is an error, because the caller has to decide what happens to it.
+// Link makes dest a link to source. It replaces only what Inspect calls Missing, Owned,
+// Same or SameText. Anything else is an error, because the caller has to decide what happens to it.
 func (p Placer) Link(dest, source string) error {
 	return p.link(dest, source, false)
 }
@@ -154,11 +154,11 @@ func (p Placer) link(dest, source string, replace bool) error {
 		return err
 	}
 	defer os.Remove(next)
-	if state == Differs || state == Same && holdsUncounted(dest) {
+	if state == Differs || state == SameText || state == Same && holdsUncounted(dest) {
 		if err := p.Save(dest); err != nil {
 			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
 		}
-		if state == Same {
+		if state != Differs {
 			keepInstalled(dest, source)
 		}
 	}
@@ -262,42 +262,65 @@ func (p Placer) ForeignParent(root, path string) string {
 	return ""
 }
 
-// SameContent compares two files, or two folders entry by entry, as git sees them: a file's
-// content, a link's target, and inside a folder, whether a file can run. Empty folders and
-// ignored names don't count, because the library can't hold them. Link saves them before
-// it replaces a copy.
-func SameContent(a, b string) bool { return sameEntry(a, b, false) }
+// SameContent ignores LF versus CRLF in text, empty folders and ignored names.
+// A skill's executable bits still count on systems that keep them.
+func SameContent(a, b string) bool { return compareEntry(a, b, false) != Differs }
 
-func sameEntry(a, b string, inFolder bool) bool {
+func compareEntry(a, b string, inFolder bool) State {
 	infoA, errA := os.Lstat(a)
 	infoB, errB := os.Lstat(b)
 	if errA != nil || errB != nil || infoA.Mode().Type() != infoB.Mode().Type() {
-		return false
+		return Differs
 	}
 	switch {
 	case isLink(infoA):
 		targetA, errA := os.Readlink(a)
 		targetB, errB := os.Readlink(b)
-		return errA == nil && errB == nil && targetA == targetB
-	case !infoA.IsDir():
+		if errA == nil && errB == nil && targetA == targetB {
+			return Same
+		}
+		return Differs
+	case infoA.Mode().IsRegular():
 		if inFolder && runtime.GOOS != "windows" && (infoA.Mode()&0o111 == 0) != (infoB.Mode()&0o111 == 0) {
-			return false
+			return Differs
 		}
 		dataA, errA := os.ReadFile(a)
 		dataB, errB := os.ReadFile(b)
-		return errA == nil && errB == nil && bytes.Equal(dataA, dataB)
+		switch {
+		case errA != nil || errB != nil:
+			return Differs
+		case bytes.Equal(dataA, dataB):
+			return Same
+		case sameText(dataA, dataB):
+			return SameText
+		}
+		return Differs
+	case !infoA.IsDir():
+		return Differs
 	}
 	namesA, okA := counted(a)
 	namesB, okB := counted(b)
-	if !okA || !okB || len(namesA) != len(namesB) {
-		return false
+	if !okA || !okB || !slices.Equal(namesA, namesB) {
+		return Differs
 	}
-	for index, name := range namesA {
-		if namesB[index] != name || !sameEntry(filepath.Join(a, name), filepath.Join(b, name), true) {
-			return false
+	match := Same
+	for _, name := range namesA {
+		switch compareEntry(filepath.Join(a, name), filepath.Join(b, name), true) {
+		case Differs:
+			return Differs
+		case SameText:
+			match = SameText
 		}
 	}
-	return true
+	return match
+}
+
+func sameText(a, b []byte) bool {
+	if bytes.IndexByte(a, 0) >= 0 || bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(a) || !utf8.Valid(b) {
+		return false
+	}
+	crlf, lf := []byte("\r\n"), []byte("\n")
+	return bytes.Equal(bytes.ReplaceAll(a, crlf, lf), bytes.ReplaceAll(b, crlf, lf))
 }
 
 // numbered returns name for the first copy, and name with the number before its extension,

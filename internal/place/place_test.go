@@ -308,3 +308,28 @@ func TestFailedLinkCreationLeavesTheOwnersCopyInPlace(t *testing.T) {
 		t.Fatalf("the tool lost its instructions: %q", got)
 	}
 }
+
+func TestLinkOnlyTreatsLFAndCRLFAsEqualInText(t *testing.T) {
+	requireSymlinks(t)
+	p := placer(t)
+	source := filepath.Join(p.Library, "skills", "review")
+	dest := filepath.Join(p.Home, ".claude", "skills", "review")
+	write(t, filepath.Join(source, "SKILL.md"), "review\r\n")
+	write(t, filepath.Join(dest, "SKILL.md"), "review\n")
+	for _, pair := range [][2]string{
+		{"\x00\r\n", "\x00\n"}, {"\xff\r\n", "\xff\n"},
+		{"line\r", "line\n"}, {"line \r\n", "line\n"}, {"line\r\n", "line"},
+	} {
+		write(t, filepath.Join(source, "data"), pair[0])
+		write(t, filepath.Join(dest, "data"), pair[1])
+		if p.Inspect(dest, source) != Differs {
+			t.Errorf("a real difference in data should keep the skill separate: %q", pair)
+		}
+	}
+	write(t, filepath.Join(source, "data"), "line\r\n")
+	write(t, filepath.Join(dest, "data"), "line\n")
+	write(t, p.Backup, "unreadable backup")
+	if err := p.Link(dest, source); err == nil || IsLink(dest) || read(t, filepath.Join(dest, "data")) != "line\n" {
+		t.Fatal("the original skill must stay in place if it can't be backed up")
+	}
+}

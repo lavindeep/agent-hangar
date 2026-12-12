@@ -109,9 +109,6 @@ func (d *Hangar) sync() (Report, error) {
 	} else {
 		now := d.env.Now()
 		l.CheckedAt = &now
-		if digest, err := d.remoteDigest(); err == nil {
-			l.RemoteDigest = digest
-		}
 	}
 	if origin := d.rev(originRef); origin != "" {
 		if err := d.advance(origin, &l); err != nil {
@@ -143,6 +140,8 @@ func (d *Hangar) sync() (Report, error) {
 	s.State.Problems = orEmpty(append(problems, s.State.Problems...))
 	// local.json goes first. Once state.json holds the new head, local.json is all that
 	// remembers which of this machine's own files the library took meanwhile.
+	// Until the report succeeds, the next repository check must retry this sync.
+	l.RemoteDigest = ""
 	if err := d.saveLocal(l); err != nil {
 		return Report{}, err
 	}
@@ -198,7 +197,7 @@ func (d *Hangar) recall(l *local) {
 		// touched the item is that take.
 		base := p.Base
 		if base == "" && d.rev(head+":"+p.Item) != "" {
-			out, _ := d.repo.Run("--literal-pathspecs", "log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
+			out, _ := d.repo.Run("log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
 			machine, took, _ := strings.Cut(out, "\x1f")
 			if strings.TrimSpace(machine) == d.id.ID && strings.TrimSpace(took) == p.Item+"@"+p.Version {
 				base = d.rev(head + ":" + p.Item)
@@ -767,6 +766,7 @@ func (d *Hangar) report(s survey, l *local) error {
 		}
 	}
 	l.ReportDigest, l.ReportedAt = digest, state.SeenAt
+	l.RemoteDigest = d.fetchedDigest()
 	return nil
 }
 
@@ -817,12 +817,12 @@ func (d *Hangar) Fingerprint() string {
 }
 
 // RemoteChanged asks the repository whether any ref moved since the last sync, without
-// downloading anything. It also reports true when the 5-minute heartbeat is due.
+// downloading anything. It also retries an unsent report and checks the 5-minute heartbeat.
 func (d *Hangar) RemoteChanged() bool {
 	l := d.readLocal()
-	if d.env.Now().Sub(l.ReportedAt) >= 5*time.Minute {
+	if l.RemoteDigest == "" || d.env.Now().Sub(l.ReportedAt) >= 5*time.Minute {
 		return true
 	}
-	digest, err := d.remoteDigest()
-	return err != nil || digest != l.RemoteDigest
+	refs, err := d.repo.Run("ls-remote", "--sort=refname", "origin", mainRef, "refs/hangar/*")
+	return err != nil || refDigest(refs) != l.RemoteDigest
 }

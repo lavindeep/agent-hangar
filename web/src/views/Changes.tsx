@@ -378,11 +378,20 @@ function SelectionBar({ selection, onAsk }: { selection: Change[]; onAsk: (asked
   const hangar = useHangar();
   // Its buttons share their names with the open change's, so the count names the group.
   const countId = useId();
-  // Room the bar covers, so a row that takes focus scrolls clear of it.
+  // Room the bar covers, so a row that takes focus scrolls clear of it. The checkbox that brought
+  // the bar up, or made it grow, is scrolled clear too.
   const bar = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = document.documentElement;
-    const observer = new ResizeObserver(() => root.style.setProperty("--selection-room", `${bar.current?.offsetHeight ?? 0}px`));
+    const observer = new ResizeObserver(() => {
+      const box = bar.current;
+      root.style.setProperty("--selection-room", `${box?.offsetHeight ?? 0}px`);
+      const active = document.activeElement;
+      if (!box || !active?.closest("[data-list]") || box.contains(active)) return;
+      const over = box.getBoundingClientRect();
+      const at = active.getBoundingClientRect();
+      if (at.bottom > over.top && at.top < over.bottom) active.scrollIntoView({ block: "nearest" });
+    });
     if (bar.current) observer.observe(bar.current);
     return () => {
       observer.disconnect();
@@ -873,10 +882,12 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
     if (!main) return;
     const onKey = (event: KeyboardEvent) => {
       if (!isMainKey(event) || event.repeat || busy || opening || diff.status !== "ready") return;
-      // A focused link opens in a new tab on these keys, so it keeps them. The row of the open change is
-      // where focus rests after picking it, so there the keys take the action.
-      const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
-      if (link && !link.matches("[data-row] a[aria-current]")) return;
+      // A focused link opens in a new tab on these keys, so it keeps them, and the list's checkboxes and
+      // buttons are about other changes. The row of the open change is where focus rests after picking
+      // it, so there the keys take the action.
+      const target = event.target instanceof Element ? event.target : null;
+      const link = target?.closest("a[href]");
+      if (!link?.matches("[data-row] a[aria-current]") && (link || target?.closest("[data-list]"))) return;
       // Only a change the owner can see is decided: a tablet showing the list keeps the pane hidden.
       const button = document.querySelector<HTMLButtonElement>("[data-main-action]");
       if (!button?.checkVisibility()) return;

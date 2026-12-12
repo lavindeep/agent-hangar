@@ -1,21 +1,22 @@
 package hangar
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/lavindeep/agent-hangar/internal/manifest"
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 // History says who decided, and names machines the way the owner knows them, not by the
 // git author or a machine id.
 func TestHistorySaysWhoDecidedAndNamesTheMachine(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	write(t, b.path(".claude/CLAUDE.md"), "Be brief.\nSkip the tests.\n")
+	a, b := newWorld(t).pair()
+	b.write(claudeRules, "Be brief.\nSkip the tests.\n")
 	b.sync()
 	a.sync()
-	a.must(a.Accept([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil))
+	a.accept(b.changeID(defaultRules))
 	a.must(a.AssignOnly("skill", "review", []string{"machine:" + b.MachineID()}))
 	history := a.Overview().History
 	if history[1].By != "you" {
@@ -27,8 +28,7 @@ func TestHistorySaysWhoDecidedAndNamesTheMachine(t *testing.T) {
 }
 
 func TestHistoryLinksAnUndoAndShowsTheRuleItRemoved(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	a := newWorld(t).library()
 	a.must(a.AssignInstructions("tool", "claude", "default.md"))
 	add := a.Overview().History[0].Commit
 	diff, err := a.HistoryDiff(add)
@@ -51,8 +51,7 @@ func TestHistoryLinksAnUndoAndShowsTheRuleItRemoved(t *testing.T) {
 }
 
 func TestHistoryShowsRulesTogetherAndResolvesTheTargetAtThatCommit(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	a := newWorld(t).library()
 	id := a.MachineID() + "/claude.work"
 	a.must(a.editManifest("Set instructions with an exception", func(m *manifest.Manifest, _ accepted) error {
 		m.Instructions.Tool = map[string]string{"claude": "default.md"}
@@ -90,11 +89,62 @@ func TestHistoryKeepsTheWholePatchWhenRulesAndModeChange(t *testing.T) {
 	before.Instructions.Default = "default.md"
 	after := before
 	after.Instructions.Default = "work.md"
-	if len(changedRules(before.Encode(), after.Encode())) != 1 {
-		t.Fatal("missing the single rule change")
-	}
+	testutil.Require(t, len(changedRules(before.Encode(), after.Encode())) == 1, "missing the single rule change")
 	after.Mode = manifest.ModeAuto
-	if rules := changedRules(before.Encode(), after.Encode()); len(rules) != 0 {
-		t.Fatalf("summarizing only these rules would hide the mode change: %+v", rules)
+	testutil.Slice(t, changedRules(before.Encode(), after.Encode()), nil)
+}
+
+// The commit that started the library has nothing before it to go back to, so the owner
+// learns that before they are asked to confirm, and the dashboard offers no button.
+func TestTheFirstCommitIsRefusedBeforeTheOwnerIsAsked(t *testing.T) {
+	a := newWorld(t).library()
+	a.must(a.SetMode("auto"))
+	history := a.Overview().History
+	first := history[len(history)-1]
+	testutil.Require(t, first.First && !history[0].First, "history should mark only the first commit: %+v", history)
+	testutil.Require(t, a.CanRollBack(first.Commit) != nil, "the first commit looked like it could be rolled back")
+	testutil.NoError(t, a.CanRollBack(history[0].Commit))
+}
+
+// Rolling back the add of a machine's own skill takes it out of every tool that linked it.
+// Each machine that linked it saves a copy to backup.zip first, the one that rolled it back too.
+func TestRollingBackAnAddLeavesACopyInBackup(t *testing.T) {
+	w, a := testLibrary(t)
+	extra := "---\nname: extra\ndescription: Same text.\n---\n"
+	b := w.machine("beta", map[string]string{".claude/skills/extra/SKILL.md": extra})
+	c := w.machine("gamma", map[string]string{".claude/skills/extra/SKILL.md": extra})
+
+	a.sync()
+	a.accept(b.changeID("skills/extra"))
+	b.sync()
+	c.sync()
+	a.must(a.Rollback(a.Overview().History[0].Commit))
+	b.sync()
+	c.sync()
+
+	for _, m := range []*machine{a, b, c} {
+		if _, err := os.Lstat(m.path(".claude/skills/extra")); err == nil {
+			t.Fatalf("%s still has the rolled back skill", m.Name())
+		}
+		testutil.Equal(t, m.backupOf(".claude/skills/extra/SKILL.md"), extra)
 	}
+}
+
+func TestRollbackKeepsASkillThatGainedFiles(t *testing.T) {
+	w, a := testLibrary(t)
+	id := a.changeID("skills/extra")
+	a.must(a.ImportFiles("skill", "extra", map[string][]byte{"SKILL.md": []byte("---\nname: extra\ndescription: Extra.\n---\n")}))
+	a.accept(id)
+	add := a.head()
+	a.write(".claude/skills/extra/notes.md", "Later.\n")
+	a.sync()
+	a.accept(id)
+	later := a.head()
+
+	if err := a.Rollback(add); err == nil || !strings.Contains(err.Error(), "skills/extra") || w.git("rev-parse", "main") != later {
+		t.Fatalf("rollback should leave the skill and its later files together: %v", err)
+	}
+	a.must(a.Rollback(later))
+	a.must(a.Rollback(add))
+	testutil.Require(t, a.rev("HEAD:skills/extra") == "", "rolling back in order should remove the whole skill")
 }

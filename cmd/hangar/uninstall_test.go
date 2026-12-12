@@ -11,26 +11,21 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/api"
 	"github.com/lavindeep/agent-hangar/internal/hangar"
 	"github.com/lavindeep/agent-hangar/internal/server"
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestUninstallLeavesOnlyTheLockFiles(t *testing.T) {
 	env := hangar.Env{Home: t.TempDir(), Dir: t.TempDir()}
 	write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"old"}`)
 	d, err := hangar.Open(env)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, path := range []string{configPath(env), configPath(env) + ".tmp", servePortPath(env), listedPath(env)} {
-		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
 	}
 	synctest.Test(t, func(t *testing.T) {
 		cleanup := func() (func(), error) { return removeOwnFiles(env) }
 		unlock, err := lockConfig(env)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_, err = d.UninstallWith(false, nil, cleanup)
 		if err == nil || d.CheckSetup() != nil {
 			unlock()
@@ -42,13 +37,9 @@ func TestUninstallLeavesOnlyTheLockFiles(t *testing.T) {
 			done <- err
 		}()
 		synctest.Wait()
-		if read(t, configPath(env)) != "x" {
-			t.Error("cleanup removed the config while a writer held its lock")
-		}
+		testutil.Check(t, read(t, configPath(env)) == "x", "cleanup removed the config while a writer held its lock")
 		unlock()
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, <-done)
 		if err := changePairing(env, d, func(*server.Pairing) error { return nil }); !errors.Is(err, hangar.ErrNotSetUp) {
 			t.Fatalf("the old dashboard missed removal: %v", err)
 		}
@@ -60,76 +51,39 @@ func TestUninstallLeavesOnlyTheLockFiles(t *testing.T) {
 
 func TestCleanupReportsFileRemovalErrorsAndReleasesTheLock(t *testing.T) {
 	env := hangar.Env{Dir: t.TempDir()}
-	if err := os.Mkdir(configPath(env), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(configPath(env), 0o700))
 	write(t, filepath.Join(configPath(env), "keep"), "x")
 	synctest.Test(t, func(t *testing.T) {
 		_, err := removeOwnFiles(env)
 		var failure *os.PathError
-		if !errors.As(err, &failure) || failure.Path != configPath(env) {
-			t.Fatalf("expected a failure removing config.json, got %v", err)
-		}
+		testutil.Require(t, errors.As(err, &failure) && failure.Path == configPath(env), "expected a failure removing config.json, got %v", err)
 		unlock, err := lockConfig(env)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		unlock()
 	})
 }
 
-func TestServeRecordsItsPortDuringSyncAndRechecksAfterCleanup(t *testing.T) {
-	env, d := configSetup(t)
-	synctest.Test(t, func(t *testing.T) {
-		if err := d.WithSetupLock(func() error { return recordServePort(env, d, 8080, io.Discard) }); err != nil {
-			t.Fatal(err)
-		}
-		if got := read(t, servePortPath(env)); got != "8080" {
-			t.Fatalf("serve recorded port %q during sync", got)
-		}
-		unlock, err := removeOwnFiles(env)
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() { done <- recordServePort(env, d, 8081, io.Discard) }()
-		synctest.Wait()
-		write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"new"}`)
-		unlock()
-		if err := <-done; err == nil {
-			t.Fatal("the old dashboard recorded its port after cleanup")
-		}
-		if _, err := os.Stat(servePortPath(env)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("the old port came back: %v", err)
-		}
-	})
-}
-
-func TestChangesListsDuringSyncAndRechecksAfterCleanup(t *testing.T) {
+func TestPortAndListWritesDuringSyncRecheckIdentityAfterCleanup(t *testing.T) {
 	env, d := configSetup(t)
 	overview := api.Overview{Changes: []api.Change{{ID: "edit", Version: "v1"}}}
 	list := func() error { return changes(env, d, overview) }
 	synctest.Test(t, func(t *testing.T) {
-		if err := d.WithSetupLock(list); err != nil {
-			t.Fatal(err)
-		}
-		if rows := listedRows(env); len(rows) != 1 || rows[0] != (listedRow{ID: "edit", Version: "v1"}) {
-			t.Fatalf("wrong list during sync: %v", rows)
-		}
+		testutil.NoError(t, d.WithSetupLock(func() error { return recordServePort(env, d, 8080, io.Discard) }))
+		testutil.NoError(t, d.WithSetupLock(list))
+		testutil.Equal(t, read(t, servePortPath(env)), "8080")
+		testutil.Slice(t, listedRows(env), []listedRow{{ID: "edit", Version: "v1"}})
+
 		unlock, err := removeOwnFiles(env)
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() { done <- list() }()
+		testutil.NoError(t, err)
+		port, rows := make(chan error, 1), make(chan error, 1)
+		go func() { port <- recordServePort(env, d, 8081, io.Discard) }()
+		go func() { rows <- list() }()
 		synctest.Wait()
 		write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"new"}`)
 		unlock()
-		if err := <-done; err == nil {
-			t.Fatal("the old setup listed its changes after cleanup")
-		}
-		if _, err := os.Stat(listedPath(env)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("the old list came back: %v", err)
-		}
+		testutil.Check(t, <-port != nil, "the old dashboard recorded its port after cleanup")
+		testutil.Check(t, <-rows != nil, "the old setup listed its changes after cleanup")
+		testutil.Missing(t, servePortPath(env))
+		testutil.Missing(t, listedPath(env))
 	})
 }

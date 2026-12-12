@@ -12,25 +12,21 @@ import (
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func write(t *testing.T, path, content string) string {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	testutil.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	return path
 }
 
 func read(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return string(data)
 }
 
@@ -54,24 +50,16 @@ func TestLinkLeavesAFileWithItsOwnContentAlone(t *testing.T) {
 	p := placer(t)
 	source := write(t, filepath.Join(p.Library, "instructions", "default.md"), "library\n")
 	dest := write(t, filepath.Join(p.Home, ".claude", "CLAUDE.md"), "mine\n")
-	if p.Inspect(dest, source) != Differs {
-		t.Fatal("a file with its own content should read as Differs")
-	}
+	testutil.Require(t, p.Inspect(dest, source) == Differs, "a file with its own content should read as Differs")
 	if err := p.Link(dest, source); err == nil || read(t, dest) != "mine\n" {
 		t.Fatal("Link replaced a file that had its own content")
 	}
 
 	// Replace is the owner's explicit choice, and it saves the file first.
-	if err := p.Replace(dest, source); err != nil {
-		t.Fatal(err)
-	}
-	if p.Inspect(dest, source) != Linked || read(t, dest) != "library\n" {
-		t.Fatal("Replace should leave a link to the library's file")
-	}
+	testutil.NoError(t, p.Replace(dest, source))
+	testutil.Require(t, p.Inspect(dest, source) == Linked && read(t, dest) == "library\n", "Replace should leave a link to the library's file")
 	archive, err := zip.OpenReader(p.Backup)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer archive.Close()
 	if len(archive.File) != 1 || archive.File[0].Name != ".claude/CLAUDE.md" {
 		t.Fatalf("the replaced file should be the one backup entry, got %d entries", len(archive.File))
@@ -91,30 +79,22 @@ func TestLinkTakesOverAnIdenticalCopyAndLeavesForeignLinks(t *testing.T) {
 	}
 	// What the comparison skipped is in the backup, not gone.
 	archive, err := zip.OpenReader(p.Backup)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	saved := false
 	for _, file := range archive.File {
 		saved = saved || file.Name == ".claude/skills/review/.DS_Store"
 	}
 	archive.Close()
-	if !saved {
-		t.Fatal("the copy's extra file was deleted without a backup")
-	}
+	testutil.Require(t, saved, "the copy's extra file was deleted without a backup")
 
 	elsewhere := write(t, filepath.Join(p.Home, "dotfiles", "SKILL.md"), "y\n")
 	foreign := filepath.Join(p.Home, ".codex", "skills", "review")
 	os.MkdirAll(filepath.Dir(foreign), 0o755)
-	if err := os.Symlink(filepath.Dir(elsewhere), foreign); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Symlink(filepath.Dir(elsewhere), foreign))
 	if p.Inspect(foreign, skill) != Foreign || p.Link(foreign, skill) == nil {
 		t.Fatal("a link to somewhere else isn't Agent Hangar's to replace")
 	}
-	if removed := p.Prune(filepath.Dir(foreign), map[string]bool{}); len(removed) != 0 {
-		t.Fatalf("Prune removed a link Agent Hangar didn't make: %v", removed)
-	}
+	testutil.Slice(t, p.Prune(filepath.Dir(foreign), map[string]bool{}), nil)
 	if removed := p.Prune(filepath.Dir(copyDest), map[string]bool{}); len(removed) != 1 {
 		t.Fatalf("Prune should remove Agent Hangar's own link once it isn't wanted, got %v", removed)
 	}
@@ -131,16 +111,12 @@ func TestJSONSetsItsKeysAndKeepsTheRestInOrder(t *testing.T) {
 	}
 	got := read(t, path)
 	want := "{\n  \"zebra\": 1,\n  \"theme\": \"dark\",\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(ls)\"\n    ],\n    \"defaultMode\": \"plan\"\n  },\n  \"apple\": \"<b>&\"\n}\n"
-	if got != want {
-		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
-	}
+	testutil.Require(t, got == want, "got:\n%s\nwant:\n%s", got, want)
 
 	// A second run changes nothing and writes nothing.
 	s = Settings{Placer: p}
 	s.Claude(path, []byte(`{"theme": "dark"}`), nil)
-	if len(s.Changed) != 0 {
-		t.Fatal("an unchanged settings file was written again")
-	}
+	testutil.Require(t, len(s.Changed) == 0, "an unchanged settings file was written again")
 
 	broken := write(t, filepath.Join(p.Home, ".claude", "broken.json"), "{not json")
 	s.Claude(broken, []byte(`{"theme": "dark"}`), nil)
@@ -160,9 +136,7 @@ func TestTOMLSetsKeysAndKeepsCommentsAndOtherTables(t *testing.T) {
 	}
 	got := read(t, path)
 	for _, want := range []string{"model = \"gpt\" # mine", "memories = false", "web = true", "[projects.'C:\\Users\\me']", "[memories]\nuse_memories = false"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("missing %q in:\n%s", want, got)
-		}
+		testutil.Require(t, strings.Contains(got, want), "missing %q in:\n%s", want, got)
 	}
 	var parsed map[string]any
 	if err := toml.Unmarshal([]byte(got), &parsed); err != nil || parsed["approval"] != "never" {
@@ -189,19 +163,13 @@ func TestHooksKeepTheOwnersHooksAndReplaceOutdatedHangarOnes(t *testing.T) {
 	s.Claude(path, nil, hooks("/new/hangar"))
 	got := read(t, path)
 	for _, want := range []string{"echo mine", "echo also mine", "echo done", `/new/hangar\" hook guard`, `/new/hangar\" hook session-start`} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("missing %q in:\n%s", want, got)
-		}
+		testutil.Require(t, strings.Contains(got, want), "missing %q in:\n%s", want, got)
 	}
-	if strings.Contains(got, "/old/hangar") {
-		t.Fatalf("the outdated Agent Hangar hook is still there:\n%s", got)
-	}
+	testutil.Require(t, !strings.Contains(got, "/old/hangar"), "the outdated Agent Hangar hook is still there:\n%s", got)
 
 	s = Settings{Placer: p}
 	s.Claude(path, nil, hooks("/new/hangar"))
-	if len(s.Changed) != 0 {
-		t.Fatal("installing the same hooks twice rewrote the file")
-	}
+	testutil.Require(t, len(s.Changed) == 0, "installing the same hooks twice rewrote the file")
 }
 
 func TestCodexHooksAreRecordedAsTrustedAtTheirPositions(t *testing.T) {
@@ -222,9 +190,7 @@ func TestCodexHooksAreRecordedAsTrustedAtTheirPositions(t *testing.T) {
 			} `toml:"state"`
 		} `toml:"hooks"`
 	}
-	if err := toml.Unmarshal([]byte(read(t, configPath)), &config); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, toml.Unmarshal([]byte(read(t, configPath)), &config))
 	// Agent Hangar's session hook sits after the owner's, at index 1. Its guard is alone, at 0.
 	session := config.Hooks.State[hooksPath+":session_start:1:0"]
 	guard := config.Hooks.State[hooksPath+":pre_tool_use:0:0"]
@@ -269,12 +235,8 @@ func TestRemovingCodexHooksCarriesTheOwnersTrustToItsNewPosition(t *testing.T) {
 			} `toml:"state"`
 		} `toml:"hooks"`
 	}
-	if err := toml.Unmarshal([]byte(read(t, configPath)), &config); err != nil {
-		t.Fatal(err)
-	}
-	if got := config.Hooks.State[key+"0:0"].TrustedHash; got != "sha256:mine" {
-		t.Fatalf("the owner's hook moved to position 0 and should keep its trust there, got %q", got)
-	}
+	testutil.NoError(t, toml.Unmarshal([]byte(read(t, configPath)), &config))
+	testutil.Equal(t, config.Hooks.State[key+"0:0"].TrustedHash, "sha256:mine")
 }
 
 func TestRemovingCodexHooksLeavesHooksAloneWhenConfigCantBeRead(t *testing.T) {
@@ -287,9 +249,7 @@ func TestRemovingCodexHooksLeavesHooksAloneWhenConfigCantBeRead(t *testing.T) {
 		{"hooks": [{"type": "command", "command": "echo mine"}]}]}}`
 	hooksPath := write(t, filepath.Join(p.Home, ".codex", "hooks.json"), original)
 	configPath := write(t, filepath.Join(p.Home, ".codex", "config.toml"), "")
-	if err := os.Chmod(configPath, 0); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Chmod(configPath, 0))
 	s := Settings{Placer: p}
 	s.RemoveCodexHooks(hooksPath, configPath)
 	if len(s.Problems) != 1 || read(t, hooksPath) != original {
@@ -301,12 +261,8 @@ func TestFailedLinkCreationLeavesTheOwnersCopyInPlace(t *testing.T) {
 	p := placer(t)
 	dest := write(t, filepath.Join(p.Home, ".claude", "CLAUDE.md"), "mine\n")
 	// A NUL makes symlink creation fail even on a machine that supports links.
-	if err := p.Replace(dest, p.Library+"\x00"); err == nil {
-		t.Fatal("expected link creation to fail")
-	}
-	if got := read(t, dest); got != "mine\n" {
-		t.Fatalf("the tool lost its instructions: %q", got)
-	}
+	testutil.Require(t, p.Replace(dest, p.Library+"\x00") != nil, "expected link creation to fail")
+	testutil.Equal(t, read(t, dest), "mine\n")
 }
 
 func TestLinkOnlyTreatsLFAndCRLFAsEqualInText(t *testing.T) {
@@ -322,9 +278,7 @@ func TestLinkOnlyTreatsLFAndCRLFAsEqualInText(t *testing.T) {
 	} {
 		write(t, filepath.Join(source, "data.txt"), pair[0])
 		write(t, filepath.Join(dest, "data.txt"), pair[1])
-		if p.Inspect(dest, source) != Differs {
-			t.Errorf("a real difference in data should keep the skill separate: %q", pair)
-		}
+		testutil.Check(t, p.Inspect(dest, source) == Differs, "a real difference in data should keep the skill separate: %q", pair)
 	}
 	write(t, filepath.Join(source, "data.txt"), "line\r\n")
 	write(t, filepath.Join(dest, "data.txt"), "line\n")
@@ -340,20 +294,14 @@ func TestLineEndingsCountInBinaryAssetsAndExecutableSkills(t *testing.T) {
 	const pgm = "P5\n3 1\n255\n"
 	write(t, filepath.Join(src, "grid.pgm"), pgm+"\n\r\n")
 	write(t, filepath.Join(dst, "grid.pgm"), pgm+"\r\n\n")
-	if SameContent(src, dst) {
-		t.Error("different pixels should never count as a text match")
-	}
+	testutil.Check(t, !SameContent(src, dst), "different pixels should never count as a text match")
 	lib := write(t, filepath.Join(src, "scripts", "run.sh"), "#!/bin/sh\r\n")
 	local := write(t, filepath.Join(dst, "scripts", "run.sh"), "#!/bin/sh\n")
-	if p.Inspect(local, lib) != Differs {
-		t.Error("a shell may read a carriage return as part of a command")
-	}
+	testutil.Check(t, p.Inspect(local, lib) == Differs, "a shell may read a carriage return as part of a command")
 	if runtime.GOOS != "windows" {
 		for dir, ending := range map[string]string{src: "\r\n", dst: "\n"} {
 			py := write(t, filepath.Join(dir, "scripts", "tool.py"), "#!/usr/bin/python3"+ending)
-			if err := os.Chmod(py, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.Chmod(py, 0o755))
 		}
 		if SameContent(filepath.Join(dst, "scripts", "tool.py"), filepath.Join(src, "scripts", "tool.py")) {
 			t.Error("a carriage return changes the interpreter a script needs")

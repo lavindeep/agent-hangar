@@ -1,22 +1,21 @@
 package hangar
 
 import (
-	"archive/zip"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 // A machine's copy of a library skill that differs only by its installed packages becomes a
 // link, and the packages move into the library's folder so the tool still finds them. Each
 // copy is saved to backup.zip first, so nothing lives only in the clone. None of it is a change.
 func TestJoiningKeepsASkillsInstalledPackages(t *testing.T) {
-	w := newWorld(t)
-	w.library()
+	w := newWorld(t).seedLibrary()
 	b := w.machine("beta", map[string]string{
-		".claude/skills/review/SKILL.md":                  skill,
+		claudeEntry: skill,
 		".claude/skills/review/node_modules/pkg/index.js": "claude\n",
 		".claude/skills/review/.git/HEAD":                 "ref: refs/heads/main\n",
 		".claude/skills/review/runtime/node_modules/x.js": "runtime\n",
@@ -26,38 +25,14 @@ func TestJoiningKeepsASkillsInstalledPackages(t *testing.T) {
 	})
 	reached := map[string]bool{}
 	for _, tool := range []string{".claude", ".codex"} {
-		if !b.isLink(tool + "/skills/review") {
-			t.Fatalf("%s/skills/review should be a link to the library", tool)
-		}
+		testutil.Require(t, b.isLink(tool+"/skills/review"), "%s/skills/review should be a link to the library", tool)
 		reached[b.read(tool+"/skills/review/node_modules/pkg/index.js")] = true
 	}
-	if got := b.read(".claude/skills/review/runtime/node_modules/x.js"); got != "runtime\n" {
-		t.Fatalf("node_modules in a folder the library lacks should move too, got %q", got)
-	}
-	if got := b.read(".claude/skills/review/.venv/pyvenv.cfg"); got != "home = /usr/bin\n" {
-		t.Fatalf("the skill's .venv should move along, got %q", got)
-	}
-	if len(reached) != 1 {
-		t.Fatalf("both tools should reach the one node_modules in the library, got %v", reached)
-	}
-	if _, err := os.Lstat(filepath.Join(b.Folder(), "skills", "review", ".git")); !os.IsNotExist(err) {
-		t.Fatalf(".git moved into the library: %v", err)
-	}
-	archive, err := zip.OpenReader(filepath.Join(b.env.Dir, "backup.zip"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer archive.Close()
-	saved := map[string]string{}
-	for _, file := range archive.File {
-		reader, err := file.Open()
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, _ := io.ReadAll(reader)
-		reader.Close()
-		saved[file.Name] = string(data)
-	}
+	testutil.Equal(t, b.read(".claude/skills/review/runtime/node_modules/x.js"), "runtime\n")
+	testutil.Equal(t, b.read(".claude/skills/review/.venv/pyvenv.cfg"), "home = /usr/bin\n")
+	testutil.Require(t, len(reached) == 1, "both tools should reach the one node_modules in the library, got %v", reached)
+	testutil.Missing(t, b.libraryPath("skills/review/.git"))
+	saved := b.backupFiles()
 	for name, want := range map[string]string{
 		".claude/skills/review/.git/HEAD":                 "ref: refs/heads/main\n",
 		".claude/skills/review/node_modules/pkg/index.js": "claude\n",
@@ -68,18 +43,15 @@ func TestJoiningKeepsASkillsInstalledPackages(t *testing.T) {
 		}
 	}
 	b.sync()
-	if changes := b.changes(); len(changes) != 0 {
-		t.Fatalf("installed packages in the library's folder shouldn't be a change: %+v", changes)
-	}
+	b.noChanges()
 }
 
 // When the backup fails, the copy is left exactly as it was, packages included.
 func TestAFailedBackupLeavesTheInstalledPackagesInPlace(t *testing.T) {
-	w := newWorld(t)
-	w.library()
+	w := newWorld(t).seedLibrary()
 	write(t, filepath.Join(w.root, "beta", "hangar", "backup.zip"), "not a zip")
 	b := w.machine("beta", map[string]string{
-		".claude/skills/review/SKILL.md":                  skill,
+		claudeEntry: skill,
 		".claude/skills/review/node_modules/pkg/index.js": "claude\n",
 	})
 	if b.isLink(".claude/skills/review") || b.read(".claude/skills/review/node_modules/pkg/index.js") != "claude\n" {
@@ -89,13 +61,11 @@ func TestAFailedBackupLeavesTheInstalledPackagesInPlace(t *testing.T) {
 
 // A found skill is offered without its Python environment, so adding it doesn't upload one.
 func TestAFoundSkillIsOfferedWithoutItsPythonEnvironment(t *testing.T) {
-	w := newWorld(t)
-	w.library()
-	b := w.machine("beta", map[string]string{
+	b := newWorld(t).machine("beta", map[string]string{
 		".claude/skills/notes/SKILL.md":         "---\nname: notes\ndescription: Take notes.\n---\n\nWrite it down.\n",
 		".claude/skills/notes/.venv/pyvenv.cfg": "home = /usr/bin\n",
 	})
-	id := ChangeID(b.MachineID(), "skills/notes")
+	id := b.changeID("skills/notes")
 	change, found := b.changes()[id]
 	if !found {
 		t.Fatalf("the notes skill should be offered: %+v", b.changes())
@@ -105,8 +75,8 @@ func TestAFoundSkillIsOfferedWithoutItsPythonEnvironment(t *testing.T) {
 			t.Fatalf("the offer holds the Python environment: %+v", change.Files)
 		}
 	}
-	b.must(b.Accept([]string{id}, nil))
-	if tree := run(t, b.Folder(), "git", "ls-tree", "-r", "--name-only", "HEAD", "--", "skills/notes"); strings.Contains(tree, ".venv") {
+	b.accept(id)
+	if tree := b.git("ls-tree", "-r", "--name-only", "HEAD", "--", "skills/notes"); strings.Contains(tree, ".venv") {
 		t.Fatalf("adding the skill committed its Python environment:\n%s", tree)
 	}
 }
@@ -114,15 +84,14 @@ func TestAFoundSkillIsOfferedWithoutItsPythonEnvironment(t *testing.T) {
 // A clone made before a clutter name was added gets the new rule before anything is
 // staged, so accepting an edit right after an upgrade doesn't commit the .venv beside it.
 func TestAnOlderClonesExcludeFileGainsNewClutterRules(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	exclude := filepath.Join(a.Folder(), ".git", "info", "exclude")
+	a := newWorld(t).library()
+	exclude := a.libraryPath(".git/info/exclude")
 	owner := "# Ignore .venv/ locally\r\nscratch/\r\n .venv/\n"
 	write(t, exclude, owner+".DS_Store\nThumbs.db\ndesktop.ini\n__pycache__/\nnode_modules/\n*.pyc\n")
-	write(t, a.path(".claude/skills/review/.venv/pyvenv.cfg"), "home = /usr/bin\n")
-	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"\nRead the tests too.\n")
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
-	if tree := run(t, a.Folder(), "git", "ls-tree", "-r", "--name-only", "HEAD", "--", "skills/review"); strings.Contains(tree, ".venv") || !strings.Contains(tree, "SKILL.md") {
+	a.write(".claude/skills/review/.venv/pyvenv.cfg", "home = /usr/bin\n")
+	a.write(claudeEntry, skill+"\nRead the tests too.\n")
+	a.accept(a.changeID(reviewDir))
+	if tree := a.git("ls-tree", "-r", "--name-only", "HEAD", "--", reviewDir); strings.Contains(tree, ".venv") || !strings.Contains(tree, "SKILL.md") {
 		t.Fatalf("the accepted edit should hold SKILL.md and no .venv:\n%s", tree)
 	}
 	data, _ := os.ReadFile(exclude)

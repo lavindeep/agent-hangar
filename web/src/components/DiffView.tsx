@@ -2,50 +2,14 @@ import { ChevronRight, RotateCw } from "lucide-react";
 import { useMemo } from "react";
 import type { Diff, DiffFile } from "../api/types";
 import type { Loaded } from "../lib/hangar";
+import { patchLines } from "../lib/patch";
 import { Button, cx } from "./ui";
-
-type Line =
-  | { kind: "hunk"; start: number; section: string }
-  | { kind: "note"; text: string }
-  | { kind: "context"; old: number; new: number; text: string }
-  | { kind: "add"; new: number; text: string }
-  | { kind: "del"; old: number; text: string };
-
-const hunkHeader = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/;
-
-/** Turns unified diff hunks into numbered lines. */
-function parsePatch(patch: string): Line[] {
-  const raw = patch.split("\n");
-  if (raw.at(-1) === "") raw.pop();
-  let oldNo = 0;
-  let newNo = 0;
-  return raw.map((line): Line => {
-    const header = hunkHeader.exec(line);
-    if (header) {
-      oldNo = Number(header[1]);
-      newNo = Number(header[2]);
-      // A deleted file's hunk ends at new line 0, so it is placed by its old lines.
-      return { kind: "hunk", start: newNo || oldNo, section: header[3] ?? "" };
-    }
-    const text = line.slice(1);
-    switch (line.charAt(0)) {
-      case "+":
-        return { kind: "add", new: newNo++, text };
-      case "-":
-        return { kind: "del", old: oldNo++, text };
-      case "\\":
-        return { kind: "note", text: text.trim() };
-      default:
-        return { kind: "context", old: oldNo++, new: newNo++, text };
-    }
-  });
-}
 
 const signs = { add: "+", del: "−", context: "" };
 const number = "w-[3ch] select-none px-1 text-right align-top whitespace-nowrap text-faint tabular-nums sm:w-[4.5ch] sm:px-2";
 
 function FileDiff({ file }: { file: DiffFile }) {
-  const lines = useMemo(() => parsePatch(file.patch), [file.patch]);
+  const lines = useMemo(() => Array.from(patchLines(file.patch)), [file.patch]);
   const added = lines.filter((line) => line.kind === "add").length;
   const removed = lines.filter((line) => line.kind === "del").length;
   const slash = file.path.lastIndexOf("/");

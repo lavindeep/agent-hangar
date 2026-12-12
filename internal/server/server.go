@@ -270,18 +270,14 @@ func (s *Server) Handler() http.Handler {
 		Head     string            `json:"head"`
 	}
 	postDecision := func(pattern string, decide func(decision) error) {
-		post(pattern, func(r *http.Request) error {
-			var body decision
-			if err := decode(r, &body); err != nil {
-				return err
-			}
+		post(pattern, withBody(func(body decision) error {
 			for _, id := range body.IDs {
 				if body.Versions[id] == "" {
 					return errors.New("refresh the dashboard and review these changes again")
 				}
 			}
 			return decide(body)
-		})
+		}))
 	}
 	postDecision("/api/changes/accept", func(b decision) error {
 		return s.d.AcceptAt(b.Head, b.IDs, b.Versions, false)
@@ -291,60 +287,27 @@ func (s *Server) Handler() http.Handler {
 	})
 	postDecision("/api/changes/discard", func(b decision) error { return s.d.Discard(b.IDs, b.Versions) })
 	postDecision("/api/changes/keep-local", func(b decision) error { return s.d.KeepLocal(b.IDs, b.Versions) })
-	post("/api/changes/offer", func(r *http.Request) error {
-		var body struct {
-			Machine string `json:"machine"`
-			Item    string `json:"item"`
-		}
-		if err := decode(r, &body); err != nil {
-			return err
-		}
-		return s.d.OfferAgain(body.Machine, body.Item)
-	})
-	post("/api/history/rollback", func(r *http.Request) error {
-		var body struct {
-			Head   string `json:"head"`
-			Commit string `json:"commit"`
-		}
-		if err := decode(r, &body); err != nil {
-			return err
-		}
-		return s.d.RollbackAt(body.Head, body.Commit)
-	})
-	post("/api/mode", func(r *http.Request) error {
-		var body struct {
-			Mode string `json:"mode"`
-		}
-		if err := decode(r, &body); err != nil {
-			return err
-		}
-		return s.d.SetMode(body.Mode)
-	})
-	post("/api/assign/instructions", func(r *http.Request) error {
-		var body struct {
-			Scope     string            `json:"scope"`
-			Key       string            `json:"key"`
-			File      string            `json:"file"`
-			Head      string            `json:"head"`
-			Overrides map[string]string `json:"overrides"`
-		}
-		if err := decode(r, &body); err != nil {
-			return err
-		}
-		return s.d.AssignInstructionsAt(body.Head, body.Scope, body.Key, body.File, body.Overrides)
-	})
-	post("/api/assign/only", func(r *http.Request) error {
-		var body struct {
-			Kind string   `json:"kind"`
-			Name string   `json:"name"`
-			Only []string `json:"only"`
-			Head string   `json:"head"`
-		}
-		if err := decode(r, &body); err != nil {
-			return err
-		}
-		return s.d.AssignOnlyAt(body.Head, body.Kind, body.Name, body.Only)
-	})
+	post("/api/changes/offer", withBody(func(b struct{ Machine, Item string }) error {
+		return s.d.OfferAgain(b.Machine, b.Item)
+	}))
+	post("/api/history/rollback", withBody(func(b struct{ Head, Commit string }) error {
+		return s.d.RollbackAt(b.Head, b.Commit)
+	}))
+	post("/api/mode", withBody(func(b struct{ Mode string }) error {
+		return s.d.SetMode(b.Mode)
+	}))
+	post("/api/assign/instructions", withBody(func(b struct {
+		Scope, Key, File, Head string
+		Overrides              map[string]string
+	}) error {
+		return s.d.AssignInstructionsAt(b.Head, b.Scope, b.Key, b.File, b.Overrides)
+	}))
+	post("/api/assign/only", withBody(func(b struct {
+		Kind, Name, Head string
+		Only             []string
+	}) error {
+		return s.d.AssignOnlyAt(b.Head, b.Kind, b.Name, b.Only)
+	}))
 	post("/api/import/files", func(r *http.Request) error {
 		if err := r.ParseMultipartForm(32 << 20); err != nil {
 			return errors.New("the dropped files couldn't be read")
@@ -482,6 +445,16 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request, token string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	io.WriteString(w, page)
+}
+
+func withBody[T any](action func(T) error) func(*http.Request) error {
+	return func(r *http.Request) error {
+		var body T
+		if err := decode(r, &body); err != nil {
+			return err
+		}
+		return action(body)
+	}
 }
 
 func decode(r *http.Request, into any) error {

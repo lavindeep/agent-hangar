@@ -6,6 +6,7 @@ import { DiffView } from "../components/DiffView";
 import { PaneHeader, PaneRow, TwoPane } from "../components/TwoPane";
 import { Button, Confirm, Direction, cx, fieldLook } from "../components/ui";
 import { currentRoute, href, moveOn, noteFollow, useFocusWhenLost, useHangar, useLoaded, useMedia } from "../lib/hangar";
+import { patchLines, reverseFile } from "../lib/patch";
 import { list, machineName, parseSelector, plural, targetLabel, toolNames, type Index } from "../lib/words";
 
 const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
@@ -415,7 +416,7 @@ function ReverseValues({ before, after, action }: { before: string; after: strin
 }
 
 function patchSide() {
-  return { next: NaN, count: 0, places: 0, starts: [] as number[], lines: [] as string[] };
+  return { count: 0, places: 0, starts: [] as number[], lines: [] as string[] };
 }
 
 /** Reversing a patch removes its additions and restores its deletions. Quote separate sections under their own locations. */
@@ -425,33 +426,22 @@ function summarizePatch(patch: string) {
   let previous = "";
   let blocks = 0;
   let quote = true;
-  for (const line of patch.split("\n")) {
-    const sign = line.charAt(0);
-    if (sign === "\\") continue;
-    if (sign === "@") {
-      const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      restore.next = Number(header?.[1]);
-      remove.next = Number(header?.[2]);
+  for (const line of patchLines(patch)) {
+    if (line.kind === "note") continue;
+    if (line.kind !== "add" && line.kind !== "del") {
       previous = "";
       continue;
     }
-    if (sign !== "+" && sign !== "-") {
-      restore.next++;
-      remove.next++;
-      previous = "";
-      continue;
-    }
-    const side = sign === "+" ? remove : restore;
+    const side = line.kind === "add" ? remove : restore;
     if (!previous) blocks++;
-    if (sign !== previous) {
+    if (line.kind !== previous) {
       side.places++;
-      if (side.places <= 3) side.starts.push(side.next);
+      if (side.places <= 3) side.starts.push(line.kind === "add" ? line.new : line.old);
     }
-    previous = sign;
-    side.next++;
+    previous = line.kind;
     side.count++;
-    if (blocks > 1 || side.count > 2 || line.length - 1 > 160) quote = false;
-    if (side.count <= 3 && side.places === 1 && line.length <= 161) side.lines.push(line.slice(1) || "[blank line]");
+    if (blocks > 1 || side.count > 2 || line.text.length > 160) quote = false;
+    if (side.count <= 3 && side.places === 1 && line.text.length <= 160) side.lines.push(line.text || "[blank line]");
   }
   return { remove, restore, blocks, quote };
 }
@@ -487,14 +477,7 @@ function ReverseLines({ patch }: { patch: string }) {
 
 function ReverseFile({ file }: { file: DiffFile }) {
   if (file.path === "hangar.toml" && file.patch) {
-    const reversed: DiffFile = {
-      ...file,
-      status: file.status === "added" ? "deleted" : file.status === "deleted" ? "added" : "modified",
-      mode: file.mode === "+x" ? "-x" : file.mode === "-x" ? "+x" : "",
-      patch: file.patch.replace(/^@@ -([\d,]+) \+([\d,]+) @@/gm, "@@ -$2 +$1 @@")
-        .replace(/^[+-]/gm, (sign) => sign === "+" ? "-" : "+"),
-    };
-    return <DiffView diff={{ status: "ready", value: { files: [reversed] } }} empty="" />;
+    return <DiffView diff={{ status: "ready", value: { files: [reverseFile(file)] } }} empty="" />;
   }
   return (
     <div className="space-y-1 text-sm">

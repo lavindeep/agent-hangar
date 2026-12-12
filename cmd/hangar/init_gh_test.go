@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 // ghStandIn is a GitHub CLI signed in as sam, for the calls hangar init makes. Its repositories
@@ -52,52 +54,23 @@ esac
 func ghMachine(t *testing.T, root, name string) (gh string, hangar func(args ...string) (string, error)) {
 	t.Helper()
 	home := filepath.Join(root, name)
-	for key, value := range map[string]string{
-		"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": filepath.Join(home, ".config"),
-		"HANGAR_DIR": filepath.Join(home, "hangar"), "GIT_CONFIG_NOSYSTEM": "1",
-	} {
-		t.Setenv(key, value)
-	}
+	cliHome(t, home, filepath.Join(home, "hangar"))
 	gh = filepath.Join(root, "gh")
-	bin := filepath.Join(root, "bin")
-	for _, dir := range []string{filepath.Join(gh, "https"), bin} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(gh, "https"), 0o700))
 	if err := os.Symlink("https", filepath.Join(gh, "ssh")); err != nil && !os.IsExist(err) {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(ghStandIn), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fakeCommand(t, "gh", ghStandIn)
 	t.Setenv("GH_STANDIN", gh)
-	// A temporary folder that can't run programs would let the real gh look or create.
-	if found, err := exec.LookPath("gh"); err != nil || found != filepath.Join(bin, "gh") {
-		t.Fatalf("the stand-in gh isn't the one that runs: %s %v", found, err)
-	}
 	return gh, func(args ...string) (string, error) {
 		t.Helper()
-		out, err := os.CreateTemp(root, "out")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer out.Close()
-		stdout := os.Stdout
-		os.Stdout = out
-		defer func() { os.Stdout = stdout }()
-		runErr := run(args)
-		data, _ := os.ReadFile(out.Name())
-		return string(data), runErr
+		return capture(t, args)
 	}
 }
 
 func touch(t *testing.T, path string) {
 	t.Helper()
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, nil, 0o600))
 }
 
 // With the GitHub CLI signed in, the first machine creates the library and every other machine
@@ -110,9 +83,7 @@ func TestInitWithoutAnAddressPutsEveryMachineOnTheSameLibrary(t *testing.T) {
 	gh, alpha := ghMachine(t, root, "alpha")
 	https := filepath.Join(gh, "https", "sam", "agent-hangar-library.git")
 	text, err := alpha("init", "--no-service", "--name", "alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !strings.Contains(text, "Created the private repository sam/agent-hangar-library. On each other machine, run hangar init with the GitHub CLI signed in to sam.\n"+
 		"Using "+https+" for the library, on the GitHub account sam.\n") {
 		t.Errorf("the first init should create the library and name the account and address:\n%s", text)
@@ -139,9 +110,7 @@ func TestInitWithoutAnAddressUsesTheGitHubCLIsProtocol(t *testing.T) {
 	}
 	root := t.TempDir()
 	gh, alpha := ghMachine(t, root, "alpha")
-	if err := os.WriteFile(filepath.Join(gh, "protocol"), []byte("ssh\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(gh, "protocol"), []byte("ssh\n"), 0o600))
 	ssh := filepath.Join(gh, "ssh", "sam", "agent-hangar-library.git")
 	if text, err := alpha("init", "--no-service"); err != nil || !strings.Contains(text, "Using "+ssh+" for the library") {
 		t.Fatalf("init should use the ssh address: %v\n%s", err, text)
@@ -173,9 +142,7 @@ func TestInitWithoutAnAddressStopsWhereTheGitHubCLICantHelp(t *testing.T) {
 	check("offline", "joining your library, run hangar init <address> with the address hangar status prints", "")
 	check("viewfails", "Run hangar init again", "gh auth login")
 	check("broken", "Create an empty private repository yourself", "")
-	if err := exec.Command("git", "init", "--quiet", "--bare", filepath.Join(gh, "https", "sam", "agent-hangar-library.git")).Run(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, exec.Command("git", "init", "--quiet", "--bare", filepath.Join(gh, "https", "sam", "agent-hangar-library.git")).Run())
 	check("public", "Make it private", "")
 	check("moved", "moved to acme/agent-hangar-library", "")
 	// The repository appears between the look and the create, as when two machines race.
@@ -191,18 +158,12 @@ func TestInitWithoutAnAddressOrGhNamesBothWays(t *testing.T) {
 		t.Skip("the folder of programs is built with a symlink")
 	}
 	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	root := t.TempDir()
 	ghMachine(t, root, "alpha")
 	bin := filepath.Join(root, "git only")
-	if err := os.Mkdir(bin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(bin, 0o700))
+	testutil.NoError(t, os.Symlink(git, filepath.Join(bin, "git")))
 	t.Setenv("PATH", bin)
 	if _, err := exec.LookPath("gh"); err == nil {
 		t.Fatal("gh is still on PATH")

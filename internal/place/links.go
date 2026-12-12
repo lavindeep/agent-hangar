@@ -85,14 +85,21 @@ func LinkTarget(path string) string {
 	return filepath.Clean(raw)
 }
 
-func within(path, root string) bool {
+// IsRegular checks the directory entry itself, without following a final link.
+func IsRegular(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// Within checks path components. Resolve links first when their destinations matter.
+func Within(path, root string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // Owns reports whether path is a link into the library, including one that now dangles.
 func (p Placer) Owns(path string) bool {
-	return IsLink(path) && within(LinkTarget(path), p.Library)
+	return IsLink(path) && Within(LinkTarget(path), p.Library)
 }
 
 // Inspect compares dest with the library path source that belongs there.
@@ -106,13 +113,13 @@ func (p Placer) Inspect(dest, source string) State {
 		switch {
 		case target == filepath.Clean(source):
 			return Linked
-		case within(target, p.Library):
+		case Within(target, p.Library):
 			return Owned
 		}
 		return Foreign
 	}
 	if resolved, err := filepath.EvalSymlinks(dest); err == nil {
-		if library, err := filepath.EvalSymlinks(p.Library); err == nil && within(resolved, library) {
+		if library, err := filepath.EvalSymlinks(p.Library); err == nil && Within(resolved, library) {
 			return Inside
 		}
 	}
@@ -159,9 +166,9 @@ func (p Placer) link(dest, source string, replace bool) error {
 
 // Replacement holds a temporary link until every copy in a discard has a backup.
 type Replacement struct {
-	dest, source, next string
-	state              State
-	replace            func() error
+	dest, next string
+	state      State
+	replace    func() error
 }
 
 // PrepareReplace prepares a differing copy without moving it. The caller must
@@ -180,7 +187,7 @@ func (p Placer) prepareLink(dest, source string, state State) (*Replacement, err
 	if err := symlink(source, next); err != nil {
 		return nil, err
 	}
-	r := &Replacement{dest: dest, source: source, next: next, state: state}
+	r := &Replacement{dest: dest, next: next, state: state}
 	if state == Differs || state == SameText || state == Same && holdsUncounted(dest) {
 		check, err := p.SaveEdit(dest, p.backupName(dest), nil)
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 // sharedDashboard is a server whose pairings a test holds in memory. A nil pairing means the
@@ -102,33 +103,31 @@ func TestAnotherDeviceGetsOnlyThePairingPageUntilItPairs(t *testing.T) {
 	}
 
 	// A paired device gets what this machine gets, and still needs the page's token to change anything.
-	if w := d.remote("GET", "/api/missing", "box.tail1234.ts.net", "", cookie); w.Code != http.StatusNotFound {
-		t.Errorf("a paired device should reach the API, got %d %s", w.Code, w.Body)
-	}
+	testutil.CheckEqual(t, d.remote("GET", "/api/missing", "box.tail1234.ts.net", "", cookie).Code, http.StatusNotFound)
 	if page := d.remote("GET", "/", "box.tail1234.ts.net", "", cookie); !strings.Contains(page.Body.String(), d.token) {
 		t.Error("a paired device's page should carry this run's token")
 	}
 	if w := d.remote("POST", "/api/sync", "box.tail1234.ts.net", "", cookie); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "out of date") {
 		t.Errorf("a paired device's POST without the page token should be refused, got %d %s", w.Code, w.Body)
 	}
-	if w := d.remote("GET", "/api/missing", "box.tail1234.ts.net", "", &http.Cookie{Name: deviceCookie, Value: "guess"}); w.Code != http.StatusUnauthorized {
-		t.Errorf("a cookie nobody was given should get 401, got %d", w.Code)
-	}
+	testutil.CheckEqual(t, d.remote("GET", "/api/missing", "box.tail1234.ts.net", "", &http.Cookie{Name: deviceCookie, Value: "guess"}).Code, http.StatusUnauthorized)
 
 	// hangar unpair removes the device from the list.
 	d.pairing.Devices = nil
-	if w := d.remote("GET", "/api/missing", "box.tail1234.ts.net", "", cookie); w.Code != http.StatusUnauthorized {
-		t.Errorf("an unpaired device should get 401 again, got %d", w.Code)
-	}
+	testutil.CheckEqual(t, d.remote("GET", "/api/missing", "box.tail1234.ts.net", "", cookie).Code, http.StatusUnauthorized)
 }
 
 func TestACodeStopsWorkingAfterFiveWrongTriesAndAfterTenMinutes(t *testing.T) {
 	d := newSharedDashboard(&Pairing{})
 	code := d.code()
-	for try := 1; try <= 5; try++ {
-		if w := d.pairWith("AAAA-AAAA"); w.Code != http.StatusForbidden {
-			t.Fatalf("wrong code %d should be refused, got %d", try, w.Code)
+	wrong := func() string {
+		if code[0] == 'A' {
+			return "B" + code[1:]
 		}
+		return "A" + code[1:]
+	}
+	for try := 1; try <= 5; try++ {
+		testutil.Equal(t, d.pairWith(wrong()).Code, http.StatusForbidden)
 	}
 	if w := d.pairWith(code); w.Code != http.StatusForbidden || d.pairing.Code != nil || len(d.pairing.Devices) != 0 {
 		t.Errorf("after five wrong tries the right code should no longer pair, got %d %+v", w.Code, d.pairing)
@@ -137,22 +136,20 @@ func TestACodeStopsWorkingAfterFiveWrongTriesAndAfterTenMinutes(t *testing.T) {
 	// A new code starts a new count, and config.json keeps it, so a restart doesn't reset it.
 	code = d.code()
 	for try := 1; try <= 4; try++ {
-		d.pairWith("AAAA-AAAA")
+		d.pairWith(wrong())
 	}
 	if d.pairing.Code == nil || d.pairing.Code.Wrong != 4 {
 		t.Fatalf("config.json should count four wrong tries: %+v", d.pairing.Code)
 	}
 	restarted := newSharedDashboard(d.pairing)
-	if w := restarted.pairWith("AAAA-AAAA"); w.Code != http.StatusForbidden || d.pairing.Code != nil {
+	if w := restarted.pairWith(wrong()); w.Code != http.StatusForbidden || d.pairing.Code != nil {
 		t.Errorf("the fifth wrong try after a restart should use the code up: %+v", d.pairing.Code)
 	}
 	code = d.code()
 	for try := 1; try <= 4; try++ {
-		d.pairWith("AAAA-AAAA")
+		d.pairWith(wrong())
 	}
-	if w := d.pairWith(code); w.Code != http.StatusOK {
-		t.Errorf("four wrong tries should leave the code working, got %d %s", w.Code, w.Body)
-	}
+	testutil.CheckEqual(t, d.pairWith(code).Code, http.StatusOK)
 
 	code = d.code()
 	d.pairing.Code.Expires = time.Now().Add(-time.Second)
@@ -180,9 +177,7 @@ func TestThisMachineNeedsNoPairingAndOnlyASharedDashboardOffersIt(t *testing.T) 
 		}
 	}
 	// A page on another site calls 127.0.0.1 under its own name. Its browser sends no cookie for that name.
-	if w := direct(shared, "another.example"); w.Code != http.StatusUnauthorized {
-		t.Errorf("another site's name should get 401 from a shared dashboard, got %d", w.Code)
-	}
+	testutil.CheckEqual(t, direct(shared, "another.example").Code, http.StatusUnauthorized)
 	for _, w := range []*httptest.ResponseRecorder{
 		direct(private, "another.example"),
 		private.remote("GET", "/api/missing", "127.0.0.1:4747", ""),
@@ -207,9 +202,7 @@ func TestPairingOnlyCountsAttemptsFromTheDashboard(t *testing.T) {
 	if send("https://other.example", "wrong") != http.StatusForbidden || d.pairing.Code.Wrong != 0 {
 		t.Fatal("another site used a pairing attempt")
 	}
-	if send(dashboard, code) != http.StatusOK {
-		t.Fatal("the pairing page could not use its code")
-	}
+	testutil.Require(t, send(dashboard, code) == http.StatusOK, "the pairing page could not use its code")
 }
 
 func TestDashboardShowsDevicesWithoutPairingSecrets(t *testing.T) {

@@ -14,9 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -311,28 +308,15 @@ func (d *Hangar) survey(l *local) (survey, error) {
 	state := machineState{
 		Version: reportVersion, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
-		Targets: []api.Target{}, Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal, Snapshot: snapshot,
+		Targets: orEmpty(applied.Placements), Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal, Snapshot: snapshot,
 		LeftAlone: applied.LeftAlone,
-	}
-	for _, p := range applied.Placements {
-		t := api.Target{
-			ID: p.Target.ID, Tool: string(p.Target.Layout.Tool), Name: p.Target.Name,
-			Dir: d.placer.Show(p.Target.Dir), Standard: p.Target.Standard,
-			Skills: orEmpty(p.Skills), Agents: orEmpty(p.Agents), Own: orEmpty(p.Own), Kept: orEmpty(p.Kept),
-			BlockedDirs: p.BlockedDirs, BlockedItems: p.BlockedItems, Offerable: p.Offerable,
-		}
-		if p.Instructions != "" {
-			file := p.Instructions
-			t.Instructions = &file
-		}
-		state.Targets = append(state.Targets, t)
 	}
 	return survey{State: state, Library: lib, Snapshot: snapshot, OwnerOnly: applied.OwnerOnly}, nil
 }
 
-func orEmpty(list []string) []string {
+func orEmpty[T any](list []T) []T {
 	if list == nil {
-		return []string{}
+		return []T{}
 	}
 	return list
 }
@@ -366,12 +350,6 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 	if len(lib.Settings) > 0 {
 		head = d.head()
 	}
-	readSettings := func(file string) ([]byte, bool) {
-		if !lib.Settings[file] {
-			return nil, false
-		}
-		return d.show(head, "settings/"+file)
-	}
 	hookFor := func(tool tools.Tool) []place.Hook {
 		if d.env.Exe == "" {
 			return nil
@@ -387,20 +365,22 @@ func (d *Hangar) applySettings(lib accepted, targets []target) []string {
 			{Event: "PreToolUse", Matcher: "Bash|PowerShell", Command: exe + " hook guard --tool " + string(tool), Timeout: 10},
 		}
 	}
+	shared := make(map[tools.Tool][]byte)
 	for _, file := range sortedKeys(lib.Settings) {
-		if file != "claude.json" && file != "codex.toml" {
+		if tool := tools.SettingsTool(file); tool != "" {
+			shared[tool], _ = d.show(head, "settings/"+file)
+		} else {
 			settings.Problems = append(settings.Problems, fmt.Sprintf("settings/%s in the library isn't a file Agent Hangar applies, so no tool gets it. Shared settings go in settings/claude.json or settings/codex.toml.", file))
 		}
 	}
 	for _, t := range targets {
 		hooks := hookFor(t.Layout.Tool)
+		config := filepath.Join(t.Dir, t.Layout.Settings)
 		switch t.Layout.Tool {
 		case tools.Claude:
-			shared, _ := readSettings("claude.json")
-			settings.Claude(filepath.Join(t.Dir, "settings.json"), shared, hooks)
+			settings.Claude(config, shared[tools.Claude], hooks)
 		case tools.Codex:
-			shared, _ := readSettings("codex.toml")
-			settings.Codex(filepath.Join(t.Dir, "hooks.json"), filepath.Join(t.Dir, "config.toml"), shared, hooks)
+			settings.Codex(filepath.Join(t.Dir, "hooks.json"), config, shared[tools.Codex], hooks)
 		case tools.Antigravity:
 			// apply already reports a linked config folder, because the skills folder is in it.
 			path := filepath.Join(t.Dir, "config", "hooks.json")
@@ -429,7 +409,6 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		return nil, err
 	}
 	byItem := map[string]*pendingItem{}
-	var order []string
 	for _, entry := range edits {
 		item := itemOf(entry.Path)
 		if item == "" || hasIgnoredPart(entry.Path) {
@@ -439,7 +418,6 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		if !seen {
 			p = &pendingItem{Item: item, Origin: "edit", InLibrary: d.rev(head+":"+item) != ""}
 			byItem[item] = p
-			order = append(order, item)
 		}
 		p.Files = append(p.Files, api.FileChange{Path: entry.Path, Status: entry.Status})
 	}
@@ -450,26 +428,21 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 			continue
 		}
 		byItem[f.Item] = &pendingItem{Item: f.Item, Origin: "found", InLibrary: f.InLibrary, LiveOn: f.Targets, Next: f.Next, source: f.Source}
-		order = append(order, f.Item)
 	}
-	sort.Strings(order)
 
 	now := d.env.Now()
 	seen := map[string]noticed{}
-	out := make([]pendingItem, 0, len(order))
-	for _, item := range order {
+	out := make([]pendingItem, 0, len(byItem))
+	for _, item := range sortedKeys(byItem) {
 		p := byItem[item]
 		kind, name := kindOf(item)
 		root := d.libraryPath(item)
 		if p.Origin == "found" {
 			root = p.source
 		} else {
-			for _, placement := range applied.Placements {
-				holds := (kind == "instructions" && placement.Instructions == name) ||
-					(kind == "skill" && slices.Contains(placement.Skills, name)) ||
-					(kind == "agent" && slices.Contains(placement.Agents, name))
-				if holds {
-					p.LiveOn = append(p.LiveOn, placement.Target.ID)
+			for _, t := range applied.Placements {
+				if readsItem(t, kind, name) {
+					p.LiveOn = append(p.LiveOn, t.ID)
 				}
 			}
 		}
@@ -487,55 +460,48 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		for _, file := range p.Files {
 			changed[file.Path] = true
 		}
-		p.Checks = []api.Check{}
-		scanned := files
-		if p.Origin == "edit" {
-			scanned = nil
-			for _, file := range files {
-				if changed[file.Path] {
-					scanned = append(scanned, file)
-				}
+		var skillFile []byte
+		var scanned []checks.File
+		for _, file := range files {
+			if file.Path == item+"/SKILL.md" {
+				skillFile = file.Content
 			}
+			if p.Origin == "found" || changed[file.Path] {
+				scanned = append(scanned, file)
+			}
+		}
+		check := func(name string, ok bool, detail string) {
+			p.Checks = append(p.Checks, api.Check{Name: name, OK: ok, Detail: detail})
 		}
 		if reason := checks.Secret(scanned); reason != "" {
 			p.Held = true
-			p.Checks = append(p.Checks, api.Check{Name: "secrets", OK: false,
-				Detail: d.secretWarning(reason)})
+			check("secrets", false, d.secretWarning(reason))
 		} else {
-			p.Checks = append(p.Checks, api.Check{Name: "secrets", OK: true, Detail: "Nothing in it looks like a key or a password."})
+			check("secrets", true, "Nothing in it looks like a key or a password.")
 		}
-		if kind == "skill" && len(files) > 0 {
-			var skillFile []byte
-			for _, file := range files {
-				if file.Path == item+"/SKILL.md" {
-					skillFile = file.Content
+		switch kind {
+		case "skill":
+			if len(files) > 0 {
+				if reason := checks.SkillFormat(skillFile); reason != "" {
+					check("skill-format", false, reason+".")
+				} else {
+					check("skill-format", true, "SKILL.md has a name and a description.")
 				}
 			}
-			if reason := checks.SkillFormat(skillFile); reason != "" {
-				p.Checks = append(p.Checks, api.Check{Name: "skill-format", OK: false, Detail: reason + "."})
-			} else {
-				p.Checks = append(p.Checks, api.Check{Name: "skill-format", OK: true, Detail: "SKILL.md has a name and a description."})
-			}
-		}
-		if kind == "settings" {
-			// The note says why it waits. A file no machine can read is a failure of its own.
-			p.Checks = append(p.Checks, api.Check{Name: "settings", OK: false, Detail: "Shared settings change what agents may do on every machine, so this waits for you in auto mode too."})
+		case "settings":
+			check("settings", false, "Shared settings change what agents may do on every machine, so this waits for you in auto mode too.")
 			for _, file := range files {
 				if reason := checks.SettingsFormat(file.Path, file.Content); reason != "" {
-					p.Checks = append(p.Checks, api.Check{Name: "settings-format", OK: false, Detail: reason + ". Fix it before you accept it."})
+					check("settings-format", false, reason+". Fix it before you accept it.")
 				}
 			}
+		case "manifest":
+			check("manifest", false, manifest.File+" sets the mode and which tools get each file, so this waits for you in auto mode too.")
 		}
-		if kind == "manifest" {
-			p.Checks = append(p.Checks, api.Check{Name: "manifest", OK: false,
-				Detail: manifest.File + " sets the mode and which tools get each file, so this waits for you in auto mode too."})
-		}
-		// An item new to the library with a source record is an import, even when an ignore
-		// rule keeps git from listing the record.
-		record, err := os.Lstat(filepath.Join(root, sourceFile))
-		recorded := err == nil && record.Mode().IsRegular()
-		if p.Origin == "edit" && (changed[item+"/"+sourceFile] || (first.Base == "" && recorded)) {
-			p.Checks = append(p.Checks, api.Check{Name: "import", OK: false, Detail: importNote(filepath.Join(root, sourceFile))})
+		// A new import can have a source record hidden by Git ignore rules.
+		record := filepath.Join(root, sourceFile)
+		if p.Origin == "edit" && (changed[item+"/"+sourceFile] || first.Base == "" && place.IsRegular(record)) {
+			check("import", false, importNote(record))
 		}
 		if p.Origin == "found" && p.Held {
 			for _, file := range files {
@@ -569,37 +535,43 @@ func importNote(path string) string {
 	return fmt.Sprintf("Imported from %s at commit %s. %s", shown, short(source.Commit), waits)
 }
 
-// readFiles reads a file or folder as library paths under item. A missing path reads as
-// no files.
-func readFiles(root, item string) []checks.File {
-	var files []checks.File
+// Local change detection skips unreadable and ignored paths. The snapshot
+// checks the actual committed bytes before any pending content can leave.
+func scanPaths(root string, visit func(string, fs.DirEntry)) {
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if place.Ignored(entry.Name()) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
+		if !place.Ignored(entry.Name()) {
+			visit(path, entry)
+		} else if entry.IsDir() {
+			return filepath.SkipDir
 		}
+		return nil
+	})
+}
+
+// readFiles reads a file or folder as library paths under item. A missing path reads as
+// no files.
+func readFiles(root, item string) []checks.File {
+	var files []checks.File
+	scanPaths(root, func(path string, entry fs.DirEntry) {
 		if !entry.Type().IsRegular() {
-			return nil
+			return
 		}
 		info, err := entry.Info()
 		if err != nil || info.Size() > 2<<20 {
-			return nil
+			return
 		}
 		content, err := os.ReadFile(path)
 		if err != nil {
-			return nil
+			return
 		}
 		name := item
 		if rel, _ := filepath.Rel(root, path); rel != "." {
 			name = item + "/" + filepath.ToSlash(rel)
 		}
 		files = append(files, checks.File{Path: name, Content: content})
-		return nil
 	})
 	return files
 }
@@ -608,31 +580,30 @@ func readFiles(root, item string) []checks.File {
 // leave this machine, and fills in each change's version and files. It returns "" when
 // nothing waits. A held change is left out, so a secret never reaches the repository.
 func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
-	ix, err := d.newIndex(head)
+	commit, err := d.commitOn(head, "waiting changes", machineSignature, func(ix *index) error {
+		for i := range pending {
+			p := &pending[i]
+			if p.Held {
+				p.Comparison = ""
+				p.Version = d.heldVersion(*p)
+				continue
+			}
+			var err error
+			if p.Origin == "found" {
+				err = ix.addFolder(p)
+			} else {
+				err = ix.addItem(p.Item)
+			}
+			if err != nil {
+				return fmt.Errorf("couldn't record %s: %w", p.Item, err)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return "", err
 	}
-	defer ix.close()
-	for index, p := range pending {
-		if p.Held {
-			pending[index].Comparison = ""
-			pending[index].Version = d.heldVersion(p)
-			continue
-		}
-		if p.Origin == "found" {
-			err = ix.addFolder(&pending[index])
-		} else {
-			err = ix.addItem(p.Item)
-		}
-		if err != nil {
-			return "", fmt.Errorf("couldn't record %s: %w", p.Item, err)
-		}
-	}
-	tree, err := ix.tree()
-	if err != nil {
-		return "", err
-	}
-	if tree == d.rev(head+"^{tree}") {
+	if commit == "" {
 		// A queued Keep still needs to match the machine's exact copy.
 		var snapshot string
 		for i, p := range pending {
@@ -645,10 +616,6 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 			}
 		}
 		return snapshot, nil
-	}
-	commit, err := d.commitTree(tree, []string{head}, "waiting changes", machineSignature)
-	if err != nil {
-		return "", err
 	}
 	// The check that counts is on the exact bytes about to be uploaded. A file can change
 	// after the first look, and the first look skips large files.
@@ -699,23 +666,13 @@ func (d *Hangar) heldVersion(p pendingItem) string {
 		root = d.libraryPath(p.Item)
 	}
 	hash := sha256.New()
-	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if place.Ignored(entry.Name()) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
+	scanPaths(root, func(path string, entry fs.DirEntry) {
 		if info, err := entry.Info(); err == nil && entry.Type().IsRegular() {
 			fmt.Fprintf(hash, "%s %d %d\n", path, info.Size(), info.ModTime().UnixNano())
 		} else if target, err := os.Readlink(path); err == nil {
 			// A link pointed somewhere else is a new version too.
 			fmt.Fprintf(hash, "%s -> %s\n", path, target)
 		}
-		return nil
 	})
 	return "held-" + hex.EncodeToString(hash.Sum(nil)[:8])
 }
@@ -738,21 +695,14 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 	if len(changed) == 0 {
 		return ""
 	}
-	type entry struct {
-		oid, mode string
-		size      int
-	}
-	files := map[string]entry{}
-	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-l", "-z", commit, "--", item)
+	listing, err := d.repo.Tree(commit, item)
 	if err != nil {
 		return item + unreadable
 	}
-	for record := range bytes.SplitSeq(listing, []byte{0}) {
-		meta, path, found := strings.Cut(string(record), "\t")
-		if fields := strings.Fields(meta); found && len(fields) == 4 {
-			if size, err := strconv.Atoi(fields[3]); err == nil && size >= 0 {
-				files[path] = entry{fields[2], fields[0], size}
-			}
+	files := make(map[string]gitx.Entry, len(listing))
+	for _, e := range listing {
+		if e.Mode != "160000" {
+			files[e.Path] = e
 		}
 	}
 	// Check the same blobs Git listed. Bound each batch by the size we
@@ -765,7 +715,7 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		}
 		for i, path := range paths {
 			content, ok := blobs[ids[i]]
-			if !ok || len(content) != files[path].size {
+			if !ok || len(content) != files[path].Size {
 				return path + unreadable
 			}
 			if reason := checks.Secret([]checks.File{{Path: path, Content: content}}); reason != "" {
@@ -783,21 +733,21 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		if !listed {
 			return cmp.Or(check(), file.Path+unreadable)
 		}
-		if e.mode == "120000" {
+		if e.Mode == "120000" {
 			return cmp.Or(check(), file.Path+" is a link. Replace it with a regular file on "+d.id.Name+" so Hangar can check it for secrets.")
 		}
-		if e.size > scanLimit {
+		if e.Size > scanLimit {
 			return cmp.Or(check(), fmt.Sprintf("%s is too large to check for secrets. Reduce it to %d MiB or less on %s.", file.Path, scanLimit>>20, d.id.Name))
 		}
-		if total+e.size > scanLimit {
+		if total+e.Size > scanLimit {
 			if reason := check(); reason != "" {
 				return reason
 			}
 			paths, ids, total = paths[:0], ids[:0], 0
 		}
 		paths = append(paths, file.Path)
-		ids = append(ids, e.oid)
-		total += e.size
+		ids = append(ids, e.OID)
+		total += e.Size
 	}
 	return check()
 }
@@ -885,20 +835,10 @@ func (d *Hangar) report(s survey, l *local) error {
 func (d *Hangar) Fingerprint() string {
 	hash := sha256.New()
 	walk := func(root string) {
-		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			if place.Ignored(entry.Name()) {
-				if entry.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
+		scanPaths(root, func(path string, entry fs.DirEntry) {
 			if info, err := entry.Info(); err == nil {
 				fmt.Fprintf(hash, "%s %d %d %s\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
 			}
-			return nil
 		})
 	}
 	for _, root := range contentRoots {

@@ -9,22 +9,20 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestAPipeStopsReplacementBeforeTheSkillOrBackupChanges(t *testing.T) {
 	p := placer(t)
-	if err := p.Save(write(t, filepath.Join(p.Home, "notes.md"), "earlier backup")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, p.Save(write(t, filepath.Join(p.Home, "notes.md"), "earlier backup")))
 	before := read(t, p.Backup)
 	source := filepath.Join(p.Library, "skills", "review")
 	write(t, filepath.Join(source, "SKILL.md"), "library")
 	dest := filepath.Join(p.Home, ".claude", "skills", "review")
 	mine := write(t, filepath.Join(dest, "SKILL.md"), "mine")
 	pipe := filepath.Join(dest, "events")
-	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, syscall.Mkfifo(pipe, 0o600))
 
 	done := make(chan error, 1)
 	go func() { done <- p.Replace(dest, source) }()

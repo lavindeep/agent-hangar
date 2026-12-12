@@ -4,7 +4,7 @@ package manifest
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -105,27 +105,13 @@ func ValidSelector(selector string) error {
 
 // Matches reports whether a skill or subagent limited to only goes to t. No limit means everywhere.
 func Matches(only []string, t Target) bool {
-	if len(only) == 0 {
-		return true
-	}
 	for _, selector := range only {
-		scope, value, _ := strings.Cut(selector, ":")
-		switch scope {
-		case "tool":
-			if value == string(t.Tool) {
-				return true
-			}
-		case "machine":
-			if value == t.Machine {
-				return true
-			}
-		case "target":
-			if value == t.ID {
-				return true
-			}
+		switch selector {
+		case "tool:" + string(t.Tool), "machine:" + t.Machine, "target:" + t.ID:
+			return true
 		}
 	}
-	return false
+	return len(only) == 0
 }
 
 // InstructionsFor returns the file t reads, or "" when none is assigned. A choice for the
@@ -200,8 +186,8 @@ func (m *Manifest) SetOnly(kind, name string, only []string) error {
 	if *limits == nil {
 		*limits = map[string]Limit{}
 	}
-	sorted := append([]string(nil), only...)
-	sort.Strings(sorted)
+	sorted := slices.Clone(only)
+	slices.Sort(sorted)
 	(*limits)[name] = Limit{Only: sorted}
 	return nil
 }

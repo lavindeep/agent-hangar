@@ -911,7 +911,7 @@ func (d *Hangar) acceptSeparate(base, source, machine, from string, p pendingIte
 			}
 		}
 	}
-	names, err := d.libraryNames(base, "instructions/")
+	names, err := d.repo.TreeNames(base, "--", "instructions/")
 	if err != nil {
 		return "", err
 	}

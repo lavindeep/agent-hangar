@@ -20,6 +20,49 @@ type Repo struct {
 	Dir string
 }
 
+// TreeNames takes the same revision, recursion flag and path arguments as ls-tree.
+func (r Repo) TreeNames(args ...string) ([]string, error) {
+	list, err := r.Run(append([]string{"ls-tree", "-z", "--name-only"}, args...)...)
+	if err != nil || list == "" {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(list, "\x00"), "\x00"), nil
+}
+
+type Entry struct {
+	Path, OID, Mode string
+	Size            int
+}
+
+// Tree lists the files under path. A Git link points to a commit, with no blob size.
+func (r Repo) Tree(ref, path string) ([]Entry, error) {
+	args := []string{"ls-tree", "-r", "-l", "-z", ref}
+	if path != "" {
+		args = append(args, "--", path)
+	}
+	listing, err := r.Raw(Cmd{}, args...)
+	if err != nil {
+		return nil, err
+	}
+	var files []Entry
+	for record := range bytes.SplitSeq(bytes.TrimRight(listing, "\x00"), []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		meta, name, found := strings.Cut(string(record), "\t")
+		fields := strings.Fields(meta)
+		if !found || len(fields) != 4 {
+			return nil, errors.New("couldn't read a git ls-tree entry")
+		}
+		size, err := strconv.Atoi(fields[3])
+		if fields[0] != "160000" && (err != nil || size < 0) {
+			return nil, fmt.Errorf("couldn't read the size of %s", name)
+		}
+		files = append(files, Entry{name, fields[2], fields[0], size})
+	}
+	return files, nil
+}
+
 // Cmd supplies options for a git invocation.
 type Cmd struct {
 	Context context.Context

@@ -3,6 +3,7 @@
 
 import { type Api, type Decided, type LibraryFile, planInstructions, unpaired } from "./client";
 import type { Change, Diff, DiffFile, HistoryEntry, Machine, Overview, RuleChange, Skill, Target, Tool } from "./types";
+import { reverseFile } from "../lib/patch";
 import { isRemoval, parseSelector } from "../lib/words";
 
 const minute = 60_000;
@@ -90,284 +91,94 @@ function addition(path: string, content: string): DiffFile {
 function initialState(now: number) {
   const at = (msAgo: number) => new Date(now - msAgo).toISOString();
 
-  const machines: Machine[] = [
-    {
-      id: LINUXBOX,
-      name: "linuxbox",
-      os: "linux",
-      self: true,
-      seenAt: at(12_000),
-      head: "c41f9e2",
-      behind: false,
-      version: "0.1.0",
+  const machine = (id: string, name: string, os: Machine["os"], ago: number, options: Partial<Machine> = {}): Machine => ({
+    id, name, os, self: id === LINUXBOX, seenAt: at(ago), head: "c41f9e2", behind: false, version: "0.1.0",
+    targets: [target(id, "claude"), target(id, "codex")],
+    problems: [], kept: [], leftAlone: [], offered: [], ...options,
+  });
+  const allTools = (id: string) => [target(id, "claude"), target(id, "codex"), target(id, "antigravity")];
+  const machines = [
+    machine(LINUXBOX, "linuxbox", "linux", 12_000, {
       targets: [
-        target(LINUXBOX, "claude"),
-        target(LINUXBOX, "codex"),
-        target(LINUXBOX, "antigravity"),
-        {
-          ...target(LINUXBOX, "claude"),
-          id: WORK_TARGET,
-          name: "Claude Code (work)",
-          dir: "~/work/.claude",
-          standard: false,
-        },
+        ...allTools(LINUXBOX),
+        { ...target(LINUXBOX, "claude"), id: WORK_TARGET, name: "Claude Code (work)", dir: "~/work/.claude", standard: false },
       ],
-      problems: [],
-      kept: [],
-      leftAlone: [],
-      offered: [],
-    },
-    {
-      id: STUDIO,
-      name: "studio-mac",
-      os: "darwin",
-      self: false,
-      seenAt: at(40_000),
-      head: "c41f9e2",
-      behind: false,
-      version: "0.1.0",
-      targets: [target(STUDIO, "claude"), target(STUDIO, "codex"), target(STUDIO, "antigravity")],
-      problems: [],
-      kept: [],
-      leftAlone: [],
-      offered: [],
-    },
-    {
-      id: GAMING,
-      name: "gaming-pc",
-      os: "windows",
-      self: false,
-      seenAt: at(3 * minute),
-      head: "8a6d0b7",
-      behind: true,
-      version: "0.1.0",
-      targets: [{ ...target(GAMING, "claude"), own: ["skills/unity"], kept: ["skills/unity"], offerable: ["skills/unity"] }, target(GAMING, "codex")],
-      problems: [
-        "Close Codex on gaming-pc so Hangar can update its settings. Hangar tries again every minute.",
+    }),
+    machine(STUDIO, "studio-mac", "darwin", 40_000, { targets: allTools(STUDIO) }),
+    machine(GAMING, "gaming-pc", "windows", 3 * minute, {
+      head: "8a6d0b7", behind: true,
+      targets: [
+        { ...target(GAMING, "claude"), own: ["skills/unity"], kept: ["skills/unity"], offerable: ["skills/unity"] },
+        target(GAMING, "codex"),
       ],
+      problems: ["Close Codex on gaming-pc so Hangar can update its settings. Hangar tries again every minute."],
       kept: ["skills/unity"],
       leftAlone: ["~/.claude/skills/blender links to ~/dotfiles/skills/blender"],
-      offered: [],
-    },
-    {
-      id: THINKPAD,
-      name: "old-thinkpad",
-      os: "linux",
-      self: false,
-      seenAt: at(4 * day + 5 * hour),
-      head: "2e7b310",
-      behind: true,
-      version: "0.1.0-dev",
-      targets: [target(THINKPAD, "claude"), target(THINKPAD, "codex")],
-      problems: [],
-      kept: [],
-      leftAlone: [],
-      offered: [],
-    },
+    }),
+    machine(THINKPAD, "old-thinkpad", "linux", 4 * day + 5 * hour, {
+      head: "2e7b310", behind: true, version: "0.1.0-dev",
+    }),
   ];
 
   const everyMachine = machines.map((machine) => machine.id);
   const passes = (name: Change["checks"][number]["name"], detail: string) => ({ name, ok: true, detail });
   const fails = (name: Change["checks"][number]["name"], detail: string) => ({ name, ok: false, detail });
 
-  const changes: Change[] = [
-    {
-      id: `${LINUXBOX}:skills/review`,
-      machine: LINUXBOX,
-      item: "skills/review",
-      kind: "skill",
-      name: "review",
-      origin: "edit",
-      inLibrary: true,
+  const clean = () => passes("secrets", "No keys, tokens or passwords in the file.");
+  const format = () => passes("skill-format", "SKILL.md has a name and a description.");
+  const current = () => passes("stale", "The library has no newer version than the one this edit was made to.");
+
+  function waits(machine: string, item: string, origin: Change["origin"], ago: number, version: string, options: Partial<Change> = {}): Change {
+    const kind = item.startsWith("agents/") ? "agent" : item.startsWith("instructions/") ? "instructions" : "skill";
+    const path = kind === "skill" ? "SKILL.md" : item.slice(item.indexOf("/") + 1);
+    const name = kind === "instructions" ? path : item.slice(item.indexOf("/") + 1).replace(/\.md$/, "");
+    const inLibrary = origin === "edit" || kind === "instructions";
+    return {
+      id: `${machine}:${item}`, machine, item, kind, name, origin, inLibrary, since: at(ago), version,
+      files: [{ path, status: inLibrary ? "modified" : "added" }],
+      stale: false, held: false, checks: [clean()], request: null,
+      liveOn: [`${machine}/claude`], next: [], localTargets: [],
+      reaches: kind === "instructions" ? [LINUXBOX] : everyMachine,
+      ...options,
+    };
+  }
+
+  const changes = [
+    waits(LINUXBOX, "skills/review", "edit", 2 * hour + 10 * minute, "e3b0c44298fc", {
       files: [
         { path: "SKILL.md", status: "modified" },
         { path: "checklist.md", status: "modified" },
         { path: "scripts/changed-files.sh", status: "added" },
       ],
-      since: at(2 * hour + 10 * minute),
-      stale: false,
-      held: false,
-      checks: [
-        passes("secrets", "No keys, tokens or passwords in the 3 changed files."),
-        passes("skill-format", "SKILL.md has a name and a description."),
-        passes("stale", "The library has no newer version than the one this edit was made to."),
-      ],
+      checks: [passes("secrets", "No keys, tokens or passwords in the 3 changed files."), format(), current()],
       liveOn: [`${LINUXBOX}/claude`, `${LINUXBOX}/codex`, `${LINUXBOX}/antigravity`, WORK_TARGET],
-      next: [],
-      localTargets: [],
-      reaches: everyMachine,
-      request: null,
-      version: "e3b0c44298fc",
-    },
-    {
-      id: `${STUDIO}:instructions/default.md`,
-      machine: STUDIO,
-      item: "instructions/default.md",
-      kind: "instructions",
-      name: "default.md",
-      origin: "edit",
-      inLibrary: true,
-      files: [{ path: "default.md", status: "modified" }],
-      since: at(5 * hour),
+    }),
+    waits(STUDIO, "instructions/default.md", "edit", 5 * hour, "9f86d081884c", {
       stale: true,
-      held: false,
-      checks: [
-        passes("secrets", "No keys, tokens or passwords in the file."),
-        fails("stale", "The library has a newer version than the one this edit was made to. Accepting replaces it."),
-      ],
+      checks: [clean(), fails("stale", "The library has a newer version than the one this edit was made to. Accepting replaces it.")],
       liveOn: [`${STUDIO}/claude`, `${STUDIO}/codex`, `${STUDIO}/antigravity`],
-      next: [],
-      localTargets: [],
-      reaches: [LINUXBOX],
-      request: null,
-      version: "9f86d081884c",
-    },
-    {
-      id: `${STUDIO}:skills/release-notes`,
-      machine: STUDIO,
-      item: "skills/release-notes",
-      kind: "skill",
-      name: "release-notes",
-      origin: "found",
-      inLibrary: false,
-      files: [
-        { path: "SKILL.md", status: "added" },
-        { path: "template.md", status: "added" },
-      ],
-      since: at(26 * hour),
-      stale: false,
-      held: false,
-      checks: [
-        passes("secrets", "No keys, tokens or passwords in the 2 files."),
-        passes("skill-format", "SKILL.md has a name and a description."),
-      ],
-      liveOn: [`${STUDIO}/claude`],
-      next: [],
-      localTargets: [],
-      reaches: everyMachine,
-      request: null,
-      version: "2c26b46b68ff",
-    },
-    {
-      id: `${THINKPAD}:instructions/default.md`,
-      machine: THINKPAD,
-      item: "instructions/default.md",
-      kind: "instructions",
-      name: "default.md",
-      origin: "found",
-      inLibrary: true,
-      files: [{ path: "default.md", status: "modified" }],
-      since: at(4 * day + 6 * hour),
-      stale: false,
-      held: false,
-      checks: [passes("secrets", "No keys, tokens or passwords in the file.")],
+    }),
+    waits(STUDIO, "skills/release-notes", "found", 26 * hour, "2c26b46b68ff", {
+      files: [{ path: "SKILL.md", status: "added" }, { path: "template.md", status: "added" }],
+      checks: [passes("secrets", "No keys, tokens or passwords in the 2 files."), format()],
+    }),
+    waits(THINKPAD, "instructions/default.md", "found", 4 * day + 6 * hour, "fcde2b2edba5", {
       liveOn: [`${THINKPAD}/claude`, `${THINKPAD}/codex`],
-      next: [],
-      localTargets: [],
-      reaches: [LINUXBOX],
-      request: null,
-      version: "fcde2b2edba5",
-    },
-    {
-      id: `${GAMING}:instructions/default.md`,
-      machine: GAMING,
-      item: "instructions/default.md",
-      kind: "instructions",
-      name: "default.md",
-      origin: "found",
-      inLibrary: true,
-      files: [{ path: "default.md", status: "modified" }],
-      since: at(20 * minute),
-      stale: false,
-      held: false,
-      checks: [passes("secrets", "No keys, tokens or passwords in the file.")],
-      liveOn: [`${GAMING}/claude`],
-      // Codex on gaming-pc has a different version, which comes back here once this one is decided.
+    }),
+    waits(GAMING, "instructions/default.md", "found", 20 * minute, "b5bb9d8014a0", {
       next: [`${GAMING}/codex`],
-      localTargets: [],
-      reaches: [LINUXBOX],
-      request: null,
-      version: "b5bb9d8014a0",
-    },
-    {
-      id: `${LINUXBOX}:skills/homelab`,
-      machine: LINUXBOX,
-      item: "skills/homelab",
-      kind: "skill",
-      name: "homelab",
-      origin: "found",
-      inLibrary: false,
-      files: [
-        { path: "SKILL.md", status: "added" },
-        { path: "scripts/backup.sh", status: "added" },
-      ],
-      since: at(50 * minute),
-      stale: false,
+    }),
+    waits(LINUXBOX, "skills/homelab", "found", 50 * minute, "7d865e959b24", {
+      files: [{ path: "SKILL.md", status: "added" }, { path: "scripts/backup.sh", status: "added" }],
       held: true,
       checks: [
         fails("secrets", "Line 6 of scripts/backup.sh looks like a storage access key. Remove the possible secret on linuxbox before sharing this file."),
-        passes("skill-format", "SKILL.md has a name and a description."),
+        format(),
       ],
-      liveOn: [`${LINUXBOX}/claude`],
-      next: [],
-      localTargets: [],
-      reaches: everyMachine,
-      request: null,
-      version: "7d865e959b24",
-    },
-    {
-      id: `${GAMING}:skills/unslop`,
-      machine: GAMING,
-      item: "skills/unslop",
-      kind: "skill",
-      name: "unslop",
-      origin: "edit",
-      inLibrary: true,
-      files: [{ path: "SKILL.md", status: "modified" }],
-      since: at(7 * hour),
-      stale: false,
-      held: false,
-      checks: [
-        passes("secrets", "No keys, tokens or passwords in the file."),
-        passes("skill-format", "SKILL.md has a name and a description."),
-        passes("stale", "The library has no newer version than the one this edit was made to."),
-      ],
-      liveOn: [`${GAMING}/claude`, `${GAMING}/codex`],
-      next: [],
-      localTargets: [],
-      reaches: everyMachine,
-      request: "discard",
-      version: "3fdba35f04dc",
-    },
-  ];
-  // Enough of each kind to try selecting several: studio-mac and gaming-pc joined with files of their
-  // own, three machines have a different full-send, and two more edits wait.
-  const waits = (machine: string, item: string, origin: Change["origin"], since: number, version: string): Change => {
-    const kind = item.startsWith("agents/") ? "agent" : "skill";
-    const name = (item.split("/").at(-1) ?? item).replace(/\.md$/, "");
-    const status = origin === "edit" ? "modified" : "added";
-    return {
-      id: `${machine}:${item}`,
-      machine,
-      item,
-      kind,
-      name,
-      origin,
-      inLibrary: origin === "edit",
-      files: [{ path: kind === "skill" ? "SKILL.md" : `${name}.md`, status }],
-      since: at(since),
-      stale: false,
-      held: false,
-      checks: [passes("secrets", "No keys, tokens or passwords in the file.")],
-      liveOn: [`${machine}/claude`],
-      next: [],
-      localTargets: [],
-      reaches: everyMachine,
-      request: null,
-      version,
-    };
-  };
-  changes.push(
+    }),
+    waits(GAMING, "skills/unslop", "edit", 7 * hour, "3fdba35f04dc", {
+      request: "discard", checks: [clean(), format(), current()], liveOn: [`${GAMING}/claude`, `${GAMING}/codex`],
+    }),
     waits(STUDIO, "skills/full-send", "found", 25 * hour, "5f1d2a9c7b30"),
     waits(STUDIO, "skills/pdf", "found", 25 * hour, "8c4e1b0d6a52"),
     waits(STUDIO, "agents/planner.md", "found", 25 * hour, "1b9f7c3e2d84"),
@@ -375,12 +186,11 @@ function initialState(now: number) {
     waits(GAMING, "skills/shader-notes", "found", 30 * minute, "4a7d2e9f1c06"),
     waits(LINUXBOX, "skills/full-send", "found", 45 * minute, "9e3b6d1f0a27"),
     waits(GAMING, "skills/writing-prs", "edit", 6 * hour, "6d2c8e4a1f93"),
-    {
-      ...waits(STUDIO, "skills/diagnosing-bugs", "edit", 3 * hour, "0f5a3c7e9b12"),
+    waits(STUDIO, "skills/diagnosing-bugs", "edit", 3 * hour, "0f5a3c7e9b12", {
       held: true,
       checks: [fails("secrets", "Line 12 of SKILL.md looks like an API token. Remove the possible secret on studio-mac before sharing this file.")],
-    },
-  );
+    }),
+  ];
   // Each tool reads its own copy of what it found. old-thinkpad runs an older version, whose report doesn't list them.
   for (const change of changes.filter((each) => each.origin === "found")) {
     for (const target of machines.flatMap((machine) => machine.targets)) {
@@ -389,85 +199,23 @@ function initialState(now: number) {
   }
   for (const target of machines.find((machine) => machine.id === THINKPAD)?.targets ?? []) target.own = null;
 
-  const history: HistoryEntry[] = [
-    {
-      commit: "c41f9e2",
-      subject: "Set instructions for Claude Code (work) on linuxbox to work.md",
-      at: at(hour + 20 * minute),
-      by: "you",
-      machine: null,
-      items: ["hangar.toml"],
-      kind: "assign",
-      rolledBack: false,
-      first: false,
-    },
-    {
-      commit: "8a6d0b7",
-      subject: "Accept default.md from linuxbox",
-      at: at(3 * hour),
-      by: "you",
-      machine: LINUXBOX,
-      items: ["instructions/default.md"],
-      kind: "accept",
-      rolledBack: false,
-      first: false,
-    },
-    {
-      commit: "5d02c8a",
-      subject: "Roll back: Accept writing-prs from studio-mac",
-      at: at(day + 2 * hour),
-      by: "you",
-      machine: null,
-      items: ["skills/writing-prs"],
-      kind: "rollback",
-      rollbackOf: "f3a91d4",
-      rolledBack: false,
-      first: false,
-    },
-    {
-      commit: "f3a91d4",
-      subject: "Accept writing-prs from studio-mac",
-      at: at(day + 3 * hour),
-      by: "auto mode",
-      machine: STUDIO,
-      items: ["skills/writing-prs"],
-      kind: "accept",
-      rolledBack: true,
-      first: false,
-    },
-    {
-      commit: "b7e4410",
-      subject: "Accept frontend-design from linuxbox",
-      at: at(3 * day),
-      by: "you",
-      machine: LINUXBOX,
-      items: ["skills/frontend-design"],
-      kind: "accept",
-      rolledBack: false,
-      first: false,
-    },
-    {
-      commit: "2e7b310",
-      subject: "Accept review from old-thinkpad",
-      at: at(5 * day),
-      by: "you",
-      machine: THINKPAD,
-      items: ["skills/review"],
-      kind: "accept",
-      rolledBack: false,
-      first: false,
-    },
-    {
-      commit: "91c0aa6",
-      subject: "Start the library from linuxbox",
-      at: at(16 * day),
-      by: "you",
-      machine: LINUXBOX,
-      items: ["instructions/default.md", "skills/review", "skills/unslop", "skills/writing-prs"],
-      kind: "other",
-      rolledBack: false,
-      first: true,
-    },
+  const entry = (commit: string, ago: number, subject: string, items: string[], options: Partial<HistoryEntry>): HistoryEntry => ({
+    commit, at: at(ago), subject, items, by: "you", machine: null, kind: "accept", rolledBack: false, first: false, ...options,
+  });
+  const history = [
+    entry("c41f9e2", hour + 20 * minute, "Set instructions for Claude Code (work) on linuxbox to work.md", ["hangar.toml"], { kind: "assign" }),
+    entry("8a6d0b7", 3 * hour, "Accept default.md from linuxbox", ["instructions/default.md"], { machine: LINUXBOX }),
+    entry("5d02c8a", day + 2 * hour, "Roll back: Accept writing-prs from studio-mac", ["skills/writing-prs"], {
+      kind: "rollback", rollbackOf: "f3a91d4",
+    }),
+    entry("f3a91d4", day + 3 * hour, "Accept writing-prs from studio-mac", ["skills/writing-prs"], {
+      by: "auto mode", machine: STUDIO, rolledBack: true,
+    }),
+    entry("b7e4410", 3 * day, "Accept frontend-design from linuxbox", ["skills/frontend-design"], { machine: LINUXBOX }),
+    entry("2e7b310", 5 * day, "Accept review from old-thinkpad", ["skills/review"], { machine: THINKPAD }),
+    entry("91c0aa6", 16 * day, "Start the library from linuxbox",
+      ["instructions/default.md", "skills/review", "skills/unslop", "skills/writing-prs"],
+      { machine: LINUXBOX, kind: "other", first: true }),
   ];
 
   const skill = (name: string, description: string, only: string[] | null = null) => ({
@@ -532,13 +280,11 @@ function initialState(now: number) {
     },
   };
 
+  const modified = (path: string, patch: string): Diff => ({ files: [file(path, "modified", patch)] });
   const changeDiffs: Record<string, Diff> = {
     [`${LINUXBOX}:skills/review`]: {
       files: [
-        file(
-          "SKILL.md",
-          "modified",
-          `
+        file("SKILL.md", "modified", `
 @@ -1,9 +1,9 @@
  ---
  name: review
@@ -565,12 +311,8 @@ function initialState(now: number) {
  Put the finding first and the reasoning after it.
 -Skip praise.
 +Skip praise. Run \`scripts/changed-files.sh\` first so you know how large the diff is.
-`,
-        ),
-        file(
-          "checklist.md",
-          "modified",
-          `
+`),
+        file("checklist.md", "modified", `
 @@ -3,6 +3,7 @@
  - [ ] The tests ran, and you read their output.
  - [ ] Every new branch has a test or a reason not to.
@@ -579,12 +321,8 @@ function initialState(now: number) {
  - [ ] Names say what the thing is.
 -- [ ] Comments are current.
 +- [ ] Comments still match the code beside them.
-`,
-        ),
-        file(
-          "scripts/changed-files.sh",
-          "added",
-          `
+`),
+        file("scripts/changed-files.sh", "added", `
 @@ -0,0 +1,7 @@
 +#!/bin/sh
 +# Lists the files a branch changes, largest first, so a review can start with the big ones.
@@ -593,16 +331,10 @@ function initialState(now: number) {
 +base="\${1:-origin/main}"
 +git diff --numstat "$base"...HEAD |
 +  sort -rn | awk '{ printf "%5d  %s\\n", $1 + $2, $3 }'
-`,
-        ),
+`),
       ],
     },
-    [`${STUDIO}:instructions/default.md`]: {
-      files: [
-        file(
-          "default.md",
-          "modified",
-          `
+    [`${STUDIO}:instructions/default.md`]: modified("default.md", `
 @@ -6,7 +6,9 @@ ## How I like to work
 
  - Keep the change small. If a fix needs a refactor, propose the refactor first.
@@ -613,16 +345,10 @@ function initialState(now: number) {
 
  ## Pull requests
 
-`,
-        ),
-      ],
-    },
+`),
     [`${STUDIO}:skills/release-notes`]: {
       files: [
-        file(
-          "SKILL.md",
-          "added",
-          `
+        file("SKILL.md", "added", `
 @@ -0,0 +1,14 @@
 +---
 +name: release-notes
@@ -638,12 +364,8 @@ function initialState(now: number) {
 +
 +Read the commits with \`git log <last tag>..HEAD\`. Read the diff when a commit
 +message does not say what changed for the user.
-`,
-        ),
-        file(
-          "template.md",
-          "added",
-          `
+`),
+        file("template.md", "added", `
 @@ -0,0 +1,9 @@
 +# <version>
 +
@@ -654,19 +376,13 @@ function initialState(now: number) {
 +## Changed
 +
 +Anything that needs action before upgrading goes first, in bold.
-`,
-        ),
+`),
       ],
     },
     [`${GAMING}:instructions/default.md`]: {
       files: [file("default.md", "modified", "@@ -1,3 +1,3 @@\n # Instructions for my agents\n\n-I build small tools and like the simplest thing that works.\n+I build games in Unity.\n")],
     },
-    [`${THINKPAD}:instructions/default.md`]: {
-      files: [
-        file(
-          "default.md",
-          "modified",
-          `
+    [`${THINKPAD}:instructions/default.md`]: modified("default.md", `
 @@ -1,12 +1,8 @@
  # Instructions for my agents
 
@@ -685,16 +401,8 @@ function initialState(now: number) {
 +- Keep changes small.
 +- Ask before adding a dependency.
 +- This laptop is slow. Do not start more than one build at a time.
-`,
-        ),
-      ],
-    },
-    [`${GAMING}:skills/unslop`]: {
-      files: [
-        file(
-          "SKILL.md",
-          "modified",
-          `
+`),
+    [`${GAMING}:skills/unslop`]: modified("SKILL.md", `
 @@ -9,5 +9,6 @@ ## What to cut
  - Openers that restate the question.
  - Closers that offer more help.
@@ -702,10 +410,7 @@ function initialState(now: number) {
 +- Every dash, always.
 
  Read the text aloud. Cut what you would not say to a colleague.
-`,
-        ),
-      ],
-    },
+`),
   };
 
   // The changes added above get a short diff each.
@@ -721,14 +426,18 @@ function initialState(now: number) {
     };
   }
 
+  const writing = modified("skills/writing-prs/SKILL.md", `
+@@ -12,4 +12,5 @@ ## The description
+ Say what was wrong before you say what changes.
+ Give the exact command you ran to check it.
++Close with a short poem about the change.
+ Leave out anything the diff already shows.
+`);
   const historyDiffs: Record<string, Diff> = {
     c41f9e2: {
       instructions: { target: `target:${WORK_TARGET}`, before: null, after: "work.md", inherited: "default.md" },
       files: [
-        file(
-          "hangar.toml",
-          "modified",
-          `
+        file("hangar.toml", "modified", `
 @@ -4,3 +4,6 @@ default = "default.md"
 
  [instructions.machine]
@@ -736,16 +445,10 @@ function initialState(now: number) {
 +
 +[instructions.target]
 +"m_4k2p9xqa/claude.work" = "work.md"
-`,
-        ),
+`),
       ],
     },
-    "8a6d0b7": {
-      files: [
-        file(
-          "instructions/default.md",
-          "modified",
-          `
+    "8a6d0b7": modified("instructions/default.md", `
 @@ -10,4 +10,5 @@ ## How I like to work
 
  ## Pull requests
@@ -753,46 +456,12 @@ function initialState(now: number) {
 -Open every pull request as a draft.
 +Open every pull request ready for review.
 +Never open a draft, and never turn one into a draft.
-`,
-        ),
-      ],
-    },
-    "5d02c8a": {
-      files: [
-        file(
-          "skills/writing-prs/SKILL.md",
-          "modified",
-          `
-@@ -12,5 +12,4 @@ ## The description
- Say what was wrong before you say what changes.
- Give the exact command you ran to check it.
--Close with a short poem about the change.
- Leave out anything the diff already shows.
-`,
-        ),
-      ],
-    },
-    f3a91d4: {
-      files: [
-        file(
-          "skills/writing-prs/SKILL.md",
-          "modified",
-          `
-@@ -12,4 +12,5 @@ ## The description
- Say what was wrong before you say what changes.
- Give the exact command you ran to check it.
-+Close with a short poem about the change.
- Leave out anything the diff already shows.
-`,
-        ),
-      ],
-    },
+`),
+    "5d02c8a": reverseDiff(overview, writing),
+    f3a91d4: writing,
     b7e4410: {
       files: [
-        file(
-          "skills/frontend-design/SKILL.md",
-          "added",
-          `
+        file("skills/frontend-design/SKILL.md", "added", `
 @@ -0,0 +1,8 @@
 +---
 +name: frontend-design
@@ -802,25 +471,16 @@ function initialState(now: number) {
 +# Frontend design
 +
 +Ground every design in its subject before you choose a colour or a typeface.
-`,
-        ),
+`),
         { path: "skills/frontend-design/examples/cover.png", status: "added", binary: true, patch: "", mode: "" },
       ],
     },
-    "2e7b310": {
-      files: [
-        file(
-          "skills/review/SKILL.md",
-          "modified",
-          `
+    "2e7b310": modified("skills/review/SKILL.md", `
 @@ -6,3 +6,4 @@ # Review
 
  Read the whole diff before you comment on any part of it.
 +A comment on line 40 that line 90 already answers wastes the author's time.
-`,
-        ),
-      ],
-    },
+`),
   };
 
   return { overview, changeDiffs, historyDiffs };
@@ -935,13 +595,7 @@ function settle(overview: Overview): Overview {
 const commitId = () => Math.random().toString(16).slice(2, 9).padEnd(7, "0");
 
 function reverseDiff(state: Overview, diff: Diff): Diff {
-  const files = diff.files.map((file): DiffFile => ({
-    ...file,
-    status: file.status === "added" ? "deleted" : file.status === "deleted" ? "added" : "modified",
-    mode: file.mode === "+x" ? "-x" : file.mode === "-x" ? "+x" : "",
-    patch: file.patch.replace(/^@@ -([\d,]+) \+([\d,]+) @@/gm, "@@ -$2 +$1 @@")
-      .replace(/^[+-]/gm, (sign) => sign === "+" ? "-" : "+"),
-  }));
+  const files = diff.files.map(reverseFile);
   if (!diff.instructions) return { files };
 
   // Reverse just these rules so later assignments to other scopes survive.

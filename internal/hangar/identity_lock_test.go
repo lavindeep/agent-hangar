@@ -8,27 +8,25 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestAReplacedMachineCannotSyncWithTheOldIdentity(t *testing.T) {
 	w := newWorld(t)
 	old := w.library()
 	refs := func() string {
-		return run(t, w.remote, "git", "for-each-ref", "refs/hangar/")
+		return w.git("for-each-ref", "refs/hangar/")
 	}
 	before := refs()
 	replacement := old.id
 	replacement.ID = newMachineID()
 	old.must(writeJSON(old.env.identityPath(), replacement))
-	write(t, old.path(".claude/CLAUDE.md"), "An edit on the new machine.\n")
+	write(t, old.path(claudeRules), "An edit on the new machine.\n")
 
 	_, err := old.Sync()
-	if err == nil || !strings.Contains(err.Error(), "Restart") {
-		t.Errorf("the old process should ask for a restart, got %v", err)
-	}
-	if got := refs(); got != before {
-		t.Fatalf("the stale process changed reports or pending edits:\n%s\nwas:\n%s", got, before)
-	}
+	testutil.Check(t, err != nil && strings.Contains(err.Error(), "Restart"), "the old process should ask for a restart, got %v", err)
+	testutil.Equal(t, refs(), before)
 	current, err := Open(old.env)
 	old.must(err)
 	_, err = current.Sync()
@@ -42,27 +40,32 @@ func TestSyncNoticesReplacementWhileWaitingForTheSetupLock(t *testing.T) {
 	env := Env{Dir: t.TempDir()}
 	write(t, env.identityPath(), `{"id":"old"}`)
 	d, err := Open(env)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	release, err := d.lock()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer release()
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
 		done := make(chan error, 1)
-		go func() {
-			_, err := d.SyncContext(ctx)
-			done <- err
-		}()
-		synctest.Wait()
-		write(t, env.identityPath(), `{"id":"new"}`)
-		if err := <-done; err == nil || !strings.Contains(err.Error(), "set up again") {
-			t.Fatalf("sync should notice the replacement before the lock is released, got %v", err)
+		wait := func(ctx context.Context) {
+			go func() {
+				_, err := d.SyncContext(ctx)
+				done <- err
+			}()
+			synctest.Wait()
 		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		wait(ctx)
+		cancel()
+		testutil.Equal(t, <-done, context.Canceled)
+		_, err := d.SyncContext(ctx)
+		testutil.Equal(t, err, context.Canceled)
+
+		ctx, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		wait(ctx)
+		write(t, env.identityPath(), `{"id":"new"}`)
+		testutil.ErrorContains(t, <-done, "set up again")
 	})
 }
 
@@ -70,9 +73,7 @@ func TestServiceChangesCanStopASyncButWaitForUninstall(t *testing.T) {
 	env := Env{Home: t.TempDir(), Dir: t.TempDir()}
 	write(t, env.identityPath(), `{"id":"old"}`)
 	d, err := Open(env)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	synctest.Test(t, func(t *testing.T) {
 		change := func() error {
 			unlock, err := d.LockService()
@@ -81,22 +82,16 @@ func TestServiceChangesCanStopASyncButWaitForUninstall(t *testing.T) {
 			}
 			return err
 		}
-		if err := d.WithSetupLock(change); err != nil {
-			t.Fatalf("service change waited for a sync: %v", err)
-		}
+		testutil.NoError(t, d.WithSetupLock(change))
 
 		done := make(chan error, 1)
 		problems, err := d.UninstallWith(false, func() error {
 			go func() { done <- change() }()
 			synctest.Wait()
-			if len(done) != 0 {
-				t.Error("a service change ran while uninstall was stopping the service")
-			}
+			testutil.Check(t, len(done) == 0, "a service change ran while uninstall was stopping the service")
 			return nil
 		}, nil)
-		if err != nil || len(problems) != 0 {
-			t.Fatalf("uninstall: %v %v", problems, err)
-		}
+		testutil.Require(t, err == nil && len(problems) == 0, "uninstall: %v %v", problems, err)
 		if err := <-done; !errors.Is(err, ErrNotSetUp) {
 			t.Fatalf("the waiting service change missed uninstall: %v", err)
 		}
@@ -126,9 +121,7 @@ func TestUninstallAndInitKeepTheSameLock(t *testing.T) {
 		cleaned = true
 		return func() {
 			held()
-			if old.setUp() {
-				t.Error("cleanup released the config lock before removing the identity")
-			}
+			testutil.Check(t, !old.setUp(), "cleanup released the config lock before removing the identity")
 		}, old.CheckSetup()
 	})
 	if err != nil || len(problems) != 0 || !stopped || !cleaned {

@@ -771,16 +771,13 @@ func (d *Hangar) stagedFiles(item string) ([]place.SavedFile, error) {
 // Checkout can overwrite tracked files even inside ignored folders. If
 // a folder replaces a tracked file, checkout removes the whole folder.
 func (d *Hangar) skipClutter(item string) func(string) bool {
-	out, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", item)
+	paths, err := d.repo.TreeNames("-r", "HEAD", "--", item)
 	if err != nil {
 		return nil
 	}
 	root := d.libraryPath(item)
 	tracked := map[string]bool{}
-	for path := range strings.SplitSeq(string(out), "\x00") {
-		if path == "" {
-			continue
-		}
+	for _, path := range paths {
 		file := d.libraryPath(path)
 		if info, err := os.Lstat(file); err == nil && info.IsDir() {
 			return nil

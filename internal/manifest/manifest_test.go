@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
@@ -42,16 +43,12 @@ func TestInstructionsForPicksTheMostSpecificChoice(t *testing.T) {
 
 func TestLimitsSurviveEncodingAndMatchAnySelector(t *testing.T) {
 	m := New()
-	if err := m.SetOnly("skill", "deploy", []string{"tool:codex", "target:m_home/claude.open"}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, m.SetOnly("skill", "deploy", []string{"tool:codex", "target:m_home/claude.open"}))
 	if err := m.SetOnly("skill", "deploy", []string{"tool:cursor"}); err == nil {
 		t.Fatal("a selector for a tool Agent Hangar doesn't know should be refused")
 	}
 	parsed, err := Parse(m.Encode())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	only := parsed.Skills["deploy"].Only
 	for id, want := range map[string]bool{"m_home/codex": true, "m_home/claude.open": true, "m_home/claude": false} {
 		tool, _, _ := strings.Cut(strings.SplitN(id, "/", 2)[1], ".")
@@ -59,9 +56,7 @@ func TestLimitsSurviveEncodingAndMatchAnySelector(t *testing.T) {
 			t.Errorf("%s gets the skill: %v, want %v", id, got, want)
 		}
 	}
-	if !Matches(nil, Target{ID: "m_x/claude", Machine: "m_x", Tool: tools.Claude}) {
-		t.Error("a skill with no limit goes everywhere")
-	}
+	testutil.Check(t, Matches(nil, Target{ID: "m_x/claude", Machine: "m_x", Tool: tools.Claude}), "a skill with no limit goes everywhere")
 	if _, err := Parse([]byte("version = 2\n")); err == nil {
 		t.Error("a manifest from a newer Agent Hangar should be refused, not half read")
 	}

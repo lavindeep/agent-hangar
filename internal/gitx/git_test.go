@@ -1,9 +1,13 @@
 package gitx
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestOnlyExplicitIndexesOverrideTheLibraryIndex(t *testing.T) {
@@ -41,8 +45,35 @@ func TestSummaryNamesTheCause(t *testing.T) {
 		{advice, "fatal: Could not read from remote repository."},
 		{"", "no details"},
 	} {
-		if got := summary(c.stderr); got != c.want {
-			t.Errorf("summary(%q) = %q, want %q", c.stderr, got, c.want)
-		}
+		testutil.CheckEqual(t, summary(c.stderr), c.want)
 	}
+}
+
+// Editors such as VS Code name an askpass program in their terminals. A sync started
+// there, or by the background program, must still never open a password window.
+func TestGitNeverRunsTheOwnersAskpassProgram(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="hangar"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	called := filepath.Join(dir, "called")
+	askpass := filepath.Join(dir, "askpass.sh")
+	t.Setenv("GIT_TEST_MARKER", filepath.ToSlash(called))
+	script := "#!/bin/sh\necho called > \"$GIT_TEST_MARKER\"\nexit 1\n"
+	testutil.NoError(t, os.WriteFile(askpass, []byte(script), 0o755))
+	ls := func(c Cmd, config ...string) bool {
+		args := append([]string{"-c", "credential.helper="}, config...)
+		Repo{}.RunWith(c, append(args, "ls-remote", server.URL+"/r.git")...)
+		_, err := os.Stat(called)
+		os.Remove(called)
+		return err == nil
+	}
+
+	// Git runs the script when told to directly, so the check below means something here.
+	testutil.Require(t, ls(Cmd{Env: []string{"GIT_ASKPASS=" + askpass}}), "git didn't run the askpass script even when told to")
+	t.Setenv("GIT_ASKPASS", askpass)
+	t.Setenv("SSH_ASKPASS", askpass)
+	testutil.Require(t, !ls(Cmd{}, "-c", "core.askPass="+askpass), "git ran the owner's askpass program")
 }

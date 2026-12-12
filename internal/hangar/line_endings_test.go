@@ -5,26 +5,27 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestJoiningLinksMatchingTextAndSavesTheOriginalLineEndings(t *testing.T) {
-	w := newWorld(t)
-	w.library()
+	w := newWorld(t).seedLibrary()
 	windowsSkill := strings.ReplaceAll(skill, "\n", "\r\n")
 	b := w.machine("beta", map[string]string{
-		".claude/CLAUDE.md":             "Be brief.\r\n",
+		claudeRules:                     "Be brief.\r\n",
 		".codex/skills/review/SKILL.md": windowsSkill,
 		".gemini/GEMINI.md":             "A real edit.\r\n",
 	})
-	if !b.isLink(".claude/CLAUDE.md") || !b.isLink(".codex/skills/review") ||
-		b.read(".claude/CLAUDE.md") != "Be brief.\n" || b.read(".codex/skills/review/SKILL.md") != skill {
+	if !b.isLink(claudeRules) || !b.isLink(".codex/skills/review") ||
+		b.read(claudeRules) != "Be brief.\n" || b.read(".codex/skills/review/SKILL.md") != skill {
 		t.Fatal("the matching instructions and skill should be links to the library's copies")
 	}
-	if b.backupOf(".claude/CLAUDE.md") != "Be brief.\r\n" || b.backupOf(".codex/skills/review/SKILL.md") != windowsSkill {
+	if b.backupOf(claudeRules) != "Be brief.\r\n" || b.backupOf(".codex/skills/review/SKILL.md") != windowsSkill {
 		t.Fatal("the backup should keep the original bytes")
 	}
 	changes := b.changes()
-	if len(changes) != 1 || changes[ChangeID(b.MachineID(), "instructions/default.md")].Origin != "found" ||
+	if len(changes) != 1 || changes[b.changeID(defaultRules)].Origin != "found" ||
 		b.isLink(".gemini/GEMINI.md") || b.read(".gemini/GEMINI.md") != "A real edit.\r\n" {
 		t.Fatalf("only the different instructions should wait: %+v", changes)
 	}
@@ -32,28 +33,28 @@ func TestJoiningLinksMatchingTextAndSavesTheOriginalLineEndings(t *testing.T) {
 
 func TestQueuedKeepWinsWhenTheLibraryGetsTheSameText(t *testing.T) {
 	w := newWorld(t)
-	a := w.machine("alpha", map[string]string{".claude/skills/review/SKILL.md": skill})
+	a := w.machine("alpha", map[string]string{claudeEntry: skill})
 	crlf := strings.ReplaceAll(skill, "\n", "\r\n")
-	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": crlf})
+	b := w.machine("beta", map[string]string{claudeEntry: crlf})
 	a.sync()
-	a.must(a.KeepLocal([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+	a.keep(b.changeID(reviewDir))
+	a.accept(a.changeID(reviewDir))
 	b.sync()
 	b.sync()
-	if b.isLink(".claude/skills/review") || b.read(".claude/skills/review/SKILL.md") != crlf || len(b.changes()) != 0 {
+	if b.isLink(".claude/skills/review") || b.read(claudeEntry) != crlf || len(b.changes()) != 0 {
 		t.Fatal("the queued Keep should leave beta's original copy in place")
 	}
 }
 
 func TestMatchingTextOnTwoNewMachinesHasOneDeliveryPlan(t *testing.T) {
 	w := newWorld(t)
-	a := w.machine("alpha", map[string]string{".claude/skills/review/SKILL.md": skill})
+	a := w.machine("alpha", map[string]string{claudeEntry: skill})
 	crlf := strings.ReplaceAll(skill, "\n", "\r\n")
-	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": crlf})
+	b := w.machine("beta", map[string]string{claudeEntry: crlf})
 	a.sync()
-	id := ChangeID(a.MachineID(), "skills/review")
+	id := a.changeID(reviewDir)
 	changes := a.changes()
-	first, second := changes[id], changes[ChangeID(b.MachineID(), "skills/review")]
+	first, second := changes[id], changes[b.changeID(reviewDir)]
 	if first.Version == second.Version || first.Comparison == "" || first.Comparison != second.Comparison {
 		t.Fatal("an action must still name the exact bytes")
 	}
@@ -65,7 +66,7 @@ func TestMatchingTextOnTwoNewMachinesHasOneDeliveryPlan(t *testing.T) {
 		t.Error("the matching copy should not come back as a conflict while beta is catching up")
 	}
 	b.sync()
-	if !b.isLink(".claude/skills/review") || b.backupOf(".claude/skills/review/SKILL.md") != crlf || len(b.changes()) != 0 {
+	if !b.isLink(".claude/skills/review") || b.backupOf(claudeEntry) != crlf || len(b.changes()) != 0 {
 		t.Fatal("beta should save the original bytes, link the shared skill and have nothing to review")
 	}
 }
@@ -87,9 +88,9 @@ func TestLegacyCopyUsesTheDigestOfItsExactMatch(t *testing.T) {
 	a.must(writeJSON(a.statePath(), old))
 
 	changes := a.changes()
-	legacy := changes[ChangeID(a.MachineID(), "skills/review")]
-	lf := changes[ChangeID(b.MachineID(), "skills/review")]
-	crlf := changes[ChangeID(g.MachineID(), "skills/review")]
+	legacy := changes[a.changeID(reviewDir)]
+	lf := changes[b.changeID(reviewDir)]
+	crlf := changes[ChangeID(g.MachineID(), reviewDir)]
 	content := func(version string) string { value, _, _ := strings.Cut(version, ":"); return value }
 	if content(legacy.Version) != content(lf.Version) || content(legacy.Version) == content(crlf.Version) || legacy.Comparison == "" || legacy.Comparison != crlf.Comparison {
 		t.Fatalf("the three copies should share a comparison but keep their versions: %+v", changes)
@@ -113,16 +114,14 @@ func TestSkillWithAnExtraLinkStillWaitsWhenItsFilesMatch(t *testing.T) {
 			b.must(os.Symlink("SKILL.md", b.path(dir+"/alias")))
 			b.sync()
 			a.sync()
-			id := ChangeID(a.MachineID(), "skills/review")
-			other := ChangeID(b.MachineID(), "skills/review")
+			id := a.changeID(reviewDir)
+			other := b.changeID(reviewDir)
 			changes := a.changes()
 			if len(changes[id].Reaches) != 0 || changes[other].Comparison != "" || !changes[other].Incomplete {
 				t.Fatalf("the snapshot omits beta's link, so beta cannot receive alpha's copy: %+v", changes)
 			}
-			a.must(a.Accept([]string{id}, nil))
-			if _, waiting := a.changes()[other]; !waiting {
-				t.Fatal("beta's copy disappeared before it synced")
-			}
+			a.accept(id)
+			a.expectPending(other, true)
 			b.sync()
 			a.sync()
 			if !a.changes()[other].Incomplete || b.isLink(dir) || !b.isLink(dir+"/alias") {
@@ -136,9 +135,8 @@ func TestSkillWithAnExtraLinkStillWaitsWhenItsFilesMatch(t *testing.T) {
 
 func TestOlderOfferComparedWithAnUploadedTextCopy(t *testing.T) {
 	w := newWorld(t)
-	const item = "skills/review"
-	const file = ".claude/skills/review/SKILL.md"
-	a := w.machine("alpha", map[string]string{".claude/x": ""})
+	const file = claudeEntry
+	a := w.claude("alpha")
 	b := w.machine("beta", map[string]string{file: skill})
 	g := w.machine("gamma", map[string]string{file: strings.ReplaceAll(skill, "\n", "\r\n")})
 	var old machineState
@@ -148,12 +146,8 @@ func TestOlderOfferComparedWithAnUploadedTextCopy(t *testing.T) {
 	b.must(err)
 	b.must(b.report(survey{State: old, Snapshot: old.Snapshot}, &l))
 	a.sync()
-	c := a.changes()[ChangeID(b.MachineID(), item)]
-	if !c.Unverified || !slices.Contains(c.Reaches, g.MachineID()) {
-		t.Fatalf("the uploaded text should match gamma's copy: %+v", c)
-	}
+	c := a.changes()[b.changeID(reviewDir)]
+	testutil.Require(t, c.Unverified && slices.Contains(c.Reaches, g.MachineID()), "the uploaded text should match gamma's copy: %+v", c)
 	a.must(a.AcceptAt(a.head(), []string{c.ID}, map[string]string{c.ID: c.Version}, false))
-	if _, waiting := a.changes()[ChangeID(g.MachineID(), item)]; waiting {
-		t.Fatal("the matching text returned as a conflict")
-	}
+	a.expectPending(ChangeID(g.MachineID(), reviewDir), false)
 }

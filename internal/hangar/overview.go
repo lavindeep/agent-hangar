@@ -196,16 +196,16 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 			}
 		}
 		// A report written by another version may leave lists out. The dashboard expects lists.
-		targets := []api.Target{}
-		for _, t := range state.Targets {
+		state.Targets = slices.Clone(orEmpty(state.Targets))
+		for j := range state.Targets {
 			// A missing Own distinguishes older reports from tools with no local copies.
+			t := &state.Targets[j]
 			t.Skills, t.Agents, t.Kept = orEmpty(t.Skills), orEmpty(t.Agents), orEmpty(t.Kept)
-			targets = append(targets, t)
 		}
 		if localErr != nil && state.ID == d.id.ID {
 			state.Problems = append(state.Problems, localErr.Error())
 		}
-		state.Targets, state.Problems = targets, orEmpty(state.Problems)
+		state.Problems = orEmpty(state.Problems)
 		states[index] = state
 		out.Machines = append(out.Machines, api.Machine{
 			ID: state.ID, Name: state.Name, OS: state.OS, Self: state.ID == d.id.ID, SeenAt: state.SeenAt,
@@ -395,30 +395,16 @@ func previewDelivery(out *api.Overview, m manifest.Manifest, notesOnly map[strin
 		linked := c.Kind != "settings" && c.Kind != "manifest"
 		removing := deleting && linked
 		root, _, _ := strings.Cut(c.Item, "/")
-		reads := func(t api.Target) bool {
-			switch c.Kind {
-			case "instructions":
-				return t.Instructions != nil && *t.Instructions == c.Name
-			case "skill":
-				return slices.Contains(t.Skills, c.Name)
-			case "agent":
-				return slices.Contains(t.Agents, c.Name)
-			}
-			return false
-		}
 		for _, machine := range out.Machines {
 			here := machine.ID == c.Machine
 			if here && c.Origin == "found" && c.InLibrary {
 				for _, t := range machine.Targets {
-					if slices.Contains(c.LiveOn, t.ID) && !reads(t) && !receives(*c, machine.ID, t, m) {
+					if slices.Contains(c.LiveOn, t.ID) && !readsItem(t, c.Kind, c.Name) && !receives(*c, machine.ID, t, m) {
 						c.Unassigned = append(c.Unassigned, t.ID)
 					}
 				}
 			}
-			if c.Held || c.Request != nil {
-				continue
-			}
-			if here && deleting {
+			if c.Held || c.Request != nil || here && deleting {
 				continue
 			}
 			other := pending[ChangeID(machine.ID, c.Item)]
@@ -426,50 +412,28 @@ func previewDelivery(out *api.Overview, m manifest.Manifest, notesOnly map[strin
 			if linked && !here && !removing && edited && !reachesDraft(c, other) {
 				continue
 			}
+			// A full deletion keeps the whole draft behind an alias. A partial
+			// removal still deletes an untouched SKILL.md.
+			keepsDraft := removing && edited && (!c.RemovesSkill || slices.ContainsFunc(other.Files, func(f api.FileChange) bool {
+				return f.Path == c.Item+"/SKILL.md"
+			}))
 			before := len(c.ReceivingTargets)
 			for _, t := range machine.Targets {
 				if here && slices.Contains(c.LiveOn, t.ID) {
 					continue
 				}
 				// Only a link outside Hangar's control can outlive a change in sharing.
-				reader := reads(t)
+				reader := readsItem(t, c.Kind, c.Name)
 				foreign := slices.Contains(t.BlockedDirs, root) || slices.Contains(t.BlockedItems, c.Item)
 				if removing {
-					if !reader {
+					if !reader || foreign && keepsDraft {
 						continue
-					}
-					if edited && foreign {
-						// A full deletion keeps the whole draft behind an alias.
-						// A partial removal still deletes an untouched SKILL.md.
-						if !c.RemovesSkill || slices.ContainsFunc(other.Files, func(f api.FileChange) bool {
-							return f.Path == c.Item+"/SKILL.md"
-						}) {
-							continue
-						}
 					}
 				} else if !(reader && foreign) && !receives(*c, machine.ID, t, m) {
 					continue
 				}
-				if !reader && linked {
-					blocks := func(item string) bool {
-						return item == c.Item || (c.Kind == "instructions" && strings.HasPrefix(item, "instructions/"))
-					}
-					own := slices.ContainsFunc(t.Own, blocks)
-					if t.Own == nil {
-						// Older reports don't say which tool keeps the file.
-						if slices.ContainsFunc(machine.Kept, blocks) {
-							continue
-						}
-						own = other != nil && other.Origin == "found" && (slices.Contains(other.LiveOn, t.ID) || slices.Contains(other.Next, t.ID))
-					}
-					if own {
-						if other == nil || other.Held || other.Incomplete || other.Unverified || other.Request != nil || !slices.Contains(other.LiveOn, t.ID) {
-							continue
-						}
-						if other.Version != c.Version && (c.Comparison == "" || c.Comparison != other.Comparison) {
-							continue
-						}
-					}
+				if !reader && linked && localBlocks(c, other, machine.Kept, t) {
+					continue
 				}
 				if here {
 					c.LocalTargets = append(c.LocalTargets, t.ID)
@@ -484,6 +448,29 @@ func previewDelivery(out *api.Overview, m manifest.Manifest, notesOnly map[strin
 	}
 }
 
+// A tool with its own copy links to the accepted file only when the two match.
+func localBlocks(c, other *api.Change, kept []string, t api.Target) bool {
+	blocks := func(item string) bool {
+		return item == c.Item || c.Kind == "instructions" && strings.HasPrefix(item, "instructions/")
+	}
+	live := other != nil && slices.Contains(other.LiveOn, t.ID)
+	if t.Own == nil {
+		// Older reports don't say which tool keeps the file.
+		if slices.ContainsFunc(kept, blocks) {
+			return true
+		}
+		if other == nil || other.Origin != "found" || !live && !slices.Contains(other.Next, t.ID) {
+			return false
+		}
+	} else if !slices.ContainsFunc(t.Own, blocks) {
+		return false
+	}
+	if !live || other.Held || other.Incomplete || other.Unverified || other.Request != nil {
+		return true
+	}
+	return other.Version != c.Version && (c.Comparison == "" || c.Comparison != other.Comparison)
+}
+
 // Preview the assignment after acceptance, including rules made before a
 // file was removed and tools that haven't synced yet.
 func receives(c api.Change, machine string, t api.Target, m manifest.Manifest) bool {
@@ -496,7 +483,7 @@ func receives(c api.Change, machine string, t api.Target, m manifest.Manifest) b
 	case "manifest":
 		return machine != c.Machine
 	case "settings":
-		return c.Name == "claude.json" && ref.Tool == tools.Claude || c.Name == "codex.toml" && ref.Tool == tools.Codex
+		return ref.Tool != "" && tools.SettingsTool(c.Name) == ref.Tool
 	case "instructions":
 		if !c.InLibrary && c.Origin == "found" && m.Instructions.Default == "" && c.Name == "default.md" {
 			m.Instructions.Default = c.Name
@@ -548,11 +535,11 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) (api.
 			Tool:    orEmptyMap(m.Instructions.Tool), Machine: orEmptyMap(m.Instructions.Machine), Target: orEmptyMap(m.Instructions.Target),
 		},
 	}
-	holders := func(has func(api.Target) bool) []string {
+	holders := func(kind, name string) []string {
 		ids := []string{}
 		for _, state := range states {
 			for _, t := range state.Targets {
-				if has(t) {
+				if readsItem(t, kind, name) {
 					ids = append(ids, t.ID)
 				}
 			}
@@ -560,19 +547,14 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) (api.
 		return ids
 	}
 	sizes := map[string]int{}
-	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-l", "-z", head, "--", "instructions")
-	for _, record := range bytes.Split(bytes.TrimRight(listing, "\x00"), []byte{0}) {
-		meta, path, found := strings.Cut(string(record), "\t")
-		if fields := strings.Fields(meta); found && len(fields) == 4 {
-			var size int
-			fmt.Sscan(fields[3], &size)
-			sizes[strings.TrimPrefix(path, "instructions/")] = size
-		}
+	listing, err := d.repo.Tree(head, "instructions")
+	for _, entry := range listing {
+		sizes[strings.TrimPrefix(entry.Path, "instructions/")] = entry.Size
 	}
 	for _, file := range sortedKeys(lib.Instructions) {
 		out.Instructions = append(out.Instructions, api.InstructionFile{
 			File: file, Bytes: sizes[file],
-			UsedBy: holders(func(t api.Target) bool { return t.Instructions != nil && *t.Instructions == file }),
+			UsedBy: holders("instructions", file),
 		})
 	}
 	skills := sortedKeys(lib.Skills)
@@ -586,7 +568,7 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) (api.
 		dir := head + ":skills/" + name + "/"
 		skill := api.Skill{
 			Name: name, Only: onlyOrNil(m.Skills[name].Only),
-			Recipients: holders(func(t api.Target) bool { return slices.Contains(t.Skills, name) }),
+			Recipients: holders("skill", name),
 		}
 		if data, found := files[dir+"SKILL.md"]; found {
 			skill.Description = checks.Frontmatter(data)["description"]
@@ -605,18 +587,11 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) (api.
 		name := strings.TrimSuffix(file, ".md")
 		out.Agents = append(out.Agents, api.AgentFile{
 			Name: name, Only: onlyOrNil(m.Agents[name].Only),
-			Recipients: holders(func(t api.Target) bool { return slices.Contains(t.Agents, name) }),
+			Recipients: holders("agent", name),
 		})
 	}
 	for _, file := range sortedKeys(lib.Settings) {
-		tool := ""
-		switch file {
-		case "claude.json":
-			tool = string(tools.Claude)
-		case "codex.toml":
-			tool = string(tools.Codex)
-		}
-		if tool != "" {
+		if tool := string(tools.SettingsTool(file)); tool != "" {
 			out.Settings = append(out.Settings, api.SettingsFile{File: file, Tool: tool})
 		}
 	}

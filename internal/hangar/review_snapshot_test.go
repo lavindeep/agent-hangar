@@ -6,24 +6,23 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestRemoteDecisionRequiresAReceiverThatChecksTheReview(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": skill + "Local draft.\n"})
+	w, a := testLibrary(t)
+	b := w.machine("beta", map[string]string{claudeEntry: skill + "Local draft.\n"})
 	var old machineState
 	b.must(readJSON(b.statePath(), &old))
 	old.Version = 1
 	l := b.readLocal()
 	b.must(b.report(survey{State: old, Snapshot: old.Snapshot}, &l))
-	const local = "instructions/default.md"
-	write(t, a.libraryPath(local), "Keep this draft.\n")
+	const local = defaultRules
+	a.edit(local, "Keep this draft.\n")
 	a.sync()
-	id := ChangeID(b.MachineID(), "skills/review")
-	if _, ok := a.changes()[id]; !ok {
-		t.Fatal("the older report should still be readable")
-	}
+	id := b.changeID(reviewDir)
+	a.expectPending(id, true)
 	check := func(err error) {
 		t.Helper()
 		if err == nil || !strings.Contains(err.Error(), "beta") || !strings.Contains(err.Error(), "Update") {
@@ -31,49 +30,39 @@ func TestRemoteDecisionRequiresAReceiverThatChecksTheReview(t *testing.T) {
 		}
 	}
 	check(a.KeepLocal([]string{id}, nil))
-	check(a.Discard([]string{id, ChangeID(a.MachineID(), local)}, nil))
-	_, err := a.sendRequests(b.MachineID(), request{Action: "discard", Item: "skills/review"})
+	check(a.Discard([]string{id, a.changeID(local)}, nil))
+	_, err := a.sendRequests(b.MachineID(), request{Action: "discard", Item: reviewDir})
 	check(err)
-	if len(a.readRequests(b.MachineID())) != 0 || a.read(".claude/CLAUDE.md") != "Keep this draft.\n" {
+	if len(a.readRequests(b.MachineID())) != 0 || a.read(claudeRules) != "Keep this draft.\n" {
 		t.Fatal("a decision took effect before the receiver was checked")
 	}
 	b.sync()
-	a.must(a.KeepLocal([]string{id}, nil))
+	a.keep(id)
 	b.sync()
-	if _, waiting := b.changes()[id]; waiting {
-		t.Fatal("the updated receiver should be able to carry out the request")
-	}
+	b.expectPending(id, false)
 }
 
 func TestOfferAgainChecksTheLatestLibraryBeforeClearingAKeep(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	const item = "skills/review"
+	w, a := testLibrary(t)
 	const copy = skill + "New version.\n"
-	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": copy})
-	b.must(b.KeepLocal([]string{ChangeID(b.MachineID(), item)}, nil))
-	write(t, a.libraryPath(item+"/SKILL.md"), copy)
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
-	if err := b.OfferAgain(b.MachineID(), item); err == nil {
-		t.Fatal("the matching file cannot generate another offer")
-	}
-	if !slices.Contains(b.readLocal().KeepLocal, item) || b.isLink(".claude/skills/review") || b.head() != a.head() {
+	b := w.machine("beta", map[string]string{claudeEntry: copy})
+	b.keep(b.changeID(reviewDir))
+	a.edit(reviewEntry, copy)
+	a.syncAndAccept(reviewDir)
+	testutil.Require(t, b.OfferAgain(b.MachineID(), reviewDir) != nil, "the matching file cannot generate another offer")
+	if !slices.Contains(b.readLocal().KeepLocal, reviewDir) || b.isLink(".claude/skills/review") || b.head() != a.head() {
 		t.Fatal("the newest library should leave the matching kept copy in place")
 	}
 }
 
 func TestDeletingSkillEntryPointLeavesOtherFilesAndRemovesLinks(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	const item = "skills/review"
-	id := ChangeID(a.MachineID(), item)
-	write(t, a.libraryPath(item+"/notes.md"), "Keep these notes.\n")
+	a, b := newWorld(t).pair()
+	id := a.changeID(reviewDir)
+	a.edit(reviewDir+"/notes.md", "Keep these notes.\n")
 	a.sync()
-	a.must(a.Accept([]string{id}, nil))
+	a.accept(id)
 	b.sync()
-	a.must(os.Remove(a.libraryPath(item + "/SKILL.md")))
+	a.must(os.Remove(a.libraryPath(reviewEntry)))
 	a.sync()
 	c := a.changes()[id]
 	if !c.RemovesSkill || strings.HasPrefix(c.Version, "deleted:") || !slices.Contains(c.ReceivingTargets, b.MachineID()+"/claude") {
@@ -81,17 +70,14 @@ func TestDeletingSkillEntryPointLeavesOtherFilesAndRemovesLinks(t *testing.T) {
 	}
 	a.must(a.AcceptAt(a.head(), []string{id}, map[string]string{id: c.Version}, false))
 	b.sync()
-	if b.isLink(".claude/skills/review") || b.rev(b.head()+":"+item+"/notes.md") == "" {
-		t.Fatal("the result should match the preview")
-	}
+	testutil.Require(t, !b.isLink(".claude/skills/review") && b.rev(b.head()+":"+reviewDir+"/notes.md") != "", "the result should match the preview")
 }
 
 func TestReviewedBatchRefusesChangedSharing(t *testing.T) {
 	w := newWorld(t)
-	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	write(t, a.libraryPath("skills/review/SKILL.md"), skill+"Draft.\n")
-	write(t, a.libraryPath("instructions/default.md"), "Another draft.\n")
+	a, b := w.pair()
+	a.edit(reviewEntry, skill+"Draft.\n")
+	a.edit(defaultRules, "Another draft.\n")
 	a.sync()
 	review := a.Overview()
 	versions := map[string]string{}
@@ -105,9 +91,7 @@ func TestReviewedBatchRefusesChangedSharing(t *testing.T) {
 			}
 		}
 	}
-	if len(ids) != 2 {
-		t.Fatalf("waiting = %v", ids)
-	}
+	testutil.Require(t, len(ids) == 2, "waiting = %v", ids)
 	b.must(b.AssignOnly("skill", "review", []string{"machine:" + a.MachineID()}))
 	after := b.head()
 	var stale *StaleChangeError
@@ -115,19 +99,16 @@ func TestReviewedBatchRefusesChangedSharing(t *testing.T) {
 		t.Fatalf("expected a stale review with no published changes, got %v", err)
 	}
 	b.sync()
-	if b.head() != after || b.read(".claude/CLAUDE.md") != "Be brief.\n" {
-		t.Fatal("the stale batch published part of the selection")
-	}
+	testutil.Require(t, b.head() == after && b.read(claudeRules) == "Be brief.\n", "the stale batch published part of the selection")
 }
 
 func TestDiscardPreviewNamesToolsWithNoReplacement(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	w, a := testLibrary(t)
 	a.must(a.AssignOnly("skill", "review", []string{"tool:claude"}))
 	const file = ".codex/skills/review/SKILL.md"
 	b := w.machine("beta", map[string]string{file: skill + "Local.\n"})
 	a.sync()
-	id := ChangeID(b.MachineID(), "skills/review")
+	id := b.changeID(reviewDir)
 	check := func(queued bool) {
 		t.Helper()
 		change := a.changes()[id]
@@ -136,7 +117,7 @@ func TestDiscardPreviewNamesToolsWithNoReplacement(t *testing.T) {
 		}
 	}
 	check(false)
-	a.must(a.Discard([]string{id}, nil))
+	a.discard(id)
 	check(true)
 	b.sync()
 	if _, err := os.Lstat(b.path(file)); !os.IsNotExist(err) || b.backupOf(file) != skill+"Local.\n" {
@@ -145,48 +126,38 @@ func TestDiscardPreviewNamesToolsWithNoReplacement(t *testing.T) {
 }
 
 func TestReviewedCopyRequiresTheSameTools(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	const item = "skills/review"
+	w, a := testLibrary(t)
 	const copy = skill + "Local.\n"
-	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": copy})
+	b := w.machine("beta", map[string]string{claudeEntry: copy})
 	a.sync()
-	id := ChangeID(b.MachineID(), item)
+	id := b.changeID(reviewDir)
 	head := a.head()
 	version := a.changes()[id].Version
-	write(t, b.path(".codex/skills/review/SKILL.md"), copy)
+	b.write(".codex/skills/review/SKILL.md", copy)
 	b.sync()
 
 	if err := a.AcceptAt(head, []string{id}, map[string]string{id: version}, false); err == nil {
 		t.Fatal("accepted a copy after a new tool started using it")
 	}
-	if err := a.KeepLocal([]string{id}, map[string]string{id: version}); err == nil {
-		t.Fatal("kept the copy in a tool the owner never reviewed")
-	}
-	if a.head() != head || a.read(".claude/skills/review/SKILL.md") != skill {
-		t.Fatal("the stale review changed the library")
-	}
+	testutil.Require(t, a.KeepLocal([]string{id}, map[string]string{id: version}) != nil, "kept the copy in a tool the owner never reviewed")
+	testutil.Require(t, a.head() == head && a.read(claudeEntry) == skill, "the stale review changed the library")
 }
 
 func TestConcurrentDecisionsKeepTheFirstRequest(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	const item = "skills/review"
-	b := w.machine("beta", map[string]string{".claude/" + item + "/SKILL.md": skill + "Local draft.\n"})
+	w, a := testLibrary(t)
+	b := w.machine("beta", map[string]string{".claude/" + reviewEntry: skill + "Local draft.\n"})
 	c := w.machine("gamma", map[string]string{".codex/x": ""})
 	a.sync()
 	state, err := a.receiver(b.MachineID())
 	a.must(err)
-	p, ok := findPending(state.Pending, item)
-	if !ok {
-		t.Fatal("missing local draft")
-	}
-	keep := request{Action: "keep-local", Item: item, Version: p.Version}
+	p, ok := findPending(state.Pending, reviewDir)
+	testutil.Require(t, ok, "missing local draft")
+	keep := request{Action: "keep-local", Item: reviewDir, Version: p.Version}
 	keep.Review, err = a.requestReview(originRef, keep, p)
 	a.must(err)
 
 	// The other dashboard sent its decision between review and push.
-	c.must(c.Discard([]string{ChangeID(b.MachineID(), item)}, nil))
+	c.discard(b.changeID(reviewDir))
 	if _, err := a.sendRequests(b.MachineID(), keep); err == nil || !strings.Contains(err.Error(), "pending") {
 		t.Fatalf("expected the sender to report the pending decision, got %v", err)
 	}
@@ -198,9 +169,7 @@ func TestConcurrentDecisionsKeepTheFirstRequest(t *testing.T) {
 	ref := requestsRef(b.MachineID())
 	sent, err := a.pushRequests(ref, a.rev(ref), []request{{}})
 	a.must(err)
-	if !sent {
-		t.Fatal("couldn't set up the unreadable queue")
-	}
+	testutil.Require(t, sent, "couldn't set up the unreadable queue")
 	broken := a.rev(ref)
 	if _, err := a.sendRequests(b.MachineID(), keep); err == nil || a.rev(ref) != broken {
 		t.Fatalf("sender replaced an unreadable queue: %v", err)
@@ -212,18 +181,17 @@ func TestConcurrentDecisionsKeepTheFirstRequest(t *testing.T) {
 }
 
 func TestQueuedKeepNeedsTheSameToolsAndBlocksAccept(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	const file = "skills/review/SKILL.md"
+	w, a := testLibrary(t)
+	const file = reviewEntry
 	b := w.machine("beta", map[string]string{".claude/" + file: skill + "Draft.\n"})
 	a.sync()
-	id := ChangeID(b.MachineID(), "skills/review")
+	id := b.changeID(reviewDir)
 	a.must(a.KeepLocal([]string{id}, map[string]string{id: a.changes()[id].Version}))
 	queued := a.changes()[id]
 	if queued.Request == nil || a.AcceptAt(a.head(), []string{id}, map[string]string{id: queued.Version}, false) == nil {
 		t.Fatal("a pending Keep should prevent accepting the same offer")
 	}
-	write(t, b.path(".codex/"+file), skill+"Draft.\n")
+	b.write(".codex/"+file, skill+"Draft.\n")
 	b.sync()
 	if c := b.changes()[id]; c.Request != nil || len(c.LiveOn) != 2 {
 		t.Fatalf("both copies should wait for a new decision: %+v", c)
@@ -231,43 +199,35 @@ func TestQueuedKeepNeedsTheSameToolsAndBlocksAccept(t *testing.T) {
 }
 
 func TestQueuedRemovalCannotTurnIntoAReplacement(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/x": ""})
+	a, b := newWorld(t).pair()
 	const item = "instructions/extra.md"
-	write(t, b.libraryPath(item), "Draft.\n")
+	b.edit(item, "Draft.\n")
 	b.sync()
 	a.sync()
-	id := ChangeID(b.MachineID(), item)
-	a.must(a.Discard([]string{id}, map[string]string{id: a.changes()[id].Version}))
-	write(t, a.libraryPath(item), "Published elsewhere.\n")
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
+	id := b.changeID(item)
+	a.discardListed(id)
+	a.edit(item, "Published elsewhere.\n")
+	a.syncAndAccept(item)
 	b.sync()
 	data, err := os.ReadFile(b.libraryPath(item))
 	b.must(err)
-	if string(data) != "Draft.\n" || b.changes()[id].Request != nil {
-		t.Fatal("the replacement needs a new decision")
-	}
+	testutil.Require(t, string(data) == "Draft.\n" && b.changes()[id].Request == nil, "the replacement needs a new decision")
 }
 
 func TestUseLibraryCopyCannotTurnIntoRemoval(t *testing.T) {
 	for _, step := range []string{"before review arrives", "while queued", "new link"} {
 		t.Run(step, func(t *testing.T) {
-			w := newWorld(t)
-			a := w.library()
-			const item = "skills/review"
+			w, a := testLibrary(t)
+			const item = reviewDir
 			const dir = ".codex/skills/review"
 			const draft = skill + "Local.\n"
 			b := w.machine("beta", map[string]string{dir + "/SKILL.md": draft})
 			a.sync()
-			id := ChangeID(b.MachineID(), item)
+			id := b.changeID(item)
 			versions := map[string]string{id: a.changes()[id].Version}
 			if step == "before review arrives" {
 				a.must(a.AssignOnly("skill", "review", []string{"tool:claude"}))
-				if err := a.Discard([]string{id}, versions); err == nil {
-					t.Fatal("the outdated replacement was sent")
-				}
+				testutil.Require(t, a.Discard([]string{id}, versions) != nil, "the outdated replacement was sent")
 			} else {
 				a.must(a.Discard([]string{id}, versions))
 				if step == "new link" {
@@ -289,17 +249,15 @@ func TestUseLibraryCopyCannotTurnIntoRemoval(t *testing.T) {
 
 func TestProposalReviewedFromARecipientAfterItsLocalCopyAppears(t *testing.T) {
 	w := newWorld(t)
-	const file = ".claude/skills/review/SKILL.md"
+	const file = claudeEntry
 	a := w.machine("alpha", map[string]string{file: skill})
-	b := w.machine("beta", map[string]string{".claude/x": ""})
+	b := w.claude("beta")
 	b.sync()
-	id := ChangeID(a.MachineID(), "skills/review")
+	id := a.changeID(reviewDir)
 	change := b.changes()[id]
-	if !slices.Contains(change.Reaches, b.MachineID()) {
-		t.Fatalf("expected the original preview to include beta: %+v", change)
-	}
+	testutil.Require(t, slices.Contains(change.Reaches, b.MachineID()), "expected the original preview to include beta: %+v", change)
 	before := b.head()
-	write(t, b.path(file), skill+"My own work.\n")
+	b.write(file, skill+"My own work.\n")
 	var stale *StaleChangeError
 	err := b.AcceptAt(before, []string{id}, map[string]string{id: change.Version}, false)
 	if !errors.As(err, &stale) {

@@ -12,12 +12,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/lavindeep/agent-hangar/internal/checks"
 	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
+	"github.com/lavindeep/agent-hangar/internal/place"
 	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
@@ -25,13 +25,8 @@ import (
 // commit it was copied at. A copy never updates on its own.
 const sourceFile = ".hangar-source.json"
 
-// editManifest commits one change to hangar.toml straight to the library. Only a person
-// calls these, from the dashboard or a terminal, so the call is the review.
-func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, lib accepted) error) error {
-	return d.editManifestAt("", subject, edit)
-}
-
-func (d *Hangar) editManifestAt(head, subject string, edit func(m *manifest.Manifest, lib accepted) error) error {
+// Rules and reversals publish directly, then apply the accepted result on this machine.
+func (d *Hangar) editLibrary(build func(base string) (string, error)) error {
 	release, err := d.lock()
 	if err != nil {
 		return err
@@ -41,7 +36,25 @@ func (d *Hangar) editManifestAt(head, subject string, edit func(m *manifest.Mani
 	if err != nil {
 		return err
 	}
-	err = d.publish(&l, func(base string) (string, error) {
+	err = d.publish(&l, build)
+	if err != nil {
+		return err
+	}
+	if err := d.saveLocal(l); err != nil {
+		return err
+	}
+	_, err = d.sync()
+	return err
+}
+
+// editManifest commits one change to hangar.toml straight to the library. Only a person
+// calls these, from the dashboard or a terminal, so the call is the review.
+func (d *Hangar) editManifest(subject string, edit func(m *manifest.Manifest, lib accepted) error) error {
+	return d.editManifestAt("", subject, edit)
+}
+
+func (d *Hangar) editManifestAt(head, subject string, edit func(m *manifest.Manifest, lib accepted) error) error {
+	return d.editLibrary(func(base string) (string, error) {
 		if head != "" && head != base {
 			return "", errors.New("the library changed. Refresh and reopen the rule to review it again")
 		}
@@ -58,14 +71,6 @@ func (d *Hangar) editManifestAt(head, subject string, edit func(m *manifest.Mani
 			return ix.put(manifest.File, m.Encode(), false)
 		})
 	})
-	if err != nil {
-		return err
-	}
-	if err := d.saveLocal(l); err != nil {
-		return err
-	}
-	_, err = d.sync()
-	return err
 }
 
 // AssignInstructions sets which instructions file a scope reads. scope is default, tool,
@@ -216,16 +221,7 @@ func (d *Hangar) Rollback(commit string) error {
 
 // RollbackAt checks the version the owner reviewed after each fetch, including push retries.
 func (d *Hangar) RollbackAt(head, commit string) error {
-	release, err := d.lock()
-	if err != nil {
-		return err
-	}
-	defer release()
-	l, err := d.loadLocal()
-	if err != nil {
-		return err
-	}
-	err = d.publish(&l, func(base string) (string, error) {
+	return d.editLibrary(func(base string) (string, error) {
 		if head != "" && head != base {
 			return "", errors.New("the library changed. Refresh History and review the change again")
 		}
@@ -267,14 +263,6 @@ func (d *Hangar) RollbackAt(head, commit string) error {
 		text := message("Roll back: "+subject, map[string]string{"Kind": "rollback", "Rollback": full})
 		return d.commitTree(tree, []string{base}, text, d.owner())
 	})
-	if err != nil {
-		return err
-	}
-	if err := d.saveLocal(l); err != nil {
-		return err
-	}
-	_, err = d.sync()
-	return err
 }
 
 // CanRollBack says why commit can't be rolled back, so the owner isn't asked first.
@@ -313,7 +301,7 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 	}
 	defer release()
 	var item string
-	out := map[string][]byte{}
+	batch := make(map[string]importFile, len(files))
 	switch kind {
 	case "skill":
 		item = "skills/" + name
@@ -333,13 +321,13 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 			if err := checkLFS(rel, content); err != nil {
 				return err
 			}
-			out[item+"/"+rel] = content
+			batch[rel] = droppedFile(content)
 		}
-		if _, has := out[item+"/SKILL.md"]; !has {
+		if _, hasSkill := batch["SKILL.md"]; !hasSkill {
 			return errors.New("a skill needs a SKILL.md at its top level, and what was dropped has none")
 		}
-		if config, ok := out[item+"/.gitmodules"]; ok {
-			if err := paths.checkSubmodules(config); err != nil {
+		if config, ok := batch[".gitmodules"]; ok {
+			if err := paths.checkSubmodules(config.content); err != nil {
 				return err
 			}
 		}
@@ -349,38 +337,13 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 		}
 		item = map[string]string{"instructions": "instructions/", "agent": "agents/"}[kind] + name + ".md"
 		for _, content := range files {
-			out[item] = content
+			batch[""] = droppedFile(content)
 		}
 	default:
 		return fmt.Errorf("%q isn't skill, instructions or agent", kind)
 	}
-	if err := d.mustBeNew(item); err != nil {
+	if err := d.writeImport(item, batch, nil); err != nil {
 		return err
-	}
-	// The item is claimed before anything is written, so a failure removes only what this
-	// drop made. A skill's folder is claimed with Mkdir, a single file by creating it.
-	claimed := false
-	if kind == "skill" {
-		if err := os.Mkdir(d.libraryPath(item), 0o755); err != nil {
-			return err
-		}
-		claimed = true
-	}
-	for rel, content := range out {
-		full := d.libraryPath(rel)
-		if err = os.MkdirAll(filepath.Dir(full), 0o755); err == nil {
-			err = createFile(full, content, dropMode(content))
-		}
-		claimed = claimed || err == nil
-		if errors.Is(err, fs.ErrExist) {
-			err = fmt.Errorf("%s names a file already written from this drop, as names that differ only in letter case do on this computer. Rename one of them and drop it again", path.Base(rel))
-		}
-		if err != nil {
-			if claimed {
-				os.RemoveAll(d.libraryPath(item))
-			}
-			return err
-		}
 	}
 	_, err = d.sync()
 	return err
@@ -399,18 +362,10 @@ func nameProblem(name string) string {
 	return ""
 }
 
-func (d *Hangar) libraryNames(head, dir string) ([]string, error) {
-	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "--name-only", "-z", head, "--", dir)
-	if err != nil {
-		return nil, err
-	}
-	return strings.Split(string(listing), "\x00"), nil
-}
-
 // checkCase compares a proposed name with the library and, on import, the local folder too.
 func (d *Hangar) checkCase(head, item string, entries []os.DirEntry) error {
 	dir, _ := path.Split(item)
-	others, err := d.libraryNames(head, dir)
+	others, err := d.repo.TreeNames(head, "--", dir)
 	if err != nil {
 		return err
 	}
@@ -454,7 +409,7 @@ func (d *Hangar) mustBeNew(item string) error {
 	}
 	resolved, err := filepath.EvalSymlinks(parent)
 	root, rootErr := filepath.EvalSymlinks(d.repo.Dir)
-	if err != nil || rootErr != nil || !within(resolved, root) {
+	if err != nil || rootErr != nil || !place.Within(resolved, root) {
 		return fmt.Errorf("%s isn't a plain folder inside the library, so nothing was written", parent)
 	}
 	return nil
@@ -522,11 +477,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s at that link isn't a commit: %w", repoURL, err)
 	}
-	list := []string{"ls-tree", "-r", "-l", "-z", commit}
-	if folder != "" {
-		list = append(list, "--", folder)
-	}
-	listing, err := src.Raw(gitx.Cmd{}, list...)
+	listing, err := src.Tree(commit, folder)
 	if err != nil {
 		return "", fmt.Errorf("couldn't read %s: %w", repoURL, err)
 	}
@@ -534,23 +485,15 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if folder != "" {
 		prefix = folder + "/"
 	}
-	type blob struct {
-		rel, oid   string
-		executable bool
-	}
-	var files []blob
+	var files []gitx.Entry
 	var ids []string
 	var inside []string
 	paths := importPaths{{"", foldImportName(sourceFile)}: sourceFile}
 	var pathErr error
 	hasSkill, total := false, 0
-	for _, record := range bytes.Split(listing, []byte{0}) {
-		meta, file, found := strings.Cut(string(record), "\t")
-		fields := strings.Fields(meta)
-		if !found || len(fields) != 4 {
-			continue
-		}
-		if file == folder && fields[0] == "160000" {
+	for _, entry := range listing {
+		file, mode := entry.Path, entry.Mode
+		if file == folder && mode == "160000" {
 			return "", missingSubmodule(file)
 		}
 		rel, under := strings.CutPrefix(file, prefix)
@@ -558,7 +501,6 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 			continue
 		}
 		// A link could point anywhere on this machine. A submodule needs a separate repository.
-		mode := fields[0]
 		if mode != "100644" && mode != "100755" && mode != "160000" {
 			continue
 		}
@@ -582,10 +524,10 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 			pathErr = missingSubmodule(rel)
 			continue
 		}
-		size, _ := strconv.Atoi(fields[3])
-		total += size
-		ids = append(ids, fields[2])
-		files = append(files, blob{rel: rel, oid: fields[2], executable: mode == "100755"})
+		total += entry.Size
+		ids = append(ids, entry.OID)
+		entry.Path = rel
+		files = append(files, entry)
 	}
 	if !hasSkill {
 		switch {
@@ -608,22 +550,20 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("couldn't read the skill from %s: %w", repoURL, err)
 	}
-	var skillFile []byte
+	batch := make(map[string]importFile, len(files))
 	for _, file := range files {
-		content, ok := contents[file.oid]
+		content, ok := contents[file.OID]
 		if !ok {
-			return "", fmt.Errorf("couldn't read %s from %s", file.rel, repoURL)
+			return "", fmt.Errorf("couldn't read %s from %s", file.Path, repoURL)
 		}
-		if err := checkLFS(file.rel, content); err != nil {
+		if err := checkLFS(file.Path, content); err != nil {
 			return "", err
 		}
-		if file.rel == "SKILL.md" {
-			skillFile = content
-		}
+		batch[file.Path] = importFile{content, file.Mode == "100755"}
 	}
 	name := path.Base(folder)
 	if folder == "" || nameProblem(name) != "" {
-		name = checks.Frontmatter(skillFile)["name"]
+		name = checks.Frontmatter(batch["SKILL.md"].content)["name"]
 	}
 	if !safeName.MatchString(name) {
 		given := fmt.Sprintf("its SKILL.md names it %q", name)
@@ -645,48 +585,67 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	}
 	defer release()
 	item := "skills/" + name
-	if err := d.mustBeNew(item); err != nil {
-		return "", err
-	}
-	dest := d.libraryPath(item)
-	// The source record goes in first, so a skill copied only in part still waits for a person.
 	record, _ := json.MarshalIndent(map[string]string{"url": cleanURL(repoURL), "path": folder, "commit": commit}, "", "  ")
-	// Mkdir claims the folder, so the cleanup below removes only what this import made.
-	if err = os.Mkdir(dest, 0o755); err != nil {
-		return "", err
-	}
-	err = os.WriteFile(filepath.Join(dest, sourceFile), append(record, '\n'), 0o644)
-	for _, file := range files {
-		if err != nil {
-			break
-		}
-		mode := os.FileMode(0o644)
-		if file.executable {
-			mode = 0o755
-		}
-		target := filepath.Join(dest, filepath.FromSlash(file.rel))
-		if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-			err = createFile(target, contents[file.oid], mode)
-		}
-		if errors.Is(err, fs.ErrExist) {
-			err = fmt.Errorf("%s names a file the import already wrote, as names that differ only in letter case do on this computer. Ask the skill's author to rename it", file.rel)
-		}
-	}
-	if err != nil {
-		os.RemoveAll(dest)
+	if err := d.writeImport(item, batch, append(record, '\n')); err != nil {
 		return "", err
 	}
 	_, err = d.sync()
 	return name, err
 }
 
-// dropMode picks a dropped file's mode. A browser doesn't pass the executable bit on, so a
-// file that starts with #! is taken to be a script and kept runnable.
-func dropMode(content []byte) os.FileMode {
-	if bytes.HasPrefix(content, []byte("#!")) {
-		return 0o755
+type importFile struct {
+	content    []byte
+	executable bool
+}
+
+// Browsers omit the executable bit. Keep scripts with a shebang runnable.
+func droppedFile(content []byte) importFile {
+	return importFile{content, bytes.HasPrefix(content, []byte("#!"))}
+}
+
+// A skill claims its folder with Mkdir. A single file claims its name
+// with exclusive creation. Clean up only what this import created.
+func (d *Hangar) writeImport(item string, files map[string]importFile, record []byte) error {
+	if err := d.mustBeNew(item); err != nil {
+		return err
 	}
-	return 0o644
+	dest := d.libraryPath(item)
+	skill := strings.HasPrefix(item, "skills/")
+	if skill {
+		if err := os.Mkdir(dest, 0o755); err != nil {
+			return err
+		}
+	}
+	// Record the source first so even a partial copy waits for review.
+	var err error
+	if record != nil {
+		err = createFile(filepath.Join(dest, sourceFile), record, 0o644)
+	}
+	for _, rel := range sortedKeys(files) {
+		if err != nil {
+			break
+		}
+		file := files[rel]
+		target := filepath.Join(dest, filepath.FromSlash(rel))
+		mode := os.FileMode(0o644)
+		if file.executable {
+			mode = 0o755
+		}
+		if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
+			err = createFile(target, file.content, mode)
+		}
+		if errors.Is(err, fs.ErrExist) {
+			if record != nil {
+				err = fmt.Errorf("%s names a file the import already wrote, as names that differ only in letter case do on this computer. Ask the skill's author to rename it", rel)
+			} else {
+				err = fmt.Errorf("%s names a file already written from this drop, as names that differ only in letter case do on this computer. Rename one of them and drop it again", filepath.Base(target))
+			}
+		}
+	}
+	if err != nil && skill {
+		os.RemoveAll(dest)
+	}
+	return err
 }
 
 // createFile writes a new file and fails if the name already holds one. On some disks two
@@ -704,11 +663,6 @@ func createFile(path string, content []byte, mode os.FileMode) error {
 		os.Remove(path)
 	}
 	return err
-}
-
-func within(target, root string) bool {
-	rel, err := filepath.Rel(root, target)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // fetchFailed says what to check when git couldn't reach a repository.

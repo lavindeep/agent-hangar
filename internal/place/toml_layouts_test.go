@@ -1,9 +1,12 @@
 package place
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestTOMLKeepsLineEndingsAndCommentsOfMultiLineValues(t *testing.T) {
@@ -92,5 +95,55 @@ func TestCodexAddsASettingBesideADottedKey(t *testing.T) {
 		if got := read(t, path); len(s.Problems) > 0 || got != want {
 			t.Errorf("got %q with %v, want %q", got, s.Problems, want)
 		}
+	}
+}
+
+func TestRemovingCodexTrustKeepsANanValue(t *testing.T) {
+	p := placer(t)
+	hooksPath := write(t, filepath.Join(p.Home, ".codex", "hooks.json"),
+		`{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "\"/bin/hangar\" hook session-start --tool codex", "timeout": 15}]}]}}`)
+	configPath := write(t, filepath.Join(p.Home, ".codex", "config.toml"), fmt.Sprintf(
+		"limit = nan\n\n[[limits]]\nlimit = nan\n\n[hooks.state.%q]\ntrusted_hash = \"sha256:hangar\"\n", hooksPath+":session_start:0:0"))
+	s := Settings{Placer: p}
+	s.RemoveCodexHooks(hooksPath, configPath)
+	if got := read(t, configPath); len(s.Problems) != 0 || got != "limit = nan\n\n[[limits]]\nlimit = nan\n" {
+		t.Fatalf("the trust record should go and nan should stay, got %v:\n%s", s.Problems, got)
+	}
+}
+
+func TestASharedStringWithDELIsWritten(t *testing.T) {
+	p := placer(t)
+	path := filepath.Join(p.Home, ".codex", "config.toml")
+	s := Settings{Placer: p}
+	s.Codex(filepath.Join(p.Home, ".codex", "hooks.json"), path, []byte("key = \"a\\u007Fb\"\n"), nil)
+	if got := read(t, path); len(s.Problems) != 0 || got != "key = \"a\\u007Fb\"\n" {
+		t.Fatalf("got %v:\n%q", s.Problems, got)
+	}
+}
+
+// A problem reported once mustn't hide a later failure: uninstall reaching the same
+// config.toml again must still leave hooks.json alone when the trust records can't move.
+func TestARepeatedTrustFailureStillStopsUninstall(t *testing.T) {
+	p := placer(t)
+	original := `{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "\"/bin/hangar\" hook session-start --tool codex", "timeout": 15}]}, {"hooks": [{"type": "command", "command": "echo owner"}]}]}}`
+	hooksPath := write(t, filepath.Join(p.Home, ".codex", "hooks.json"), original)
+	configPath := write(t, filepath.Join(p.Home, ".codex", "config.toml"), fmt.Sprintf(
+		"hooks.state.%q.trusted_hash = \"sha256:hangar\"\n", hooksPath+":session_start:0:0"))
+	s := Settings{Placer: p}
+	for range 2 {
+		s.RemoveCodexHooks(hooksPath, configPath)
+		testutil.Equal(t, read(t, hooksPath), original)
+	}
+	testutil.Require(t, len(s.Problems) == 1, "the failure should be reported once, got %v", s.Problems)
+}
+
+// A value TOML can't hold on one line, such as tables inside a list, is a failed edit too.
+func TestTOMLFailsOnAValueItCantWrite(t *testing.T) {
+	p := placer(t)
+	path := write(t, filepath.Join(p.Home, ".codex", "config.toml"), "")
+	s := Settings{Placer: p}
+	edit := TOMLEdit{Name: "a list of tables", Set: []TOMLEntry{{Key: "list", Value: []any{map[string]any{"a": int64(1)}}}}}
+	if s.TOML(path, edit) {
+		t.Fatalf("TOML reported success for a value it couldn't write, problems %v", s.Problems)
 	}
 }

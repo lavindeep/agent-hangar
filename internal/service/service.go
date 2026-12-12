@@ -120,7 +120,7 @@ func Install(home, exe string) (string, error) {
 			return "", fmt.Errorf("Agent Hangar will start at your next login, but couldn't be started now: %w", err)
 		}
 		if !kept {
-			return "Agent Hangar runs now, but the program that ran this command stops it when it closes. It starts again when you log in. To keep it running until then, run hangar service install in a terminal of your own.", nil
+			return "Agent Hangar runs now, but the program that ran this command may stop it when it closes. It starts again when you log in. To keep it running until then, run hangar service install in a terminal of your own.", nil
 		}
 		return "Agent Hangar now runs in the background and starts when you log in.", nil
 	}

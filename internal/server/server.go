@@ -130,6 +130,9 @@ func forwarded(r *http.Request) bool {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	// Pairing happens before a device has a page token. Only the dashboard's
+	// own page should be able to spend a pairing attempt from a browser.
+	pair := http.NewCrossOriginProtection().Handler(http.HandlerFunc(s.pair))
 	// allows lists each route's method, so a request with another method gets 405.
 	allows := map[string]string{}
 	get := func(pattern string, handle func(r *http.Request) (any, error)) {
@@ -307,7 +310,7 @@ func (s *Server) Handler() http.Handler {
 				return
 			case paired(r, pairing):
 			case r.Method == http.MethodPost && r.URL.Path == "/pair":
-				s.pair(w, r)
+				pair.ServeHTTP(w, r)
 				return
 			case strings.HasPrefix(r.URL.Path, "/api/"):
 				writeJSON(w, http.StatusUnauthorized, api.Error{Error: "This device isn't paired with Agent Hangar."})

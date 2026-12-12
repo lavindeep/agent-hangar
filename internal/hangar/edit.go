@@ -314,28 +314,42 @@ func nameProblem(name string) string {
 	return ""
 }
 
-func (d *Hangar) mustBeNew(item string) error {
-	if d.rev(d.head()+":"+item) != "" {
-		return fmt.Errorf("%s is already in the library. Edit it in place, and the edit will wait here for you", item)
-	}
-	// macOS and Windows read two names that differ only in letter case as one name.
-	dir, base := path.Split(item)
-	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "--name-only", "-z", d.head(), "--", dir)
+func (d *Hangar) libraryNames(head, dir string) ([]string, error) {
+	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "--name-only", "-z", head, "--", dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	others := strings.Split(string(listing), "\x00")
-	entries, err := os.ReadDir(d.libraryPath(dir))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	return strings.Split(string(listing), "\x00"), nil
+}
+
+// checkCase compares a proposed name with the library and, on import, the local folder too.
+func (d *Hangar) checkCase(head, item string, entries []os.DirEntry) error {
+	dir, _ := path.Split(item)
+	others, err := d.libraryNames(head, dir)
+	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
 		others = append(others, dir+entry.Name())
 	}
 	for _, other := range others {
-		if name := path.Base(other); name != base && strings.EqualFold(name, base) {
-			return fmt.Errorf("%s differs from %s only in letter case, which macOS and Windows read as the same name. Pick another name", item, dir+name)
+		if other != item && strings.EqualFold(other, item) {
+			return fmt.Errorf("%s differs from %s only in letter case, which macOS and Windows read as the same name. Pick another name", item, other)
 		}
+	}
+	return nil
+}
+
+func (d *Hangar) mustBeNew(item string) error {
+	if d.rev(d.head()+":"+item) != "" {
+		return fmt.Errorf("%s is already in the library. Edit it in place, and the edit will wait here for you", item)
+	}
+	entries, err := os.ReadDir(d.libraryPath(path.Dir(item)))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := d.checkCase(d.head(), item, entries); err != nil {
+		return err
 	}
 	if _, err := os.Lstat(d.libraryPath(item)); err == nil {
 		// A rollback leaves what the library never held, such as a .venv, in the folder. The

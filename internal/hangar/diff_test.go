@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// A change that only flips the executable bit says so, rather than showing an empty diff.
-func TestTheDiffSaysWhenAFileStopsBeingExecutable(t *testing.T) {
+func TestTheDiffShowsExecutableFiles(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no executable bit")
 	}
@@ -19,12 +18,17 @@ func TestTheDiffSaysWhenAFileStopsBeingExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+	id := ChangeID(a.MachineID(), "skills/review")
+	diff, err := a.ChangeDiff(id, "")
+	if err != nil || len(diff.Files) != 1 || diff.Files[0].Status != "added" || diff.Files[0].Mode != "+x" {
+		t.Fatalf("the diff should show that the new script is executable: %+v %v", diff, err)
+	}
+	a.must(a.Accept([]string{id}, nil))
 	if err := os.Chmod(script, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	a.sync()
-	diff, err := a.ChangeDiff(ChangeID(a.MachineID(), "skills/review"), "")
+	diff, err = a.ChangeDiff(id, "")
 	if err != nil || len(diff.Files) != 1 || diff.Files[0].Mode != "-x" || diff.Files[0].Patch != "" {
 		t.Fatalf("the diff should show only that run.sh stops being executable: %+v %v", diff, err)
 	}

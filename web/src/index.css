@@ -153,11 +153,16 @@
   }
 
   /*
-    Room for a toast, set while one shows. Below lg the page scrolls; from lg up the panel does,
-    so the room goes on whichever scrolls.
+    Room for a toast, or the bar of selected changes, set while one shows. Below lg the page
+    scrolls; from lg up the panel does, so the room goes on whichever scrolls.
   */
   html {
-    scroll-padding-bottom: var(--toast-room, 0px);
+    scroll-padding-bottom: max(var(--toast-room, 0px), var(--selection-room, 0px));
+  }
+
+  /* From lg up the list scrolls on its own, under the bar of selected changes. */
+  [data-list] {
+    scroll-padding-bottom: var(--selection-room, 0px);
   }
 
   /* Below lg the sticky phone bar covers the top 56px, so focus scrolls clear of it. */

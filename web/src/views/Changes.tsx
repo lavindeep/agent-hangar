@@ -16,7 +16,7 @@ import {
   Undo2,
   type LucideIcon,
 } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { Api } from "../api/client";
 import type { Change, Overview } from "../api/types";
 import { DiffView } from "../components/DiffView";
@@ -99,6 +99,8 @@ export function Changes({ selected }: { selected: string | null }) {
   };
   const ticking = open.length > 1 || selection.length > 0;
   const [asked, setAsked] = useState<Asked | null>(null);
+  // A dialog whose changes were all decided elsewhere closes, so it can't come back over new ones.
+  if (asked && !asked.changes.some((change) => changes.some((other) => other.id === change.id))) setAsked(null);
   // The last copy of the named change seen here, to tell a request its machine carried out.
   const lastSeen = useRef<Change>(undefined);
   useEffect(() => {
@@ -376,6 +378,17 @@ function SelectionBar({ selection, onAsk }: { selection: Change[]; onAsk: (asked
   const hangar = useHangar();
   // Its buttons share their names with the open change's, so the count names the group.
   const countId = useId();
+  // Room the bar covers, so a row that takes focus scrolls clear of it.
+  const bar = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() => root.style.setProperty("--selection-room", `${bar.current?.offsetHeight ?? 0}px`));
+    if (bar.current) observer.observe(bar.current);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--selection-room");
+    };
+  }, []);
   const count = selection.length;
   const each = selection.map((change) => bulkFor(change, hangar));
   const alone = selection.filter((_, at) => each[at]?.length === 0);
@@ -400,7 +413,7 @@ function SelectionBar({ selection, onAsk }: { selection: Change[]; onAsk: (asked
           ...(twice && fits("accept") ? [`${twice.name} is selected from more than one machine, and the library takes one.`] : []),
         ];
   return (
-    <div role="group" aria-labelledby={countId} className="sticky bottom-0 z-20 space-y-2 border-t border-line bg-panel/85 px-4 py-3 backdrop-blur-md">
+    <div ref={bar} role="group" aria-labelledby={countId} className="sticky bottom-0 z-20 space-y-2 border-t border-line bg-panel/85 px-4 py-3 backdrop-blur-md">
       <div className="flex flex-wrap items-center gap-2">
         <span id={countId} className="mr-auto text-sm font-medium">
           {count} selected

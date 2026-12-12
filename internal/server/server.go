@@ -60,8 +60,10 @@ func (s *Server) Loop(ctx context.Context) {
 		}
 		recheck = report.Recheck
 	}
-	sync()
+	// An edit made while Git pushes a report hasn't been scanned yet. Compare
+	// the next look with the files from before the sync.
 	synced := s.d.Fingerprint()
+	sync()
 	previous := synced
 	var changedAt, askedAt time.Time
 	ticker := time.NewTicker(2 * time.Second)
@@ -91,8 +93,7 @@ func (s *Server) Loop(ctx context.Context) {
 		}
 		if due {
 			sync()
-			synced = s.d.Fingerprint()
-			previous, changedAt = synced, time.Time{}
+			synced, changedAt = current, time.Time{}
 		}
 	}
 }

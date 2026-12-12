@@ -5,7 +5,8 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 ## Before you start
 
 - Install `hangar` on each machine, as the [README](../README.md#install) shows.
-- Set up each machine to reach your repository with git without a password prompt, such as with an SSH key or a credential helper. Agent Hangar runs git in the background, where it cannot ask you.
+- Agent Hangar saves your library's clone address on disk. Leave out passwords, tokens, queries, and fragments.
+- Git needs to connect in the background without a prompt. For HTTPS, leave the username out of the address and use a credential helper or `gh auth login`. For SSH, keep the username in the address and add the machine's SSH key to your account.
 - Open each agent tool once on each machine. Agent Hangar finds a tool by its config folder, such as `~/.claude`, and links nothing into a tool whose folder does not exist yet. A tool you open for the first time later joins at the next sync.
 
 ## Set up the first machine

@@ -17,16 +17,8 @@ func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in ssh is a shell script")
 	}
-	root := t.TempDir()
-	remote := filepath.Join(root, "remote.git")
-	if out, err := exec.Command("git", "init", "--quiet", "--bare", "--initial-branch=main", remote).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
-	env := hangar.Env{Home: filepath.Join(root, "home"), Dir: filepath.Join(root, "hangar"), Host: "alpha", OS: runtime.GOOS, Version: "test", Now: time.Now}
-	d, err := hangar.Init(env, remote, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	d, env, remote := testLibrary(t)
+	root := filepath.Dir(remote)
 	// A stand-in ssh that hangs while hold exists, like a host that drops packets.
 	hold, started := filepath.Join(root, "hold"), filepath.Join(root, "started")
 	ssh := filepath.Join(root, "ssh")
@@ -81,4 +73,49 @@ func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
 			t.Errorf("%s waited for the sync, so the dashboard looks stuck", path)
 		}
 	}
+}
+
+func testLibrary(t *testing.T) (*hangar.Hangar, hangar.Env, string) {
+	t.Helper()
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	if out, err := exec.Command("git", "init", "--quiet", "--bare", "--initial-branch=main", remote).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	env := hangar.Env{Home: filepath.Join(root, "home"), Dir: filepath.Join(root, "hangar"), Host: "alpha", OS: runtime.GOOS, Version: "test", Now: time.Now}
+	d, err := hangar.Init(env, remote, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, env, remote
+}
+
+func TestLoopFindsEditsMadeWhilePushingAReport(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the git hook is a shell script")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	d, env, _ := testLibrary(t)
+	claude := filepath.Join(env.Home, ".claude")
+	if err := os.MkdirAll(claude, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The first push happens after the scan, while the sync is still running.
+	t.Setenv("EDIT_PATH", filepath.Join(claude, "CLAUDE.md"))
+	hook := filepath.Join(env.Dir, "library", ".git", "hooks", "pre-push")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\n[ -f \"$EDIT_PATH\" ] || echo hello > \"$EDIT_PATH\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		New(d, nil, nil, nil).Loop(t.Context())
+	}()
+	t.Cleanup(func() { <-done })
+	for deadline := time.Now().Add(12 * time.Second); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		if changes := d.Overview().Changes; len(changes) == 1 && changes[0].Item == "instructions/default.md" {
+			return
+		}
+	}
+	t.Fatal("the edit made during sync never appeared for review")
 }

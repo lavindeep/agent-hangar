@@ -169,8 +169,16 @@ func reaches(states []machineState, from string, p pendingItem, kind, name strin
 // which it needs to connect, and loses a password. Any other address loses its whole user part,
 // since a token sits in the user name of an https one.
 func cleanURL(raw string) string {
+	if !strings.Contains(raw, "://") {
+		return raw
+	}
+	raw, _, _ = strings.Cut(raw, "?")
+	raw, _, _ = strings.Cut(raw, "#")
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.User == nil {
+	if err != nil {
+		return ""
+	}
+	if parsed.User == nil {
 		return raw
 	}
 	switch parsed.Scheme {

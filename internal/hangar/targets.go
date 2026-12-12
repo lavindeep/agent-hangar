@@ -82,7 +82,10 @@ func (d *Hangar) AddTarget(tool, dir, name string) (string, error) {
 		return "", err
 	}
 	defer release()
-	l := d.loadLocal()
+	l, err := d.loadLocal()
+	if err != nil {
+		return "", err
+	}
 	entry := extraTarget{Tool: tool, Slug: slug(name), Name: name, Dir: dir}
 	if entry.Slug == "" {
 		return "", fmt.Errorf("the name %q has no letters or digits to make an id from", name)

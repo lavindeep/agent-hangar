@@ -127,9 +127,23 @@ func TestUninstallStopsBeforeChangingToolsWhenLocalJSONIsUnreadable(t *testing.T
 	if !a.isLink("work-claude/CLAUDE.md") {
 		t.Fatal("the added folder should read the library's instructions")
 	}
-	write(t, filepath.Join(a.env.Dir, "local.json"), "{")
+	path := filepath.Join(a.env.Dir, "local.json")
+	write(t, path, "{")
+	if _, err := a.Sync(); err == nil {
+		t.Error("sync ignored a broken local.json")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "{" {
+		t.Errorf("sync replaced the broken local.json: %s %v", data, err)
+	}
 	if err := a.CheckUninstall(); err == nil {
-		t.Fatal("the check before stopping the background program missed the unreadable local.json")
+		t.Error("the check before stopping the background program missed the unreadable local.json")
+	}
+	a.must(os.Remove(path))
+	if _, err := a.Sync(); err == nil {
+		t.Error("sync forgot the added folder when local.json went missing")
+	}
+	if err := a.CheckUninstall(); err == nil {
+		t.Error("the uninstall check missed the missing local.json")
 	}
 	if _, err := a.Uninstall(false); err == nil {
 		t.Fatal("uninstall went ahead without knowing every folder it links into")

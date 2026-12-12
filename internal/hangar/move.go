@@ -23,16 +23,18 @@ import (
 const moveStage = "hangar-move"
 
 type move struct {
-	From  string
-	To    string
-	Modes bool
-	Files []moveFile
+	From       string
+	To         string
+	Modes      bool
+	Files      []moveFile
+	Submodules [][]byte `json:",omitempty"` // gitlinks replaced by ordinary folders
 }
 
 type moveFile struct {
-	Path   []byte // Git paths can contain bytes JSON strings would lose.
-	Before string
-	Remove bool
+	Path    []byte // Git paths can contain bytes JSON strings would lose.
+	Before  string
+	Remove  bool
+	Members [][]byte `json:",omitempty"` // paths published together in a new skill folder
 
 	staged    string // incoming Git checkout
 	parked    string // previous file held until the move finishes
@@ -107,9 +109,27 @@ func (d *Hangar) moveLibrary(m move, remove, checkout []string, before map[strin
 	if _, err := os.Stat(d.movePath()); !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("a previous library update is still in progress. Run hangar sync to finish it")
 	}
-	for i, paths := range [][]string{remove, checkout} {
-		for _, path := range paths {
-			m.Files = append(m.Files, moveFile{Path: []byte(path), Before: before[path], Remove: i == 0})
+	// Publish a new skill with one directory rename. A link followed by a
+	// receipt can't distinguish an immediate editor save from a different
+	// local skill that appeared just before the first link.
+	for _, path := range remove {
+		m.Files = append(m.Files, moveFile{Path: []byte(path), Before: before[path], Remove: true})
+	}
+	folders := map[string]int{}
+	for _, path := range checkout {
+		item := itemOf(path)
+		if strings.HasPrefix(item, "skills/") && path == item+"/SKILL.md" && before[path] == "" {
+			if _, err := os.Lstat(d.libraryPath(item)); errors.Is(err, fs.ErrNotExist) {
+				folders[item] = len(m.Files)
+				m.Files = append(m.Files, moveFile{Path: []byte(item)})
+			}
+		}
+	}
+	for _, path := range checkout {
+		if i, ok := folders[itemOf(path)]; ok {
+			m.Files[i].Members = append(m.Files[i].Members, []byte(path))
+		} else {
+			m.Files = append(m.Files, moveFile{Path: []byte(path), Before: before[path]})
 		}
 	}
 	dir := d.stagePath()
@@ -392,6 +412,15 @@ func (d *Hangar) finishMove(m move, l *local, advanced bool) error {
 		return err
 	}
 	defer root.Close()
+	// A submodule can have been checked out while the move was stopped.
+	// Recheck its Git metadata even after some files have been installed.
+	if !advanced {
+		for _, path := range m.Submodules {
+			if _, err := root.Lstat(filepath.Join(filepath.FromSlash(string(path)), ".git")); !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("the submodule at %s still has files. Move it aside and run hangar sync again", path)
+			}
+		}
+	}
 	stage := filepath.Join(".git", moveStage)
 	pending, started, planned := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	edited, whole := map[string]bool{}, map[string]bool{}
@@ -407,6 +436,26 @@ func (d *Hangar) finishMove(m move, l *local, advanced bool) error {
 		file.staged = filepath.Join(stage, "new", name)
 		file.installed = filepath.Join(stage, "done-"+strconv.Itoa(i))
 		item := itemOf(path)
+		if len(file.Members) != 0 {
+			pending[item] = true
+			for _, child := range file.Members {
+				planned[string(child)] = true
+			}
+			// Only the atomic publication consumes the whole staged folder.
+			if _, err := root.Lstat(file.staged); errors.Is(err, fs.ErrNotExist) {
+				if _, err := root.Lstat(file.installed); err != nil {
+					return fmt.Errorf("missing checkout folder for %s. Restore %s before syncing: %w", path, d.stagePath(), err)
+				}
+				file.done, installed[item], started[item] = true, true, true
+			} else {
+				for _, child := range file.Members {
+					if _, err := root.Lstat(filepath.Join(stage, "new", filepath.FromSlash(string(child)))); err != nil {
+						return fmt.Errorf("missing checkout file for %s. Restore %s before syncing: %w", child, d.stagePath(), err)
+					}
+				}
+			}
+			continue
+		}
 		planned[path] = true
 		if _, err := root.Lstat(file.parked); err == nil {
 			started[item] = true
@@ -422,17 +471,7 @@ func (d *Hangar) finishMove(m move, l *local, advanced bool) error {
 			} else if !errors.Is(err, fs.ErrNotExist) {
 				return err
 			} else if src, err := root.Lstat(file.staged); err != nil {
-				file.staged = file.installed + ".put"
-				src, err = root.Lstat(file.staged)
-				if err != nil {
-					return fmt.Errorf("missing checkout file for %s. Restore %s before syncing: %w", path, d.stagePath(), err)
-				}
-				// The directory existed before the first link. Only a matching
-				// inode proves that the visible file belongs to this checkout.
-				installed[item] = true
-				if dst, err := root.Lstat(name); err == nil && os.SameFile(src, dst) {
-					started[item] = true
-				}
+				return fmt.Errorf("missing checkout file for %s. Restore %s before syncing: %w", path, d.stagePath(), err)
 			} else if file.Before == "" && !started[item] {
 				if dst, err := root.Lstat(name); err == nil && os.SameFile(src, dst) {
 					started[item] = true
@@ -492,7 +531,7 @@ func (d *Hangar) finishMove(m move, l *local, advanced bool) error {
 		if file.done && !file.Remove {
 			continue
 		}
-		changed, err := d.applyFile(root, m, file, !installed[item] && strings.HasPrefix(item, "skills/"))
+		changed, err := d.applyFile(root, m, file)
 		if err != nil {
 			return err
 		}
@@ -603,7 +642,7 @@ func (d *Hangar) finalizeMove(root *os.Root, m move, l *local, pending, planned 
 			if seen, ok := l.Seen[item]; !ok || seen.Origin == "" {
 				old, e1 := root.Lstat(file.parked)
 				now, e2 := root.Lstat(filepath.FromSlash(path))
-				if ok && seen.Base != "" || e1 == nil && e2 == nil && os.SameFile(old, now) {
+				if e1 == nil && e2 == nil && os.SameFile(old, now) {
 					changed[item] = true
 				}
 			}
@@ -661,68 +700,98 @@ func (d *Hangar) checkOriginal(root *os.Root, m move, file moveFile) (bool, erro
 		return false, err
 	}
 	version, err := m.version(root, file.parked)
-	if err != nil || version == file.Before || d.cleanCheckout(m.From, file, version) {
+	if err != nil {
 		return false, err
 	}
+	edited := version != file.Before && !d.cleanCheckout(m.From, file, version)
 	path := string(file.Path)
 	name := filepath.FromSlash(path)
-	save := func() error {
-		return d.placer.SaveAs(filepath.Join(d.repo.Dir, file.parked), "interrupted-edits/"+path)
-	}
-	if blockedParent(root, name) {
-		return true, save()
-	}
-	dst, err := root.Lstat(name)
-	if err == nil && os.SameFile(prev, dst) {
-		return true, nil
-	}
-	// Move the working name aside without overwriting an intervening save.
-	// Verify the exact file moved, as in applyFile, before choosing a draft.
 	later := file.parked + "-later"
-	_, check := root.Lstat(later)
-	if errors.Is(check, fs.ErrNotExist) && file.done && !file.Remove && errors.Is(err, fs.ErrNotExist) {
-		// The owner deleted the new version. Keep that deletion and save
-		// the edit made through the old file handle separately.
-		return true, save()
+	save := func(src string) error {
+		return d.placer.SaveAs(filepath.Join(d.repo.Dir, src), "interrupted-edits/"+path)
 	}
-	if errors.Is(check, fs.ErrNotExist) && err == nil {
-		installed, check := root.Lstat(file.installed)
-		if check != nil || !os.SameFile(installed, dst) {
-			return true, save()
+
+	// A previous pass may already have parked the working file. Finish
+	// handling it even if the original editor has since reverted its save.
+	saved, err := root.Lstat(later)
+	if errors.Is(err, fs.ErrNotExist) {
+		if !edited {
+			return false, nil
 		}
-		if err := root.Rename(name, later); err != nil {
-			return false, err
+		if blockedParent(root, name) {
+			return false, save(file.parked)
 		}
-	}
-	if saved, err := root.Lstat(later); err == nil {
-		current, err := m.version(root, later)
-		if err != nil {
-			return false, err
-		}
-		next := moveFile{Path: file.Path, Before: d.entryAt(m.To, path, m.Modes), parked: later}
-		if current != next.Before && !d.cleanCheckout(m.To, next, current) {
-			if err := root.Link(later, name); err != nil {
-				if now, e := root.Lstat(name); e != nil || !os.SameFile(now, saved) {
-					if e := d.placer.SaveAs(filepath.Join(d.repo.Dir, later), "interrupted-edits/"+path); e != nil {
-						return false, e
-					}
-				}
+		dst, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			if file.done && !file.Remove {
+				// The deletion belongs to the new checkout. Backing up the
+				// old handle must not give the deletion the old base.
+				return false, save(file.parked)
 			}
-			return true, save()
+		} else if err != nil {
+			return false, err
+		} else if os.SameFile(prev, dst) {
+			return true, nil
+		} else {
+			installed, check := root.Lstat(file.installed)
+			if check != nil || !os.SameFile(installed, dst) {
+				return true, save(file.parked)
+			}
+			// Inspect the actual inode moved, including an editor save
+			// that happened after the check above.
+			if err := root.Rename(name, later); err != nil {
+				return false, err
+			}
+			saved, err = root.Lstat(later)
+			if err != nil {
+				return false, err
+			}
 		}
-	}
-	if err := file.restore(root); err != nil {
+	} else if err != nil {
 		return false, err
 	}
-	if current, err := root.Lstat(name); err != nil || !os.SameFile(prev, current) {
-		return true, save()
+
+	// Restore at most one draft. If the working name has been taken in
+	// the meantime, leave it alone and archive the displaced drafts.
+	restore := func(src string, info fs.FileInfo) error {
+		candidate := file
+		candidate.parked = src
+		if err := candidate.restore(root); err != nil {
+			return err
+		}
+		if now, err := root.Lstat(name); err != nil || !os.SameFile(info, now) {
+			return save(src)
+		}
+		return nil
 	}
-	return true, nil
+	if saved == nil {
+		return true, restore(file.parked, prev)
+	}
+	current, err := m.version(root, later)
+	if err != nil {
+		return false, err
+	}
+	next := moveFile{Path: file.Path, Before: d.entryAt(m.To, path, m.Modes), parked: later}
+	if !edited || current != next.Before && !d.cleanCheckout(m.To, next, current) {
+		if err := restore(later, saved); err != nil {
+			return false, err
+		}
+		if edited {
+			if err := save(file.parked); err != nil {
+				return false, err
+			}
+		}
+	} else if err := restore(file.parked, prev); err != nil {
+		return false, err
+	}
+	// Only an unfinished restoration has a -later file. A later deletion
+	// of the restored draft must stay deleted at the next check.
+	return edited, root.Remove(later)
 }
 
 // Inspect the exact file we moved aside. Verifying the old name and then
 // renaming over it would erase an editor save between the two operations.
-func (d *Hangar) applyFile(root *os.Root, m move, file *moveFile, firstInSkill bool) (bool, error) {
+func (d *Hangar) applyFile(root *os.Root, m move, file *moveFile) (bool, error) {
 	path := string(file.Path)
 	name := filepath.FromSlash(path)
 	if blockedParent(root, name) {
@@ -775,14 +844,18 @@ func (d *Hangar) applyFile(root *os.Root, m move, file *moveFile, firstInSkill b
 	if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
 		return false, err
 	}
-	// The skill folder exists now. Record that before exposing the first
-	// file so a deletion during a stop after Link also stays a deletion.
-	if firstInSkill {
-		put := file.installed + ".put"
-		if err := root.Rename(file.staged, put); err != nil {
+	if len(file.Members) != 0 {
+		owner := filepath.Join(".git", moveStage, "owner")
+		if err := root.Link(owner, file.installed); err != nil && !errors.Is(err, fs.ErrExist) {
 			return false, err
 		}
-		file.staged = put
+		if err := root.Rename(file.staged, name); err != nil {
+			if _, dstErr := root.Lstat(name); dstErr == nil {
+				return true, nil
+			}
+			return false, err
+		}
+		return false, nil
 	}
 	// Link never replaces an existing name. If an editor got there first
 	// its version stays. If we stopped after Link, finish the same install.

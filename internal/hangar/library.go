@@ -318,6 +318,7 @@ func (d *Hangar) advance(to string, l *local) error {
 	}
 	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
 	var checkout, remove []string
+	var submodules [][]byte
 	before := map[string]string{}
 	for _, edit := range edits {
 		path := edit.Path
@@ -345,6 +346,7 @@ func (d *Hangar) advance(to string, l *local) error {
 		// addition records. Never write those additions into a checkout
 		// that still belongs to the submodule.
 		if meta[0] == ":160000" && meta[4] == "D" && d.rev(to+":"+path) != "" {
+			submodules = append(submodules, []byte(path))
 			entries, err := os.ReadDir(d.libraryPath(path))
 			if len(entries) != 0 || err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("the submodule at %s still has files. Move it aside and run hangar sync again", path)
@@ -428,7 +430,7 @@ func (d *Hangar) advance(to string, l *local) error {
 			}
 		}
 	}
-	return d.moveLibrary(move{From: from, To: to, Modes: modes}, remove, checkout, before, l)
+	return d.moveLibrary(move{From: from, To: to, Modes: modes, Submodules: submodules}, remove, checkout, before, l)
 }
 
 func trailer(key string) string {

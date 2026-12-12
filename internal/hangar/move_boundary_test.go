@@ -284,7 +284,7 @@ func TestMoveHoldsAnEditAfterTheLastInstall(t *testing.T) {
 
 func TestMoveKeepsWritesToBothVersions(t *testing.T) {
 	const path = "skills/review/SKILL.md"
-	for _, which := range []string{"original", "both"} {
+	for _, which := range []string{"original", "both", "deletion", "interrupted restore"} {
 		t.Run(which, func(t *testing.T) {
 			both := which == "both"
 			w := newWorld(t)
@@ -296,13 +296,34 @@ func TestMoveKeepsWritesToBothVersions(t *testing.T) {
 			old := skill + "Saved through the original editor.\n"
 			write(t, filepath.Join(b.stagePath(), "0"), old)
 			want := old
-			if both {
+			if both || which == "interrupted restore" {
 				want = skill + "Also edited after checkout.\n"
 				write(t, b.libraryPath(path), want)
+			}
+			if which == "interrupted restore" {
+				// The previous editor undoes its edit while recovery has
+				// the new draft set aside for inspection.
+				parked := filepath.Join(b.stagePath(), "0")
+				b.must(os.Rename(b.libraryPath(path), parked+"-later"))
+				write(t, parked, skill)
+				b.sync()
+				b.sync()
+				if got := b.read(".claude/" + path); got != want {
+					t.Fatalf("lost the new draft: %q", got)
+				}
+				return
 			}
 			b.sync()
 			if got := b.read(".claude/" + path); got != want {
 				t.Fatalf("working file is %q, want %q", got, want)
+			}
+			if which == "deletion" {
+				b.must(os.Remove(b.libraryPath(path)))
+				b.sync()
+				if _, err := os.Lstat(b.libraryPath(path)); !os.IsNotExist(err) || !b.backupHolds(old) {
+					t.Fatalf("retry must keep the deletion and archive the old save: %v", err)
+				}
+				return
 			}
 			if both && !b.backupHolds(old) {
 				t.Fatal("the draft written through the old handle was lost")
@@ -371,7 +392,12 @@ func TestEditorSaveAfterFirstSurvey(t *testing.T) {
 	a := w.library()
 	b := w.machine("beta", map[string]string{".claude/x": ""})
 	const file = "skills/review/SKILL.md"
-	old, err := os.OpenFile(b.libraryPath(file), os.O_WRONLY|os.O_APPEND, 0)
+	// Root opens the file with delete sharing on Windows, as required
+	// for an editor that lets others rename its open file.
+	root, err := os.OpenRoot(b.Folder())
+	b.must(err)
+	defer root.Close()
+	old, err := root.OpenFile(filepath.FromSlash(file), os.O_WRONLY|os.O_APPEND, 0)
 	b.must(err)
 	defer old.Close()
 	acceptEdit(a, skill+"Incoming.\n")
@@ -390,31 +416,46 @@ func TestEditorSaveAfterFirstSurvey(t *testing.T) {
 }
 
 func TestNoteSavedAfterDeletionScan(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	const item = "skills/review"
-	write(t, a.libraryPath(item+"/guide.md"), "Original guide.\n")
-	acceptEdit(a, skill)
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	a.must(os.RemoveAll(a.libraryPath(item)))
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
-	m := stopAt(t, b, "refs/heads/main")
-	run(t, b.Folder(), "git", "update-ref", mainRef, m.To)
-	l, err := b.checkedLocal()
-	b.must(err)
-	b.must(b.endMove(m, &l))
-	write(t, b.libraryPath(item+"/late.md"), "New notes.\n")
-	// Stop after the first link, before the guide has been restored.
-	b.must(os.Link(filepath.Join(b.stagePath(), "0"), b.libraryPath(item+"/SKILL.md")))
-	b.sync()
-	s, ok := b.readState(b.MachineID())
-	if got, err := os.ReadFile(b.libraryPath(item + "/guide.md")); err != nil || string(got) != "Original guide.\n" {
-		t.Fatalf("the rest of the skill was lost: %q (%v)", got, err)
-	}
-	if got, err := os.ReadFile(b.libraryPath(item + "/SKILL.md")); err != nil || string(got) != skill ||
-		!ok || len(s.Pending) != 1 || s.Pending[0].Base != b.rev(m.From+":"+item) {
-		t.Fatalf("late note needs its skill and original base, got file %q (%v), report %+v", got, err, s.Pending)
+	for _, step := range []string{"resume", "replacement"} {
+		t.Run(step, func(t *testing.T) {
+			w := newWorld(t)
+			a := w.library()
+			const item = "skills/review"
+			write(t, a.libraryPath(item+"/guide.md"), "Original guide.\n")
+			acceptEdit(a, skill)
+			b := w.machine("beta", map[string]string{".claude/x": ""})
+			a.must(os.RemoveAll(a.libraryPath(item)))
+			a.sync()
+			a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
+			m := stopAt(t, b, "refs/heads/main")
+			run(t, b.Folder(), "git", "update-ref", mainRef, m.To)
+			l, err := b.checkedLocal()
+			b.must(err)
+			b.must(b.endMove(m, &l))
+			write(t, b.libraryPath(item+"/late.md"), "New notes.\n")
+			// Stop after the first link, before the guide has been restored.
+			b.noticeItem(&l, m.From, item)
+			b.must(b.saveLocal(l))
+			b.must(os.Link(filepath.Join(b.stagePath(), "0"), b.libraryPath(item+"/SKILL.md")))
+			if step == "replacement" {
+				b.must(os.RemoveAll(b.libraryPath(item)))
+				write(t, b.libraryPath(item+"/SKILL.md"), skill+"New local skill.\n")
+				b.sync()
+				if _, err := os.Stat(b.libraryPath(item + "/guide.md")); !os.IsNotExist(err) {
+					t.Fatalf("the replacement skill received an old guide: %v", err)
+				}
+				return
+			}
+			b.sync()
+			s, ok := b.readState(b.MachineID())
+			if got, err := os.ReadFile(b.libraryPath(item + "/guide.md")); err != nil || string(got) != "Original guide.\n" {
+				t.Fatalf("the rest of the skill was lost: %q (%v)", got, err)
+			}
+			if got, err := os.ReadFile(b.libraryPath(item + "/SKILL.md")); err != nil || string(got) != skill ||
+				!ok || len(s.Pending) != 1 || s.Pending[0].Base != b.rev(m.From+":"+item) {
+				t.Fatalf("late note needs its skill and original base, got file %q (%v), report %+v", got, err, s.Pending)
+			}
+		})
 	}
 }
 
@@ -438,5 +479,37 @@ func TestRetryAfterIndexReceiptFailure(t *testing.T) {
 	b.sync()
 	if _, err := os.Stat(lock); !os.IsNotExist(err) || b.head() != a.head() {
 		t.Fatalf("couldn't finish recording the index after retry: %v", err)
+	}
+}
+
+func TestRetryLeavesNewlyCheckedOutSubmoduleAlone(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	const dir = "extras/module"
+	const file = dir + "/incoming.md"
+	commit := func() {
+		run(t, a.Folder(), "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Update module")
+		run(t, a.Folder(), "git", "push", "origin", "HEAD:main")
+	}
+	run(t, a.Folder(), "git", "update-index", "--add", "--cacheinfo", "160000,"+a.head()+","+dir)
+	commit()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	run(t, a.Folder(), "git", "update-index", "--force-remove", "--", dir)
+	write(t, a.libraryPath(file), "Incoming.\n")
+	run(t, a.Folder(), "git", "add", "--", file)
+	commit()
+	m := stopAt(t, b, "index")
+	b.must(os.MkdirAll(b.libraryPath(dir), 0755))
+	run(t, b.libraryPath(dir), "git", "init", "-q")
+	if _, err := b.Sync(); err == nil || !strings.Contains(err.Error(), "submodule") || b.head() != m.From {
+		t.Fatalf("retry should stop before writing into the submodule: %v", err)
+	}
+	if _, err := os.Stat(b.libraryPath(file)); !os.IsNotExist(err) {
+		t.Fatalf("retry wrote inside the submodule: %v", err)
+	}
+	b.must(os.Rename(b.libraryPath(dir), filepath.Join(b.env.Dir, "saved-module")))
+	b.sync()
+	if b.head() != m.To {
+		t.Fatal("the update should finish when the submodule is moved away")
 	}
 }

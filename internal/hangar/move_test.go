@@ -53,8 +53,8 @@ func TestAMoveStoppedBeforeItWroteAFileStartsOver(t *testing.T) {
 	}
 }
 
-func TestMoveStoppedAfterLinkingTheFirstSkillFile(t *testing.T) {
-	for _, step := range []string{"resume", "local skill before link", "removed after link"} {
+func TestInterruptedNewSkill(t *testing.T) {
+	for _, step := range []string{"resume", "local skill before rename", "removed after rename", "edited after rename"} {
 		t.Run(step, func(t *testing.T) {
 			w := newWorld(t)
 			a := w.library()
@@ -64,27 +64,37 @@ func TestMoveStoppedAfterLinkingTheFirstSkillFile(t *testing.T) {
 			a.sync()
 			id := ChangeID(a.MachineID(), "skills/deploy")
 			a.must(a.Accept([]string{id}, map[string]string{id: a.changes()[id].Version}))
-			stopMove(t, b)
-			const path = "skills/deploy/SKILL.md"
-			b.must(os.MkdirAll(filepath.Dir(b.libraryPath(path)), 0755))
-			from := filepath.Join(b.stagePath(), "new", path)
-			put := filepath.Join(b.stagePath(), "done-0.put")
-			b.must(os.Rename(from, put))
-			if step == "local skill before link" {
+			const item = "skills/deploy"
+			const path = item + "/SKILL.md"
+			if step == "local skill before rename" {
+				stopMove(t, b)
+				b.must(os.Link(filepath.Join(b.stagePath(), "owner"), filepath.Join(b.stagePath(), "done-0")))
 				write(t, b.libraryPath(path), skill)
 				b.sync()
-				if _, err := os.Lstat(b.libraryPath("skills/deploy/notes.md")); !os.IsNotExist(err) {
+				if _, err := os.Lstat(b.libraryPath(item + "/notes.md")); !os.IsNotExist(err) {
 					t.Fatalf("the incoming notes were mixed into a local skill: %v", err)
 				}
 				return
 			}
-			b.must(os.Link(put, b.libraryPath(path)))
-			// Stop after publishing the name, before recording its installation.
-			if step == "removed after link" {
-				b.must(os.RemoveAll(b.libraryPath("skills/deploy")))
+			stopAt(t, b, "refs/heads/main")
+			switch step {
+			case "removed after rename":
+				b.must(os.RemoveAll(b.libraryPath(item)))
 				b.sync()
-				if _, err := os.Lstat(b.libraryPath("skills/deploy")); !os.IsNotExist(err) {
+				if _, err := os.Lstat(b.libraryPath(item)); !os.IsNotExist(err) {
 					t.Fatalf("retry recreated a skill deleted during checkout: %v", err)
+				}
+				return
+			case "edited after rename":
+				tmp := b.libraryPath(item + "/save.tmp")
+				write(t, tmp, skill+"Atomic save.\n")
+				b.must(os.Rename(tmp, b.libraryPath(path)))
+				b.sync()
+				if data, err := os.ReadFile(b.libraryPath(path)); err != nil || string(data) != skill+"Atomic save.\n" {
+					t.Fatalf("lost editor save: %q (%v)", data, err)
+				}
+				if data, err := os.ReadFile(b.libraryPath(item + "/notes.md")); err != nil || string(data) != "Tag first.\n" {
+					t.Fatalf("lost untouched file: %q (%v)", data, err)
 				}
 				return
 			}

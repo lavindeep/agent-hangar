@@ -19,10 +19,11 @@ type Repo struct {
 	Dir string
 }
 
-// Cmd supplies extra environment variables and input for a git invocation.
+// Cmd supplies options for a git invocation.
 type Cmd struct {
-	Env   []string
-	Stdin []byte
+	Env    []string
+	Stdin  []byte
+	Stderr *bytes.Buffer
 }
 
 // ExitError carries git's exit code and what it printed to stderr.
@@ -115,6 +116,9 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
+	if c.Stderr != nil {
+		c.Stderr.Write(stderr.Bytes())
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, &ExitError{Args: args, Code: 124, Stderr: fmt.Sprintf("timed out after %s", timeout)}
 	}
@@ -151,15 +155,15 @@ func CheckVersion() error {
 
 // Blobs reads named files in one Git process. Git echoes a missing name,
 // which can itself contain a newline. Existing blobs are framed by their byte count.
-func (r Repo) Blobs(names []string) map[string][]byte {
+func (r Repo) Blobs(names []string) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	if len(names) == 0 {
-		return files
+		return files, nil
 	}
 	input := strings.Join(names, "\x00") + "\x00"
 	out, err := r.Raw(Cmd{Stdin: []byte(input)}, "cat-file", "--batch=%(objecttype) %(objectsize)", "-z")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	for _, name := range names {
 		if rest, missing := bytes.CutPrefix(out, []byte(name+" missing\n")); missing {
@@ -170,12 +174,12 @@ func (r Repo) Blobs(names []string) map[string][]byte {
 		kind, size, _ := strings.Cut(string(header), " ")
 		n, err := strconv.Atoi(size)
 		if !found || err != nil || n < 0 || n >= len(body) || body[n] != '\n' {
-			return nil
+			return nil, fmt.Errorf("git cat-file returned an incomplete result for %s", name)
 		}
 		if kind == "blob" {
 			files[name] = body[:n]
 		}
 		out = body[n+1:]
 	}
-	return files
+	return files, nil
 }

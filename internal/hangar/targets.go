@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
 	"github.com/lavindeep/agent-hangar/internal/place"
 	"github.com/lavindeep/agent-hangar/internal/tools"
@@ -126,9 +127,13 @@ type accepted struct {
 // readManifest returns review-mode defaults when the manifest is missing or invalid.
 // Callers that change the library also need the parse error.
 func (d *Hangar) readManifest(commit string) (manifest.Manifest, error) {
-	data, found := d.show(commit, manifest.File)
-	if !found {
-		return manifest.New(), nil
+	data, err := d.repo.Raw(gitx.Cmd{}, "cat-file", "blob", commit+":"+manifest.File)
+	if err != nil {
+		// Only a tree without a manifest can use the defaults after a failed read.
+		if entry, treeErr := d.repo.Run("ls-tree", commit, "--", manifest.File); treeErr == nil && entry == "" {
+			return manifest.New(), nil
+		}
+		return manifest.New(), err
 	}
 	m, err := manifest.Parse(data)
 	if err != nil {
@@ -146,7 +151,11 @@ func (d *Hangar) accepted(commit string) (accepted, error) {
 	if err != nil {
 		return out, err
 	}
-	for _, path := range d.treeFiles(commit) {
+	paths, err := d.treeFiles(commit)
+	if err != nil {
+		return out, err
+	}
+	for _, path := range paths {
 		parts := strings.Split(path, "/")
 		switch {
 		case parts[0] == "instructions" && len(parts) >= 2:

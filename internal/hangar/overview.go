@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -20,33 +23,66 @@ import (
 
 // states reads this machine's report from disk, the others and any queued decisions
 // from the refs the last fetch brought in.
-func (d *Hangar) states() ([]machineState, map[string][]request) {
+func (d *Hangar) states() ([]machineState, map[string][]request, error) {
 	var out []machineState
-	if self, known := d.readState(d.id.ID); known {
-		out = append(out, self)
+	var warnings bytes.Buffer
+	refs, err := d.repo.RunWith(gitx.Cmd{Stderr: &warnings}, "for-each-ref", "--format=%(refname)", stateRef(""), requestsRef(""))
+	// Git skips broken refs with a warning and still exits successfully.
+	for line := range strings.SplitSeq(warnings.String(), "\n") {
+		if err == nil && strings.Contains(line, "ignoring broken ref refs/hangar/") {
+			err = fmt.Errorf("git for-each-ref: %s. Run hangar sync to refresh it", line)
+		}
 	}
-	refs, _ := d.repo.Run("for-each-ref", "--format=%(refname)", stateRef(""), requestsRef(""))
+	var published bool
 	var names []string
 	for _, ref := range strings.Fields(refs) {
 		switch {
 		case strings.HasPrefix(ref, requestsRef("")):
 			names = append(names, ref+":requests.json")
-		case ref != stateRef(d.id.ID):
+		case ref == stateRef(d.id.ID):
+			published = true
+		default:
 			names = append(names, ref+":state.json")
 		}
 	}
+	var self machineState
+	problem := readJSON(d.statePath(), &self)
+	switch {
+	case problem == nil && (self.ID == "" || self.ID != d.id.ID):
+		problem = errors.New("missing or incorrect machine ID")
+	case problem == nil && !validPending(self.Pending):
+		problem = errors.New("missing or invalid list of pending changes")
+	case problem == nil:
+		out = append(out, self)
+	case errors.Is(problem, fs.ErrNotExist) && !published:
+		// Even an offline sync writes local.json before the report.
+		if _, statErr := os.Stat(filepath.Join(d.env.Dir, "local.json")); errors.Is(statErr, fs.ErrNotExist) {
+			problem = nil
+		}
+	}
+	if problem != nil {
+		problem = fmt.Errorf("couldn't read the machine report in %s: %w. Run hangar sync to refresh it", d.statePath(), problem)
+	}
 	queue := map[string][]request{}
-	for name, data := range d.repo.Blobs(names) {
+	// A missing object is a successful cat-file response. Don't silently
+	// replace the numbered changes with a partial list when this happens.
+	reports, blobErr := d.repo.Blobs(names)
+	for _, name := range names {
+		data := reports[name]
 		if ref, ok := strings.CutSuffix(name, ":requests.json"); ok {
 			var list []request
-			if json.Unmarshal(data, &list) == nil {
+			if json.Unmarshal(data, &list) == nil && list != nil && !slices.ContainsFunc(list, invalidRequest) {
 				queue[strings.TrimPrefix(ref, requestsRef(""))] = list
+			} else if problem == nil {
+				problem = fmt.Errorf("couldn't read the pending decisions in %s. Run hangar sync to refresh them", ref)
 			}
 			continue
 		}
 		var state machineState
-		if json.Unmarshal(data, &state) == nil {
+		if json.Unmarshal(data, &state) == nil && state.ID != "" && validPending(state.Pending) && name == stateRef(state.ID)+":state.json" {
 			out = append(out, state)
+		} else if problem == nil {
+			problem = fmt.Errorf("couldn't read the machine report in %s. Run hangar sync to refresh it", name)
 		}
 	}
 	sort.SliceStable(out, func(a, b int) bool {
@@ -55,13 +91,37 @@ func (d *Hangar) states() ([]machineState, map[string][]request) {
 		}
 		return out[a].ID < out[b].ID
 	})
-	return out, queue
+	return out, queue, errors.Join(err, blobErr, problem)
+}
+
+func validPending(items []pendingItem) bool {
+	if items == nil {
+		return false
+	}
+	for _, item := range items {
+		// A held file can have no snapshot version.
+		if item.Item == "" || itemOf(item.Item) != item.Item || item.Origin == "" || !item.Held && item.Version == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func invalidRequest(r request) bool {
+	switch r.Action {
+	case "offer":
+		return r.Item == ""
+	case "discard", "keep-local":
+		return r.Item == "" || r.Version == ""
+	default:
+		return true
+	}
 }
 
 // An offer compares a skill's whole tree, but a single blob for instructions or agents.
-func (d *Hangar) itemVersions(commit string) map[string]string {
+func (d *Hangar) itemVersions(commit string) (map[string]string, error) {
 	versions := map[string]string{}
-	listing, _ := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-t", "-z", commit)
+	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-t", "-z", commit)
 	for record := range bytes.SplitSeq(listing, []byte{0}) {
 		meta, path, ok := strings.Cut(string(record), "\t")
 		if !ok || itemOf(path) != path {
@@ -71,15 +131,35 @@ func (d *Hangar) itemVersions(commit string) map[string]string {
 			versions[path] = fields[2]
 		}
 	}
-	return versions
+	return versions, err
+}
+
+func (d *Hangar) readHead() (string, error) {
+	return d.repo.RunWith(gitx.Cmd{Env: []string{"GIT_DIR=.git"}}, "rev-parse", "--verify", "HEAD^{commit}")
+}
+
+// ReadHistory only needs the library, even if a machine's report is unreadable.
+func (d *Hangar) ReadHistory() ([]api.HistoryEntry, error) {
+	head, err := d.readHead()
+	if err != nil {
+		return nil, err
+	}
+	return d.history(head)
 }
 
 // Overview is everything the dashboard shows, read from what the last sync left here.
 func (d *Hangar) Overview() api.Overview {
-	head := d.head()
-	lib, _ := d.accepted(head) // A malformed manifest leaves the review-mode defaults.
+	out, _ := d.ReadOverview()
+	return out
+}
+
+// ReadOverview lets the CLI distinguish an empty list from a Git read failure.
+// The dashboard can still show the saved machine reports while Git is down.
+func (d *Hangar) ReadOverview() (api.Overview, error) {
+	head, headErr := d.readHead()
+	lib, acceptedErr := d.accepted(head)
 	l, localErr := d.checkedLocal()
-	states, queue := d.states()
+	states, queue, reportErr := d.states()
 	out := api.Overview{
 		Self: d.id.ID, Repo: cleanURL(d.id.Repo), Mode: lib.Manifest.Mode, Head: short(head),
 		CheckedAt: l.CheckedAt, Machines: []api.Machine{}, Changes: []api.Change{},
@@ -104,28 +184,36 @@ func (d *Hangar) Overview() api.Overview {
 			LeftAlone: orEmpty(state.LeftAlone),
 		})
 	}
-	origin := d.rev(originRef)
+	origin, originErr := d.repo.Run("rev-parse", "--verify", originRef+"^{commit}")
+	if originErr != nil {
+		originErr = fmt.Errorf("couldn't read %s: %w. Run hangar sync to refresh it", originRef, originErr)
+	}
 	var versions map[string]string
 	for _, state := range states {
 		if len(state.Pending) == 0 {
 			continue
 		}
-		if versions == nil {
-			versions = d.itemVersions(origin)
+		if versions == nil && originErr == nil {
+			versions, originErr = d.itemVersions(origin)
 		}
 		requests := map[string]string{}
 		for _, req := range queue[state.ID] {
 			requests[req.Item+"@"+req.Version] = req.Action
 		}
-		_, took := d.taken(state.ID, state.Head, origin)
+		_, took, err := d.readTaken(state.ID, state.Head, origin)
+		if err != nil {
+			reportErr = errors.Join(reportErr, err)
+		}
 		for _, p := range state.Pending {
 			// A report can be a minute old, or older when its machine is off. A change the
 			// library holds, or took since that report, no longer waits.
 			current := versions[p.Item]
-			if !p.Held && (current == p.Version || (current == "" && p.Version == "deleted") || took[p.Item+"@"+p.Version]) {
+			if !p.Held && originErr == nil && (current == p.Version || (current == "" && p.Version == "deleted") || took[p.Item+"@"+p.Version]) {
 				continue
 			}
-			p.InLibrary = current != ""
+			if originErr == nil {
+				p.InLibrary = current != ""
+			}
 			kind, name := kindOf(p.Item)
 			change := api.Change{
 				ID: ChangeID(state.ID, p.Item), Machine: state.ID, Item: p.Item, Kind: kind, Name: name,
@@ -136,7 +224,7 @@ func (d *Hangar) Overview() api.Overview {
 				change.Files = []api.FileChange{}
 			}
 			// The accepted version moved on after this machine made its edit.
-			if p.Origin == "edit" && origin != "" && current != p.Base {
+			if p.Origin == "edit" && originErr == nil && current != p.Base {
 				change.Stale = true
 				detail := "The library has a newer version than the one this edit was made to. Accepting replaces it."
 				switch {
@@ -154,9 +242,13 @@ func (d *Hangar) Overview() api.Overview {
 			out.Changes = append(out.Changes, change)
 		}
 	}
-	out.Library = d.library(head, lib, states)
-	out.History = d.history(head)
-	return out
+	var libraryErr, historyErr error
+	out.Library, libraryErr = d.library(head, lib, states)
+	out.History, historyErr = d.history(head)
+	if headErr != nil {
+		return out, headErr
+	}
+	return out, errors.Join(reportErr, originErr, acceptedErr, libraryErr, historyErr)
 }
 
 // reaches lists the other machines that get a change once it is accepted. An item already
@@ -227,7 +319,7 @@ func cleanURL(raw string) string {
 	return parsed.String()
 }
 
-func (d *Hangar) library(head string, lib accepted, states []machineState) api.Library {
+func (d *Hangar) library(head string, lib accepted, states []machineState) (api.Library, error) {
 	m := lib.Manifest
 	out := api.Library{
 		Instructions: []api.InstructionFile{}, Skills: []api.Skill{}, Agents: []api.AgentFile{}, Settings: []api.SettingsFile{},
@@ -248,7 +340,7 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) api.L
 		return ids
 	}
 	sizes := map[string]int{}
-	listing, _ := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-l", "-z", head, "--", "instructions")
+	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-l", "-z", head, "--", "instructions")
 	for _, record := range bytes.Split(bytes.TrimRight(listing, "\x00"), []byte{0}) {
 		meta, path, found := strings.Cut(string(record), "\t")
 		if fields := strings.Fields(meta); found && len(fields) == 4 {
@@ -269,7 +361,7 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) api.L
 		dir := head + ":skills/" + name + "/"
 		names = append(names, dir+"SKILL.md", dir+sourceFile)
 	}
-	files := d.repo.Blobs(names)
+	files, blobErr := d.repo.Blobs(names)
 	for _, name := range skills {
 		dir := head + ":skills/" + name + "/"
 		skill := api.Skill{
@@ -278,6 +370,8 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) api.L
 		}
 		if data, found := files[dir+"SKILL.md"]; found {
 			skill.Description = checks.Frontmatter(data)["description"]
+		} else if blobErr == nil {
+			blobErr = fmt.Errorf("couldn't read skills/%s/SKILL.md from the library", name)
 		}
 		if data, found := files[dir+sourceFile]; found {
 			var source api.Source
@@ -306,7 +400,7 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) api.L
 			out.Settings = append(out.Settings, api.SettingsFile{File: file, Tool: tool})
 		}
 	}
-	return out
+	return out, errors.Join(err, blobErr)
 }
 
 func orEmptyMap(m map[string]string) map[string]string {
@@ -338,12 +432,12 @@ func onlyOrNil(only []string) []string {
 }
 
 // history lists the newest accepted commits, newest first.
-func (d *Hangar) history(head string) []api.HistoryEntry {
+func (d *Hangar) history(head string) ([]api.HistoryEntry, error) {
 	format := "%x1e%H%x1f%s%x1f%aI%x1f" + trailer("By") + "%x1f" + trailer("Kind") + "%x1f" + trailer("Machine") + "%x1f" + trailer("Rollback") + "%x1f%P%x1f"
 	out, err := d.repo.Run("log", "-n", "200", "--name-only", "--no-renames", "--format="+format, head)
 	entries := []api.HistoryEntry{}
 	if err != nil {
-		return entries
+		return entries, err
 	}
 	rolledBack := map[string]bool{}
 	for _, record := range strings.Split(out, "\x1e")[1:] {
@@ -384,7 +478,7 @@ func (d *Hangar) history(head string) []api.HistoryEntry {
 	for index := range entries {
 		entries[index].RolledBack = rolledBack[entries[index].Commit]
 	}
-	return entries
+	return entries, nil
 }
 
 // offerVersion is what a decision is made on: the content a change offers, and the

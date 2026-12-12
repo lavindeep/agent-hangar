@@ -82,10 +82,11 @@ type Report struct {
 	// OwnerOnly holds the Problems an agent can't fix, so agent sessions leave them out.
 	OwnerOnly []string
 	// LeftAlone names the links to folders outside Agent Hangar that it doesn't touch.
-	LeftAlone []string
-	Targets   int
-	Waiting   int
-	Online    bool
+	LeftAlone    []string
+	Targets      int
+	Waiting      int
+	Online       bool
+	UploadFailed bool
 	// Recheck is when an edit that auto mode can't accept yet becomes old enough. Zero
 	// when there is none.
 	Recheck time.Time
@@ -153,8 +154,10 @@ func (d *Hangar) sync() (Report, error) {
 	if err := writeJSON(d.statePath(), s.State); err != nil {
 		return Report{}, err
 	}
+	uploadFailed := false
 	if online {
 		if err := d.report(s, &l); err != nil {
+			uploadFailed = true
 			s.State.Problems = append(s.State.Problems, fmt.Sprintf("couldn't report this machine's state: %v.", err))
 			_ = writeJSON(d.statePath(), s.State)
 		}
@@ -164,7 +167,8 @@ func (d *Hangar) sync() (Report, error) {
 	}
 	return Report{
 		Problems: s.State.Problems, OwnerOnly: s.OwnerOnly, LeftAlone: s.State.LeftAlone,
-		Targets: len(s.State.Targets), Waiting: len(s.State.Pending), Online: online, Recheck: recheck,
+		Targets: len(s.State.Targets), Waiting: len(s.State.Pending),
+		Online: online, UploadFailed: uploadFailed, Recheck: recheck,
 	}, nil
 }
 
@@ -697,7 +701,10 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 	// already allow for one file, even for a skill with many large assets.
 	var paths, ids []string
 	check := func() string {
-		blobs := d.repo.Blobs(ids)
+		blobs, err := d.repo.Blobs(ids)
+		if err != nil {
+			return paths[0] + unreadable
+		}
 		for i, path := range paths {
 			content, ok := blobs[ids[i]]
 			if !ok || len(content) != files[path].size {

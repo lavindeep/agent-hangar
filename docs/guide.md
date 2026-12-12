@@ -11,6 +11,8 @@ This guide covers daily use of Agent Hangar. [How it works](./how-it-works.md) c
 
 ## Set up the first machine
 
+If you already have a private library, [join it](#add-another-machine). The repository can hold files you accepted before.
+
 1. Create an empty private repository on any git host. With the GitHub CLI signed in, you can skip this step and let `hangar init` create one.
 2. Start the library:
 
@@ -37,19 +39,19 @@ An instructions file, skill, or subagent that is a link to another folder, such 
 
 Install `hangar`, then run one of these.
 
-If the first machine ran `hangar init` with no address, and this machine has the GitHub CLI signed in to the same account, `hangar init` finds `agent-hangar-library`:
+If your library is `agent-hangar-library` on GitHub, sign in to the account that owns it with the GitHub CLI. Then run the following command. Check the account first, since the command creates a library if it can't find one.
 
 ```sh
 hangar init
 ```
 
-Otherwise, run `hangar init` with the library's address:
+To use a specific address or work without the GitHub CLI, pass the library's clone address.
 
 ```sh
 hangar init git@github.com:you/agent-hangar-library.git
 ```
 
-To find the address, run `hangar status` on the first machine. It prints the address at the end of its first line.
+Copy the address from your private repository or the first line of `hangar status` on a configured machine.
 
 The machine receives everything in the library. When the machine already has its own version of a library file, Agent Hangar does not overwrite it. The dashboard shows the difference and you choose which version wins, or keep the machine's version on that machine only. When two tools on the machine have different versions, the change is about one of them and names the other, which shows up as its own change once you decide. For an instructions file, you can also add it to the library as a separate file that only that tool reads.
 

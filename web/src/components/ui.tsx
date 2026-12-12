@@ -150,28 +150,34 @@ const tones = {
 
 export type Tone = keyof typeof tones;
 
-/** A short label in a soft pill: a kind, a state, a count. */
+/**
+ * A short label in a soft pill: a kind, a state, a count. One wider than its row ends in an
+ * ellipsis, so give a long one a `title` that holds its full words.
+ */
 export function Chip({
   tone = "neutral",
   icon: Icon,
   children,
   className,
+  title,
 }: {
   tone?: Tone;
   icon?: LucideIcon;
   children: ReactNode;
   className?: string;
+  title?: string;
 }) {
   return (
     <span
+      title={title}
       className={cx(
-        "inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full px-2 text-xs font-medium whitespace-nowrap",
+        "inline-flex h-5.5 max-w-full shrink-0 items-center gap-1 rounded-full px-2 text-xs font-medium whitespace-nowrap",
         tones[tone],
         className,
       )}
     >
       {Icon && <Icon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={2.25} />}
-      {children}
+      <span className="truncate">{children}</span>
     </span>
   );
 }
@@ -489,7 +495,7 @@ export function Confirm({
   const sending = busy && sent;
   return (
     <Dialog title={title} onClose={onCancel} locked={sending} describedBy={bodyId}>
-      <div id={bodyId} className="space-y-3 px-5 pt-2 text-muted">
+      <div id={bodyId} className="space-y-3 px-5 pt-2 text-muted [overflow-wrap:anywhere]">
         {children}
       </div>
       <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-line bg-bg/50 px-5 py-3.5">

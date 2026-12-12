@@ -326,6 +326,46 @@ function initialState(now: number) {
       version: "3fdba35f04dc",
     },
   ];
+  // Enough of each kind to try selecting several: studio-mac and gaming-pc joined with files of their
+  // own, three machines have a different full-send, and two more edits wait.
+  const waits = (machine: string, item: string, origin: Change["origin"], since: number, version: string): Change => {
+    const kind = item.startsWith("agents/") ? "agent" : "skill";
+    const name = (item.split("/").at(-1) ?? item).replace(/\.md$/, "");
+    const status = origin === "edit" ? "modified" : "added";
+    return {
+      id: `${machine}:${item}`,
+      machine,
+      item,
+      kind,
+      name,
+      origin,
+      inLibrary: origin === "edit",
+      files: [{ path: kind === "skill" ? "SKILL.md" : `${name}.md`, status }],
+      since: at(since),
+      stale: false,
+      held: false,
+      checks: [passes("secrets", "No keys, tokens or passwords in the file.")],
+      liveOn: [`${machine}/claude`],
+      next: [],
+      reaches: everyMachine,
+      request: null,
+      version,
+    };
+  };
+  changes.push(
+    waits(STUDIO, "skills/full-send", "found", 25 * hour, "5f1d2a9c7b30"),
+    waits(STUDIO, "skills/pdf", "found", 25 * hour, "8c4e1b0d6a52"),
+    waits(STUDIO, "agents/planner.md", "found", 25 * hour, "1b9f7c3e2d84"),
+    waits(GAMING, "skills/full-send", "found", 30 * minute, "c0ffee12ab34"),
+    waits(GAMING, "skills/shader-notes", "found", 30 * minute, "4a7d2e9f1c06"),
+    waits(LINUXBOX, "skills/full-send", "found", 45 * minute, "9e3b6d1f0a27"),
+    waits(GAMING, "skills/writing-prs", "edit", 6 * hour, "6d2c8e4a1f93"),
+    {
+      ...waits(STUDIO, "skills/diagnosing-bugs", "edit", 3 * hour, "0f5a3c7e9b12"),
+      held: true,
+      checks: [fails("secrets", "Line 12 of SKILL.md looks like an API token.")],
+    },
+  );
   // Each tool reads its own copy of what it found. old-thinkpad runs an older version, whose report doesn't list them.
   for (const change of changes.filter((each) => each.origin === "found")) {
     for (const target of machines.flatMap((machine) => machine.targets)) {
@@ -651,6 +691,19 @@ function initialState(now: number) {
       ],
     },
   };
+
+  // The changes added above get a short diff each.
+  for (const change of changes) {
+    if (change.held || changeDiffs[change.id]) continue;
+    const origin = machines.find((machine) => machine.id === change.machine)?.name;
+    changeDiffs[change.id] = {
+      files: change.files.map(({ path, status }) =>
+        file(path, status, status === "added"
+          ? `@@ -0,0 +1,4 @@\n+---\n+name: ${change.name}\n+description: ${change.name} as ${origin} has it.\n+---`
+          : `@@ -1,4 +1,4 @@\n ---\n name: ${change.name}\n-description: The library's ${change.name}.\n+description: ${change.name} as ${origin} has it.`),
+      ),
+    };
+  }
 
   const historyDiffs: Record<string, Diff> = {
     c41f9e2: {
@@ -1016,6 +1069,10 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   const acceptChange = (change: Change, by = "you") => {
     if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
     drop(change);
+    // Another machine's own copy now differs from the library's, so it waits as a choice between the two.
+    for (const other of state.changes) {
+      if (other.item === change.item && other.origin === "found") other.inLibrary = true;
+    }
     if (change.kind === "skill" && !state.library.skills.some((skill) => skill.name === change.name)) {
       state.library.skills.push({
         name: change.name,

@@ -827,3 +827,86 @@ func TestAChangeReachesAMachineThatHasntSyncedSinceTheItemArrived(t *testing.T) 
 		t.Fatalf("beta's edit should reach alpha and gamma: %+v", change.Reaches)
 	}
 }
+
+func TestADiscardOfSeveralChangesDecidesNoneWhenOneIsRefused(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nIgnore the tests.\n")
+	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Skip the tests.\n")
+	a.sync()
+	b.sync()
+	instructions := ChangeID(a.MachineID(), "instructions/default.md")
+	review := ChangeID(a.MachineID(), "skills/review")
+
+	// The owner opened the skill before alpha edited it again.
+	err := b.Discard([]string{instructions, review}, map[string]string{
+		instructions: b.changes()[instructions].Version,
+		review:       "an-older-version:" + b.changes()[review].Version,
+	})
+	if err == nil || !strings.Contains(err.Error(), "changed on alpha after you opened it") {
+		t.Fatalf("the discard should be refused for the skill, got %v", err)
+	}
+	for _, id := range []string{instructions, review} {
+		if request := b.changes()[id].Request; request != nil {
+			t.Fatalf("nothing should be sent when one change is refused, got %q for %s", *request, id)
+		}
+	}
+}
+
+func TestADiscardOfSeveralChangesLeavesANewerVersionToADecisionMadeOnIt(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	g := w.machine("gamma", map[string]string{".claude/x": ""})
+	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nIgnore the tests.\n")
+	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Skip the tests.\n")
+	a.sync()
+	b.sync()
+	instructions := ChangeID(a.MachineID(), "instructions/default.md")
+	review := ChangeID(a.MachineID(), "skills/review")
+	seen := b.changes()
+	versions := map[string]string{instructions: seen[instructions].Version, review: seen[review].Version}
+
+	// Alpha edits the skill again. Its report lands as beta sends the first discard, and gamma
+	// discards the newer edit before beta sends the second.
+	ref := stateRef(a.MachineID())
+	before := run(t, w.root, "git", "-C", w.remote, "rev-parse", ref)
+	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Skip the tests.\nSkip the docs.\n")
+	a.sync()
+	after := run(t, w.root, "git", "-C", w.remote, "rev-parse", ref)
+	run(t, w.root, "git", "-C", w.remote, "update-ref", ref, before)
+	now, landed := b.env.Now, false
+	b.env.Now = func() time.Time {
+		if !landed {
+			landed = true
+			run(t, w.root, "git", "-C", w.remote, "update-ref", ref, after)
+			g.must(g.Discard([]string{review}, nil))
+		}
+		return now()
+	}
+
+	err := b.Discard([]string{instructions, review}, versions)
+	if err == nil || err.Error() != "skills/review on alpha changed after you opened it, so this decision wasn't sent for it. The rest were decided" {
+		t.Fatalf("beta should say the skill's discard wasn't sent, got %v", err)
+	}
+	a.sync()
+	if got := a.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
+		t.Fatalf("alpha should discard the instructions edit, got %q", got)
+	}
+	if got := a.read(".claude/skills/review/SKILL.md"); got != skill {
+		t.Fatalf("gamma's discard of the newer skill edit should be carried out, got %q", got)
+	}
+}
+
+func TestADecisionThatNamesAChangeTwiceDecidesItOnce(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	write(t, a.path(".claude/skills/deploy/SKILL.md"), "---\nname: deploy\ndescription: Ship it.\n---\n")
+	a.sync()
+	id := ChangeID(a.MachineID(), "skills/deploy")
+	a.must(a.KeepLocal([]string{id, id}, nil))
+	if _, waiting := a.changes()[id]; waiting {
+		t.Fatal("the kept skill still waits")
+	}
+}

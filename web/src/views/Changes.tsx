@@ -16,7 +16,7 @@ import {
   Undo2,
   type LucideIcon,
 } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { Api } from "../api/client";
 import type { Change, Overview } from "../api/types";
 import { DiffView } from "../components/DiffView";
@@ -75,6 +75,32 @@ export function Changes({ selected }: { selected: string | null }) {
   const open = changes.filter((change) => !change.request);
   const waiting = open.length;
   const picked = changes.find((change) => change.id === selected);
+  // A tick belongs to the version it was given to, so a newer version arrives unticked.
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set());
+  const selection = open.filter((change) => chosen.has(tickKey(change)));
+  // A change that leaves the list, or moves to a newer version, leaves the selection.
+  if (selection.length !== chosen.size) setChosen(new Set(selection.map(tickKey)));
+  // The row last ticked, where a shift-click's range starts.
+  const anchor = useRef<string | null>(null);
+  const tick = (id: string, on: boolean, range: boolean) => {
+    const ids = open.map(tickKey);
+    const from = range && anchor.current ? ids.indexOf(anchor.current) : -1;
+    const to = ids.indexOf(id);
+    const span = from < 0 ? [id] : ids.slice(Math.min(from, to), Math.max(from, to) + 1);
+    anchor.current = id;
+    setChosen((was) => {
+      const next = new Set(was);
+      for (const each of span) {
+        if (on) next.add(each);
+        else next.delete(each);
+      }
+      return next;
+    });
+  };
+  const ticking = open.length > 1 || selection.length > 0;
+  const [asked, setAsked] = useState<Asked | null>(null);
+  // A dialog whose changes were all decided elsewhere closes, so it can't come back over new ones.
+  if (asked && !asked.changes.some((change) => changes.some((other) => other.id === change.id))) setAsked(null);
   // The last copy of the named change seen here, to tell a request its machine carried out.
   const lastSeen = useRef<Change>(undefined);
   useEffect(() => {
@@ -127,63 +153,88 @@ export function Changes({ selected }: { selected: string | null }) {
   }
 
   return (
-    <TwoPane
-      label="Waiting changes"
-      picked={picked !== undefined}
-      list={
-        <>
-          <PaneHeader>
-            <h1 tabIndex={-1} className="font-semibold outline-none">
-              {mode === "auto"
-                ? `Auto mode left ${plural(waiting - open.filter((change) => autoSoon(change, hangar)).length, "change")} for you`
-                : waiting === 0
-                  ? "Nothing waits for you"
-                  : open.every((change) => change.origin === "found")
-                    ? plural(waiting, "file from a machine waits for you", "files from your machines wait for you")
-                    : plural(waiting, "change waits for you", "changes wait for you")}
-            </h1>
-          </PaneHeader>
-          {gone && (
-            <div className="border-b border-line px-4 py-3 lg:hidden">
-              <Callout icon={CircleCheck}>
-                <p>
-                  <strong className="font-medium">{gone}.</strong>
-                  {reason && ` ${reason}`}
-                </p>
-              </Callout>
-            </div>
-          )}
-          <AddAll />
-          <ul className="py-1.5">
-            {open.map((change) => (
-              <ChangeRow key={change.id} change={change} current={change === shown} />
-            ))}
-          </ul>
-          {/* A decision sent to a machine waits on that machine, not on the owner. */}
-          {sent.length > 0 && (
-            <section aria-label="Sent to machines" className="border-t border-line">
-              <h2 className="px-4 pt-3 text-xs font-medium text-faint">Sent to machines</h2>
-              <ul className="py-1.5">
-                {sent.map((change) => (
-                  <ChangeRow key={change.id} change={change} current={change === shown} />
-                ))}
-              </ul>
-            </section>
-          )}
-        </>
-      }
-      detail={
-        shown ? (
-          <ChangeDetail key={shown.id} change={shown} picked={picked !== undefined} />
-        ) : (
-          gone && (
-            <Direction icon={CircleCheck} title={gone}>
-              <p>{reason && `${reason} `}Pick another change from the list.</p>
-            </Direction>
+    <>
+      <TwoPane
+        label="Waiting changes"
+        picked={picked !== undefined}
+        list={
+          <>
+            <PaneHeader>
+              <h1 tabIndex={-1} className="font-semibold outline-none">
+                {mode === "auto"
+                  ? `Auto mode left ${plural(waiting - open.filter((change) => autoSoon(change, hangar)).length, "change")} for you`
+                  : waiting === 0
+                    ? "Nothing waits for you"
+                    : open.every((change) => change.origin === "found")
+                      ? plural(waiting, "file from a machine waits for you", "files from your machines wait for you")
+                      : plural(waiting, "change waits for you", "changes wait for you")}
+              </h1>
+            </PaneHeader>
+            {gone && (
+              <div className="border-b border-line px-4 py-3 lg:hidden">
+                <Callout icon={CircleCheck}>
+                  <p>
+                    <strong className="font-medium">{gone}.</strong>
+                    {reason && ` ${reason}`}
+                  </p>
+                </Callout>
+              </div>
+            )}
+            <AddAll onAsk={setAsked} />
+            {ticking && (
+              <label className="flex h-11 items-center gap-3 border-b border-line px-4 text-sm text-muted select-none">
+                <input
+                  type="checkbox"
+                  ref={(box) => {
+                    if (box) box.indeterminate = selection.length > 0 && selection.length < waiting;
+                  }}
+                  checked={selection.length === waiting}
+                  onChange={(event) => setChosen(new Set(event.currentTarget.checked ? open.map(tickKey) : []))}
+                  className="ml-0.5 size-4 rounded accent-accent"
+                />
+                Select all {waiting}
+              </label>
+            )}
+            <ul className="py-1.5">
+              {open.map((change) => (
+                <ChangeRow
+                  key={change.id}
+                  change={change}
+                  current={change === shown}
+                  tick={ticking ? { on: chosen.has(tickKey(change)), set: (on, range) => tick(tickKey(change), on, range) } : undefined}
+                />
+              ))}
+            </ul>
+            {/* A decision sent to a machine waits on that machine, not on the owner. */}
+            {sent.length > 0 && (
+              <section aria-label="Sent to machines" className="border-t border-line">
+                <h2 className="px-4 pt-3 text-xs font-medium text-faint">Sent to machines</h2>
+                <ul className="py-1.5">
+                  {sent.map((change) => (
+                    <ChangeRow key={change.id} change={change} current={change === shown} />
+                  ))}
+                </ul>
+              </section>
+            )}
+            {selection.length > 0 && <SelectionBar selection={selection} onAsk={setAsked} />}
+          </>
+        }
+        detail={
+          shown ? (
+            <ChangeDetail key={shown.id} change={shown} picked={picked !== undefined} />
+          ) : (
+            gone && (
+              <Direction icon={CircleCheck} title={gone}>
+                <p>{reason && `${reason} `}Pick another change from the list.</p>
+              </Direction>
+            )
           )
-        )
-      }
-    />
+        }
+      />
+      {/* Outside the list, which a narrower window hides while a change is open. A decided change
+          leaves the list, and with it the selection, so other ticks stay. */}
+      {asked && <DecideConfirm asked={asked} onClose={() => setAsked(null)} />}
+    </>
   );
 }
 
@@ -242,7 +293,8 @@ const twinNames = (twins: Change[], index: Index) => list(twins.map((twin) => ma
 function twinChip(change: Change, twins: Change[], index: Index) {
   const names = twinNames(twins, index);
   if (change.origin === "edit") return `Also changed on ${names}`;
-  return twins.length === 1 ? `${names} has its own too` : `${names} have their own too`;
+  // The names come last, so a chip cut short still says what it is.
+  return twins.length === 1 ? `Other version on ${names}` : `Other versions on ${names}`;
 }
 
 function twinSentence(change: Change, twins: Change[], index: Index) {
@@ -256,91 +308,257 @@ function twinSentence(change: Change, twins: Change[], index: Index) {
   }.`;
 }
 
+const tickKey = (change: Change) => `${change.id}@${change.version}`;
+const isFound = (change: Change) => change.origin === "found";
+
+/** A decision that several changes can take at once. */
+type Bulk = "accept" | "keepLocal" | "discard";
+
+/**
+ * Several changes the owner is asked about. They stay as the rows were when the dialog opened, so
+ * a newer version that arrives meanwhile is refused rather than decided unseen.
+ */
+interface Asked {
+  decision: Bulk;
+  changes: Change[];
+}
+
+const bulks = [
+  { decision: "accept", label: "Add to library", icon: Check },
+  { decision: "keepLocal", label: "Keep on their machines", icon: HardDrive },
+  { decision: "discard", label: "Discard", icon: Trash2 },
+] as const;
+
+const unfit = {
+  accept: "A change that holds a secret can't be added.",
+  keepLocal: "An edit can't be kept on one machine.",
+  discard: "A machine's own new file can't be discarded.",
+};
+
+/**
+ * The decisions a change can take along with others: the ones its own buttons offer. A change
+ * whose buttons choose between versions, a stale edit, or a change to hangar.toml, which can
+ * assign instructions as an added file does, is decided on its own.
+ */
+function bulkFor(change: Change, hangar: Hangar): Decision[] {
+  const origin = machineName(change.machine, hangar);
+  const actions = actionsFor(change, origin, hangar, hangar.overview.library.assignment.default);
+  const alone = change.kind === "manifest" || change.stale || actions.some((action) => action.says);
+  return alone ? [] : actions.map((action) => action.decision);
+}
+
+/** Why a change is decided on its own, as bulkFor decides. */
+const aloneWhy = (change: Change) =>
+  change.kind === "manifest"
+    ? "sets up the library"
+    : change.stale
+      ? "has a newer version in the library"
+      : "is a choice between versions";
+
 /** A machine that just joined brings many files of its own. This adds them in one decision. */
-function AddAll() {
-  const hangar = useHangar();
-  const { overview, machines, act, busy } = hangar;
-  // The rows the owner is asked about stay fixed, so a newer version that arrives while the
-  // dialog is open is refused rather than added unseen.
-  const [asked, setAsked] = useState<[string, Change[]] | null>(null);
+function AddAll({ onAsk }: { onAsk: (asked: Asked) => void }) {
+  const { overview, machines, busy } = useHangar();
   const groups = [...Map.groupBy(overview.changes.filter(isNewFile), (change) => change.machine)].filter(
     ([, found]) => found.length > 1,
   );
-
-  return (
-    <>
-      {groups.map(([machine, found]) => (
-        <p key={machine} className="border-b border-line px-4 py-2.5">
-          <Button size="sm" icon={ListPlus} disabled={busy} onClick={() => setAsked([machine, found])} className="w-full">
-            <Squeezed
-              label={`Add all ${found.length} from ${machines.get(machine)?.name ?? machine}`}
-              name={machines.get(machine)?.name ?? machine}
-            />
-          </Button>
-        </p>
-      ))}
-      {asked && (
-        <AddAllConfirm
-          origin={machines.get(asked[0])?.name ?? asked[0]}
-          found={asked[1]}
-          onCancel={() => setAsked(null)}
-          onConfirm={() =>
-            void act(
-              (api) => api.accept(asked[1]),
-              (next) => {
-                moveOnFrom(asked[1], next);
-                // Named machines must get every file, so files going to different places are summed up.
-                const reach = (change: Change) => [...change.reaches].sort().join(" ");
-                const same = asked[1].every((change) => reach(change) === reach(asked[1][0] ?? change));
-                const others = same
-                  ? arrivalWords(asked[1], "them", hangar, hangar.now, overview.checkedAt)
-                  : "Each goes on to any machine it reaches.";
-                return `Added ${plural(asked[1].length, "file")} from ${machines.get(asked[0])?.name ?? asked[0]}. ${others || "No other machine gets them."}`;
-              },
-            ).then(() => setAsked(null))
-          }
+  return groups.map(([machine, found]) => (
+    <p key={machine} className="border-b border-line px-4 py-2.5">
+      <Button size="sm" icon={ListPlus} disabled={busy} onClick={() => onAsk({ decision: "accept", changes: found })} className="w-full">
+        <Squeezed
+          label={`Add all ${found.length} from ${machines.get(machine)?.name ?? machine}`}
+          name={machines.get(machine)?.name ?? machine}
         />
-      )}
-    </>
+      </Button>
+    </p>
+  ));
+}
+
+/**
+ * Stays at the foot of the list while changes are selected. It offers the decisions that fit all of
+ * them, with a few words on why the others aren't offered.
+ */
+function SelectionBar({ selection, onAsk }: { selection: Change[]; onAsk: (asked: Asked) => void }) {
+  const hangar = useHangar();
+  // Its buttons share their names with the open change's, so the count names the group.
+  const countId = useId();
+  // Room the bar covers, so a row that takes focus scrolls clear of it. The checkbox that brought
+  // the bar up, or made it grow, is scrolled clear too.
+  const bar = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() => {
+      const box = bar.current;
+      root.style.setProperty("--selection-room", `${box?.offsetHeight ?? 0}px`);
+      const active = document.activeElement;
+      if (!box || !active?.closest("[data-list]") || box.contains(active)) return;
+      const over = box.getBoundingClientRect();
+      const at = active.getBoundingClientRect();
+      if (at.bottom > over.top && at.top < over.bottom) active.scrollIntoView({ block: "nearest" });
+    });
+    if (bar.current) observer.observe(bar.current);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--selection-room");
+    };
+  }, []);
+  const count = selection.length;
+  const each = selection.map((change) => bulkFor(change, hangar));
+  const alone = selection.filter((_, at) => each[at]?.length === 0);
+  // The library takes one version of an item at a time.
+  const twice = selection.find(
+    (change, at) => selection.findIndex((other) => other.item.toLowerCase() === change.item.toLowerCase()) !== at,
+  );
+  const fits = (decision: Bulk) => each.every((decisions) => decisions.includes(decision));
+  const offered = bulks.filter(({ decision }) => fits(decision) && !(decision === "accept" && twice));
+  // Why a decision that some of the selected changes take isn't offered.
+  const why =
+    alone.length > 0
+      ? [
+          alone.length === 1 && alone[0]
+            ? `${alone[0].name} ${aloneWhy(alone[0])}, so it is decided on its own.`
+            : `${alone.length} of these are decided on their own. Open each one to decide it.`,
+        ]
+      : [
+          ...bulks
+            .filter(({ decision }) => !fits(decision) && each.some((decisions) => decisions.includes(decision)))
+            .map(({ decision }) => unfit[decision]),
+          ...(twice && fits("accept") ? [`${twice.name} is selected from more than one machine, and the library takes one.`] : []),
+        ];
+  return (
+    <div ref={bar} role="group" aria-labelledby={countId} className="sticky bottom-0 z-20 space-y-2 border-t border-line bg-panel/85 px-4 py-3 backdrop-blur-md">
+      <div className="flex flex-wrap items-center gap-2">
+        <span id={countId} className="mr-auto text-sm font-medium">
+          {count} selected
+        </span>
+        {offered.map(({ decision, label, icon }) => (
+          <Button
+            key={decision}
+            size="sm"
+            icon={icon}
+            look={decision === "accept" ? "primary" : "secondary"}
+            disabled={hangar.busy}
+            onClick={() => onAsk({ decision, changes: selection })}
+          >
+            {decision === "accept" && !selection.every(isFound) ? "Accept" : label}
+          </Button>
+        ))}
+      </div>
+      {why.length > 0 && <p className="text-xs text-muted">{why.join(" ")}</p>}
+    </div>
   );
 }
 
-function AddAllConfirm({
-  origin,
-  found,
-  onCancel,
-  onConfirm,
-}: {
-  origin: string;
-  found: Change[];
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
+/** Asks before several changes are decided at once, then decides them on the versions shown. */
+function DecideConfirm({ asked, onClose }: { asked: Asked; onClose: () => void }) {
   const hangar = useHangar();
-  const spreads = found.some((change) => change.reaches.some((id) => id !== change.machine));
-  // Names each other machine that has its own copy of something listed here.
-  const twins = found.flatMap((change) => twinsOf(change, hangar.overview.changes).map((twin) => [twin, change] as const));
+  const { act, overview } = hangar;
+  const { decision, changes } = asked;
+  const count = changes.length;
+  const groups = [...Map.groupBy(changes, (change) => change.machine)];
+  const only = groups.length === 1 ? machineName(groups[0]?.[0] ?? "", hangar) : null;
+  const from = only ? ` from ${only}` : "";
+  // Files a machine has of its own are added. Edits, deletions among them, are accepted.
+  const adding = changes.every(isFound);
+  // A machine that is off carries out a decision about its files when it next reports.
+  const away = groups.map(([machine]) => machine).filter((machine) => machine !== overview.self);
+  const later =
+    decision !== "accept" && away.length > 0
+      ? `${list(away.map((machine) => machineName(machine, hangar)))} ${away.length === 1 ? "carries this out the next time it reports" : "carry this out the next time they report"}.`
+      : "";
+  // Names each other machine that has its own copy, or its own edit, of something listed here.
+  const twins = decision === "accept" ? changes.flatMap((change) => twinsOf(change, overview.changes).map((twin) => [twin, change] as const)) : [];
   const byMachine = Map.groupBy(twins, ([twin]) => machineName(twin.machine, hangar));
+  const twinFound = twins.filter(([twin]) => twin.origin === "found").length;
+  const twinEdits = twins.length - twinFound;
+  const spreads = changes.some((change) => change.reaches.some((id) => id !== change.machine));
+
+  const done = (next: Overview) => {
+    moveOnFrom(changes, next);
+    const sent = changes.some((change) => next.changes.some((other) => other.id === change.id));
+    if (decision === "keepLocal") {
+      return sent
+        ? "Sent. Each machine keeps its files to itself once it next reports."
+        : `Kept. ${plural(count, "file stays", "files stay")} on ${only ?? "their machines"} only.`;
+    }
+    if (decision === "discard") {
+      return sent
+        ? `Discard sent for ${plural(count, "edit")}. Each machine saves what it removes to backup.zip when it next reports.`
+        : `Discarded ${plural(count, "edit")}. Anything they removed is in backup.zip.`;
+    }
+    if (changes.some(isRemoval)) {
+      const keys = changes.some((change) => isRemoval(change) && change.kind === "settings")
+        ? " Keys that a deleted settings file set stay in each tool's settings file."
+        : "";
+      const follow = spreads ? " Other machines follow when they next check, within a minute for those that are on." : "";
+      return `Accepted ${plural(count, "change")}${from}.${follow}${keys}`;
+    }
+    // Named machines must get every change, so changes going to different places are summed up.
+    const reach = (change: Change) => [...change.reaches].sort().join(" ");
+    const same = changes.every((change) => reach(change) === reach(changes[0] ?? change));
+    const others = same ? arrivalWords(changes, "them", hangar, hangar.now, overview.checkedAt) : "Each goes on to any machine it reaches.";
+    return `${adding ? "Added" : "Accepted"} ${plural(count, adding ? "file" : "change")}${from}. ${others || "No other machine gets them."}`;
+  };
+
   return (
     <Confirm
-      title={`Add ${plural(found.length, "file")} from ${origin} to the library?`}
-      action={`Add all ${found.length}`}
-      onCancel={onCancel}
-      onConfirm={onConfirm}
+      title={
+        decision === "accept"
+          ? adding
+            ? `Add ${plural(count, "file")}${from} to the library?`
+            : `Accept ${plural(count, "change")}${from}?`
+          : decision === "keepLocal"
+            ? `Keep ${plural(count, "file")} on ${only ?? "their machines"} only?`
+            : `Discard ${plural(count, "edit")}${from}?`
+      }
+      action={`${decision === "accept" ? (adding ? "Add" : "Accept") : decision === "keepLocal" ? "Keep" : "Discard"}${count > 1 ? ` all ${count}` : ""}`}
+      onCancel={onClose}
+      onConfirm={() =>
+        void act((api) => api[decision](changes), done).then(onClose)
+      }
     >
-      <p>{spreads ? "These go into the library and on to your other machines:" : "These go into the library:"}</p>
-      <p className="font-medium text-fg">{found.map((change) => change.name).join(", ")}</p>
+      <p>
+        {decision === "accept"
+          ? adding
+            ? `These go into the library${spreads ? " and on to your other machines" : ""}:`
+            : `The library takes these changes${spreads ? ", and your other machines follow" : ""}:`
+          : decision === "keepLocal"
+            ? "These stay on the machine that has them, and no other machine gets them:"
+            : "Each machine undoes its edit, and saves what it removes to its backup.zip first:"}
+      </p>
+      <ul className="space-y-1">
+        {groups.map(([machine, group]) => (
+          <li key={machine}>
+            {!only && `${machineName(machine, hangar)}: `}
+            <span className="font-medium text-fg">
+              {group.map((change) => (isRemoval(change) ? `${change.name} (deleted)` : change.name)).join(", ")}
+            </span>
+          </li>
+        ))}
+      </ul>
       {twins.length > 0 && (
         <p>
           {[...byMachine]
-            .map(([machine, pairs]) => `${machine} has its own ${list(pairs.map(([, change]) => change.name))}.`)
+            .map(([machine, pairs]) => {
+              const found = pairs.filter(([twin]) => twin.origin === "found").map(([, change]) => change.name);
+              const edited = pairs.filter(([twin]) => twin.origin === "edit").map(([, change]) => change.name);
+              return [found.length > 0 && `${machine} has its own ${list(found)}.`, edited.length > 0 && `${machine} changed ${list(edited)} too.`]
+                .filter(Boolean)
+                .join(" ");
+            })
             .join(" ")}{" "}
-          {twins.length === 1
-            ? "After this, it waits as a choice between the two versions."
-            : "After this, each of those waits as a choice between its own version and the library's."}
+          {twinFound > 0 &&
+            (twinFound === 1
+              ? "After this, it waits as a choice between the two versions."
+              : "After this, each of those waits as a choice between its own version and the library's.")}{" "}
+          {twinEdits > 0 && `After this, ${twinEdits === 1 ? "that edit is" : "those edits are"} marked Newer version in library.`}
         </p>
       )}
-      <p>Open one first if you want to read it. Each can be rolled back from History.</p>
+      {later && <p>{later}</p>}
+      <p>
+        Open one first if you want to read it.
+        {decision === "accept" && " Each can be rolled back from History."}
+        {decision === "keepLocal" && " The Machines page can offer each one again."}
+      </p>
     </Confirm>
   );
 }
@@ -390,11 +608,32 @@ function KindTile({ change, size = "md" }: { change: Change; size?: "md" | "lg" 
   );
 }
 
-function ChangeRow({ change, current }: { change: Change; current: boolean }) {
+function ChangeRow({
+  change,
+  current,
+  tick,
+}: {
+  change: Change;
+  current: boolean;
+  /** Whether the row is ticked, and how to tick it, where several can be decided at once. */
+  tick?: { on: boolean; set: (on: boolean, range: boolean) => void };
+}) {
   const hangar = useHangar();
   const twins = twinsOf(change, hangar.overview.changes);
+  const box = tick && (
+    // A shift-click ticks a range, so it mustn't select the text between too.
+    <label onMouseDown={(event) => event.shiftKey && event.preventDefault()} className="grid flex-1 cursor-pointer place-items-center select-none">
+      <input
+        type="checkbox"
+        checked={tick.on}
+        onChange={(event) => tick.set(event.currentTarget.checked, event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey)}
+        aria-label={`Select ${change.name} from ${machineName(change.machine, hangar)}`}
+        className="size-4 rounded accent-accent"
+      />
+    </label>
+  );
   return (
-    <PaneRow id={change.id} to={href("changes", change.id)} current={current}>
+    <PaneRow id={change.id} to={href("changes", change.id)} current={current} lead={box}>
       <KindTile change={change} />
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline justify-between gap-3">
@@ -420,7 +659,7 @@ function ChangeRow({ change, current }: { change: Change; current: boolean }) {
               </Chip>
             )}
             {twins.length > 0 && (
-              <Chip tone="warn" icon={Copy}>
+              <Chip tone="warn" icon={Copy} title={twinChip(change, twins, hangar)}>
                 {twinChip(change, twins, hangar)}
               </Chip>
             )}
@@ -431,11 +670,13 @@ function ChangeRow({ change, current }: { change: Change; current: boolean }) {
   );
 }
 
+type Decision = keyof Pick<Api, "accept" | "acceptSeparate" | "discard" | "keepLocal">;
+
 interface Action {
   label: string;
   icon: LucideIcon;
   solid?: boolean;
-  run: (api: Api) => Promise<Overview>;
+  decision: Decision;
   done: (overview: Overview) => ReactNode;
   /** Set when the action should ask first. */
   confirm?: { title: string; body: ReactNode };
@@ -446,7 +687,6 @@ interface Action {
 /** The decisions open for a change, worded for what each one does to it. */
 function actionsFor(change: Change, origin: string, hangar: Hangar, defaultFile: string): Action[] {
   const index = hangar;
-  const decided = [change];
   const removal = isRemoval(change);
   const name = <strong>{change.name}</strong>;
   const stillWaiting = (overview: Overview) => overview.changes.some((other) => other.id === change.id);
@@ -458,7 +698,7 @@ function actionsFor(change: Change, origin: string, hangar: Hangar, defaultFile:
     label,
     icon: Check,
     solid,
-    run: (api) => api.accept(decided),
+    decision: "accept",
     done: () => done,
     confirm:
       confirm ??
@@ -488,7 +728,7 @@ function actionsFor(change: Change, origin: string, hangar: Hangar, defaultFile:
   const discard = (label: string, icon: LucideIcon, confirm: Action["confirm"]): Action => ({
     label,
     icon,
-    run: (api) => api.discard(decided),
+    decision: "discard",
     done: (overview) => {
       // The machine saves what it removes to its backup.zip first. A discarded deletion removes nothing.
       const sent = stillWaiting(overview);
@@ -513,7 +753,7 @@ function actionsFor(change: Change, origin: string, hangar: Hangar, defaultFile:
   const keepLocal: Action = {
     label: `Keep on ${origin} only`,
     icon: HardDrive,
-    run: (api) => api.keepLocal(decided),
+    decision: "keepLocal",
     done: (overview) =>
       stillWaiting(overview)
         ? <>Sent. {origin} keeps {name} to itself once it next reports.</>
@@ -555,7 +795,7 @@ function actionsFor(change: Change, origin: string, hangar: Hangar, defaultFile:
     label: "Add as a separate file",
     says: says.separate,
     icon: FilePlus2,
-    run: (api) => api.acceptSeparate(decided),
+    decision: "acceptSeparate",
     done: () =>
       `Added as its own file. Only ${foundBy(change, index)} on ${origin} ${change.liveOn.length > 1 ? "read" : "reads"} it.`,
   };
@@ -609,13 +849,14 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   const diff = useLoaded(change.held ? "" : `${change.id}@${change.version}`, () =>
     change.held ? Promise.resolve({ files: [] }) : api.changeDiff(change),
   );
-  const [asking, setAsking] = useState<Action | null>(null);
+  // The change as it was when its dialog opened, so a newer version is refused rather than decided unseen.
+  const [asking, setAsking] = useState<{ action: Action; change: Change } | null>(null);
   const defaultFile = hangar.overview.library.assignment.default;
   const actions = actionsFor(change, origin, hangar, defaultFile);
   const ready = autoSoon(change, hangar);
   const twins = twinsOf(change, hangar.overview.changes);
-  const run = (action: Action) =>
-    act(action.run, (next) => {
+  const run = (action: Action, decided: Change) =>
+    act((api) => api[action.decision]([decided]), (next) => {
       moveOnFrom([change], next);
       return action.done(next);
     }).then(() => setAsking(null));
@@ -644,10 +885,14 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
     if (!main) return;
     const onKey = (event: KeyboardEvent) => {
       if (!isMainKey(event) || event.repeat || busy || opening || diff.status !== "ready") return;
-      // A focused link opens in a new tab on these keys, so it keeps them. The row of the open change is
-      // where focus rests after picking it, so there the keys take the action.
-      const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
-      if (link && !link.matches("[data-row] a[aria-current]")) return;
+      // An open dialog is about something else, even one a narrower window hides.
+      if (document.querySelector("dialog[open]")) return;
+      // A focused link opens in a new tab on these keys, so it keeps them, and the list's checkboxes and
+      // buttons are about other changes. The row of the open change is where focus rests after picking
+      // it, so there the keys take the action.
+      const target = event.target instanceof Element ? event.target : null;
+      const link = target?.closest("a[href]");
+      if (!link?.matches("[data-row] a[aria-current]") && (link || target?.closest("[data-list]"))) return;
       // Only a change the owner can see is decided: a tablet showing the list keeps the pane hidden.
       const button = document.querySelector<HTMLButtonElement>("[data-main-action]");
       if (!button?.checkVisibility()) return;
@@ -804,8 +1049,8 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
               disabled={busy || diff.status !== "ready"}
               onClick={() => {
                 if (opening) return;
-                if (action.confirm) setAsking(action);
-                else void run(action);
+                if (action.confirm) setAsking({ action, change });
+                else void run(action, change);
               }}
               className={cx("max-w-full", action.solid && "sm:order-last")}
             >
@@ -815,14 +1060,14 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
         </div>
       )}
 
-      {asking?.confirm && (
+      {asking?.action.confirm && (
         <Confirm
-          title={asking.confirm.title}
-          action={asking.label}
+          title={asking.action.confirm.title}
+          action={asking.action.label}
           onCancel={() => setAsking(null)}
-          onConfirm={() => void run(asking)}
+          onConfirm={() => void run(asking.action, asking.change)}
         >
-          <p>{asking.confirm.body}</p>
+          <p>{asking.action.confirm.body}</p>
         </Confirm>
       )}
     </article>

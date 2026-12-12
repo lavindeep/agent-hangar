@@ -130,7 +130,7 @@ function EntryRow({ entry, current }: { entry: HistoryEntry; current: boolean })
     <PaneRow id={entry.commit} to={href("history", entry.commit)} current={current}>
       <EntryTile entry={entry} />
       <span className="min-w-0 flex-1">
-        <span className={cx("block font-medium", entry.rolledBack && "text-faint line-through decoration-faint/60")}>
+        <span className={cx("block font-medium [overflow-wrap:anywhere]", entry.rolledBack && "text-faint line-through decoration-faint/60")}>
           {title(entry)}
         </span>
         {/* The subject already starts with what happened, so only a later rollback is added. */}

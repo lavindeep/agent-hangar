@@ -75,8 +75,8 @@ func TestSkillImportsNeedTheActualFiles(t *testing.T) {
 	repo := w.sourceRepo(map[string]string{
 		"module/SKILL.md":       skill,
 		"asset/SKILL.md":        skill,
-		"asset/data/logo.png":   strings.Replace(pointer, "git-lfs", "hawser", 1),
-		"top/SKILL.md":          pointer,
+		"asset/data/logo.png":   strings.Replace(strings.Replace(pointer, "git-lfs", "hawser", 1), "\noid", "\n\noid", 1),
+		"top/SKILL.md":          strings.Replace(pointer, "size", "ext-1-check sha256:"+strings.Repeat("c", 64)+"\nsize", 1),
 		"notes/SKILL.md":        skill,
 		"notes/docs/Read me.md": pointer + "\nThis is an example of a pointer.\n",
 		"notes/.venv/ignored":   pointer,
@@ -113,6 +113,8 @@ func TestImportRecognizesLFSPointersWithoutRejectingExamples(t *testing.T) {
 	oid := "oid " + hash
 	for _, data := range []string{
 		"\n" + header + oid + "size +42\n",
+		header + "\n" + oid + ext + "size 42\n",
+		ext + header + oid + "size 42\n",
 		header + ext + oid + "size 0\n",
 	} {
 		if checkLFS("asset", []byte(data)) == nil {

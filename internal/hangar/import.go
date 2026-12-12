@@ -83,32 +83,60 @@ func (paths importPaths) add(rel string) (bool, error) {
 	return true, nil
 }
 
-const lfsHash = `sha256:[0-9a-f]{64}[ \t]*\r?\n`
+var lfsHash = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+var lfsExtension = regexp.MustCompile(`^ext-[0-9]-\w[^ \t\r\n]*$`)
 
-var lfsPointer = regexp.MustCompile(
-	`^version https://(?:git-lfs|hawser)\.github\.com/spec/v1[ \t]*\r?\n` +
-		`((?:ext-[0-9]-\w[^ \t\r\n]* ` + lfsHash + `)*)` +
-		`oid ` + lfsHash + `size ([+-]?[0-9]+)$`)
-
+// Git LFS ignores blank lines and accepts extensions between the required
+// fields. Require the whole file to be a pointer so examples in prose survive.
 func checkLFS(rel string, content []byte) error {
-	match := lfsPointer.FindSubmatch(bytes.TrimSpace(content))
-	if match == nil {
+	content = bytes.TrimSpace(content)
+	if !bytes.HasPrefix(content, []byte("version ")) && !bytes.HasPrefix(content, []byte("ext-")) {
 		return nil
 	}
-	size, err := strconv.ParseInt(string(match[2]), 10, 64)
-	if err != nil || size < 0 {
-		return nil
-	}
-	// Each extension has a distinct single-digit priority after "ext-".
 	var seen [10]bool
-	for ext := range bytes.Lines(match[1]) {
-		priority := ext[4] - '0'
-		if seen[priority] {
+	want := "version"
+	for line := range bytes.SplitSeq(content, []byte{'\n'}) {
+		line = bytes.TrimSuffix(line, []byte{'\r'})
+		if len(line) == 0 {
+			continue
+		}
+		name, value, ok := bytes.Cut(line, []byte{' '})
+		if !ok || want == "" {
 			return nil
 		}
-		seen[priority] = true
+		if lfsExtension.Match(name) && lfsHash.Match(value) {
+			priority := name[4] - '0'
+			if seen[priority] {
+				return nil
+			}
+			seen[priority] = true
+			continue
+		}
+		if string(name) != want {
+			return nil
+		}
+		switch want {
+		case "version":
+			if string(value) != "https://git-lfs.github.com/spec/v1" && string(value) != "https://hawser.github.com/spec/v1" {
+				return nil
+			}
+			want = "oid"
+		case "oid":
+			if !lfsHash.Match(value) {
+				return nil
+			}
+			want = "size"
+		case "size":
+			if size, err := strconv.ParseInt(string(value), 10, 64); err != nil || size < 0 {
+				return nil
+			}
+			want = ""
+		}
 	}
-	return fmt.Errorf("%q is a Git LFS pointer. Drop a copy of the skill folder with the actual file in it", rel)
+	if want == "" {
+		return fmt.Errorf("%q is a Git LFS pointer. Drop a copy of the skill folder with the actual file in it", rel)
+	}
+	return nil
 }
 
 func missingSubmodule(rel string) error {

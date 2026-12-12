@@ -28,33 +28,49 @@ func (m *machine) setUp() bool {
 }
 
 func TestUninstallRecoversAnEditorSaveWhileStopping(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	acceptEdit(a, skill+"Incoming.\n")
-	stopAt(t, b, "refs/heads/main")
+	for _, kind := range []string{"interrupted", "finished"} {
+		t.Run(kind, func(t *testing.T) {
+			w := newWorld(t)
+			a := w.library()
+			b := w.machine("beta", map[string]string{".claude/x": ""})
+			root, err := os.OpenRoot(b.Folder())
+			b.must(err)
+			old, err := root.OpenFile(filepath.FromSlash("skills/review/SKILL.md"), os.O_WRONLY|os.O_APPEND, 0)
+			b.must(root.Close())
+			b.must(err)
+			defer old.Close()
+			acceptEdit(a, skill+"Incoming.\n")
+			if kind == "finished" {
+				b.sync()
+			} else {
+				stopAt(t, b, "refs/heads/main")
+			}
 
-	const draft = skill + "Saved while stopping.\n"
-	stop := func() error {
-		return os.WriteFile(filepath.Join(b.stagePath(), "0"), []byte(draft), 0o600)
-	}
-	interrupted := errors.New("cleanup interrupted")
-	problems, err := b.UninstallWith(false, stop, func() (func(), error) {
-		return nil, interrupted
-	})
-	if !errors.Is(err, interrupted) || len(problems) != 0 {
-		t.Fatalf("expected an interruption after removing the clone, got %v %v", problems, err)
-	}
-	for _, path := range []string{b.Folder(), b.movePath()} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("%s should be gone before cleanup, got %v", path, err)
-		}
-	}
-	if b.read(".claude/skills/review/SKILL.md") != draft || !b.backupHolds(draft) {
-		t.Error("the last editor save should be in both the tool and the backup")
-	}
-	if problems, err := b.Uninstall(false); err != nil || len(problems) != 0 || b.setUp() {
-		t.Fatalf("couldn't retry cleanup: %v %v", problems, err)
+			const save = "Saved while stopping.\n"
+			const draft = skill + save
+			stop := func() error {
+				_, err := old.WriteString(save)
+				return errors.Join(err, old.Close())
+			}
+			interrupted := errors.New("cleanup interrupted")
+			problems, err := b.UninstallWith(false, stop, func() (func(), error) {
+				return nil, interrupted
+			})
+			if !errors.Is(err, interrupted) || len(problems) != 0 {
+				t.Fatalf("expected an interruption after removing the clone, got %v %v", problems, err)
+			}
+			for _, path := range []string{b.Folder(), b.movePath()} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("%s should be gone before cleanup, got %v", path, err)
+				}
+			}
+			if b.read(".claude/skills/review/SKILL.md") != draft || !b.backupHolds(draft) {
+				t.Error("the last editor save should be in both the tool and the backup")
+			}
+			if problems, err := b.Uninstall(false); err != nil || len(problems) != 0 || b.setUp() {
+				t.Fatalf("couldn't retry cleanup: %v %v", problems, err)
+			}
+		})
 	}
 }
 

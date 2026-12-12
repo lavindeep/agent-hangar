@@ -1,6 +1,7 @@
 package hangar
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,7 +31,7 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 // Cleanup returns the config lock's release function so no dashboard can write
 // between cleanup and removal of the machine's identity.
 func (d *Hangar) UninstallWith(unreachable bool, before func() error, cleanup func() (func(), error)) ([]string, error) {
-	release, err := d.lock()
+	release, err := d.lockContext(context.Background(), true)
 	if err != nil {
 		return nil, err
 	}

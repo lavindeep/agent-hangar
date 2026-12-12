@@ -532,23 +532,35 @@ func TestOldDashboardCannotWriteTheNewSetupsConfig(t *testing.T) {
 	})
 }
 
-func TestBrowserAccessStopsWhileSyncHoldsTheLock(t *testing.T) {
+func TestSharingCommandsDoNotWaitForSync(t *testing.T) {
+	env, d, _, _ := sharingWorld(t)
+	write(t, configPath(env), `{"share":{"name":"example.test","https":443,"devices":[{"name":"phone"}]}}`)
+	if err := d.WithSetupLock(func() error {
+		if err := pair(env, d, io.Discard); err != nil {
+			return err
+		}
+		return share(env, d, []string{"--off"}, io.Discard)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if loadConfig(env).Share != nil {
+		t.Fatal("browser access waited for the network sync")
+	}
+}
+
+func TestReplacementStopsPendingSharingCommands(t *testing.T) {
 	env, d := configSetup(t)
 	write(t, configPath(env), `{"share":{"devices":[{"name":"phone"}]}}`)
 	synctest.Test(t, func(t *testing.T) {
-		done := make(chan error, 1)
-		if err := d.WithSetupLock(func() error {
-			go func() { done <- share(env, d, []string{"--off"}, io.Discard) }()
-			synctest.Wait()
-			if len(loadConfig(env).Share.Devices) != 0 {
-				t.Fatal("browser access waited for the network sync")
-			}
-			// The replacement must still prevent any change to the forward.
-			write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"new"}`)
-			return nil
-		}); err != nil {
+		unlock, err := d.LockService()
+		if err != nil {
 			t.Fatal(err)
 		}
+		done := make(chan error, 1)
+		go func() { done <- pair(env, d, io.Discard) }()
+		synctest.Wait()
+		write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"new"}`)
+		unlock()
 		if err := <-done; err == nil || !strings.Contains(err.Error(), "set up again") {
 			t.Fatalf("wanted the replacement check, got %v", err)
 		}

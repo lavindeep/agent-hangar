@@ -180,21 +180,15 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 	if flags.NArg() > 0 {
 		return errors.New("use: hangar share, hangar share --https <port>, or hangar share --off")
 	}
-	if *off {
-		// Shut off browser access before waiting for a sync. Removing the
-		// forward still has to be serialized with sharing and replacement.
-		if err := changePairing(env, d, func(pairing *server.Pairing) error {
-			*pairing = server.Pairing{}
-			return nil
-		}); errors.Is(err, errNotShared) {
-			fmt.Fprintln(out, "The dashboard isn't shared from this machine.")
-			return nil
-		} else if err != nil {
-			return err
-		}
-		return d.WithSetupLock(func() error { return stopSharing(env, out) })
+	unlock, err := d.LockService()
+	if err != nil {
+		return err
 	}
-	return d.WithSetupLock(func() error { return startSharing(env, d, *https, out) })
+	defer unlock()
+	if *off {
+		return stopSharing(env, out)
+	}
+	return startSharing(env, d, *https, out)
 }
 
 func startSharing(env hangar.Env, d *hangar.Hangar, https int, out io.Writer) error {
@@ -344,6 +338,12 @@ func stopSharing(env hangar.Env, out io.Writer) error {
 
 // pair prints a code that pairs one more device. It replaces a code that still waits.
 func pair(env hangar.Env, d *hangar.Hangar, out io.Writer) error {
+	// Never issue a code halfway through stopping the forward.
+	unlock, err := d.LockService()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	c := loadConfig(env)
 	if c.Share == nil {
 		return errNotShared

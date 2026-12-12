@@ -102,7 +102,7 @@ func (d *Hangar) Sync() (Report, error) {
 // SyncContext lets shutdown cancel the wait for the setup lock. Once a sync has
 // the lock, it runs to completion.
 func (d *Hangar) SyncContext(ctx context.Context) (Report, error) {
-	release, err := d.lockContext(ctx)
+	release, err := d.lockContext(ctx, false)
 	if err != nil {
 		return Report{}, err
 	}

@@ -279,24 +279,24 @@ func (d *Hangar) WithSetupLock(change func() error) error {
 }
 
 func (d *Hangar) lock() (func(), error) {
-	return d.lockContext(context.Background())
+	return d.lockContext(context.Background(), false)
 }
 
-func (d *Hangar) lockContext(ctx context.Context) (func(), error) {
+func (d *Hangar) lockContext(ctx context.Context, keepOriginals bool) (func(), error) {
 	release, err := waitForLock(ctx, d.env.lockPath(), d.CheckSetup)
 	if err != nil {
 		return nil, err
 	}
 	// Resume only after verifying that the checkout still belongs to us.
-	if err := d.resumeMove(); err != nil {
+	if err := d.resumeMove(keepOriginals); err != nil {
 		release()
 		return nil, fmt.Errorf("couldn't finish the previous sync: %w", err)
 	}
 	return release, nil
 }
 
-// LockService lets the command line stop or restart a service even while it is
-// syncing. Only uninstall needs both locks, and it takes the setup lock first.
+// LockService serializes service and sharing commands independently of sync.
+// Uninstall needs both locks, and takes the setup lock first.
 func (d *Hangar) LockService() (func(), error) {
 	return waitForLock(context.Background(), filepath.Join(d.env.Dir, "service.lock"), d.CheckSetup)
 }

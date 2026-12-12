@@ -175,7 +175,7 @@ func (d *Hangar) moveLibrary(m move, remove, checkout []string, before map[strin
 	return d.finishMove(m, l, false)
 }
 
-func (d *Hangar) resumeMove() error {
+func (d *Hangar) resumeMove(keepOriginals bool) error {
 	var m move
 	err := readJSON(d.movePath(), &m)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -206,7 +206,8 @@ func (d *Hangar) resumeMove() error {
 	if err := d.endMove(m, &l); err != nil {
 		return err
 	}
-	if checked {
+	// Uninstall rechecks the files after the service has stopped.
+	if checked && !keepOriginals {
 		return d.retireStage()
 	}
 	return nil

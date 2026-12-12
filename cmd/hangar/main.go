@@ -550,8 +550,7 @@ func run(args []string) error {
 		if err := ownerOnly("pair"); err != nil {
 			return err
 		}
-		// Don't issue a fresh code while share --off is removing the forward.
-		return d.WithSetupLock(func() error { return pair(env, d, os.Stdout) })
+		return pair(env, d, os.Stdout)
 	case "devices":
 		return devices(env, os.Stdout)
 	case "unpair":

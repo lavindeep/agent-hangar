@@ -183,3 +183,25 @@ func TestASkillAddedHereKeepsAFileTheLibraryHasFromElsewhere(t *testing.T) {
 		t.Fatalf("beta's own pdf skill took alpha's helper: %q %v", got, err)
 	}
 }
+
+func TestADeletedSkillDoesNotPickUpNewFilesWhileOffline(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	b.must(os.RemoveAll(filepath.Join(b.Folder(), "skills", "review")))
+
+	write(t, a.path(".claude/skills/review/notes.md"), "New notes.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+
+	b.sync()
+	id := ChangeID(b.MachineID(), "skills/review")
+	change := b.changes()[id]
+	if !change.Stale || !strings.HasPrefix(change.Version, "deleted:") {
+		t.Fatalf("the whole deletion should wait for review: %+v", change)
+	}
+	b.must(b.Discard([]string{id}, nil))
+	if b.read(".claude/skills/review/notes.md") != "New notes.\n" || b.read(".claude/skills/review/SKILL.md") != skill {
+		t.Fatal("discard should restore the whole current skill")
+	}
+}

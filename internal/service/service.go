@@ -117,7 +117,11 @@ func Install(home, exe string) (message string, started bool, err error) {
 		}
 		// A copy started here would stop when this shell closes, so a copy that runs already is
 		// left running rather than replaced by one that won't last.
-		if !outlives(exe) {
+		kept, err := outlives(exe)
+		if err != nil {
+			return "", false, fmt.Errorf("Agent Hangar is set to start when you log in, but Windows couldn't start it now: %w", err)
+		}
+		if !kept {
 			return "Agent Hangar starts when you log in. The program that ran this command may stop what it starts when it closes, so nothing was started or stopped now. To start Agent Hangar now, run hangar service install in a terminal of your own.", false, nil
 		}
 		// As systemd and launchd restart it, a program already running gives way, so the new

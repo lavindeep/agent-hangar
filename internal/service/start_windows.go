@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"os/exec"
 	"syscall"
 	"unsafe"
@@ -14,15 +15,21 @@ var isProcessInJob = syscall.NewLazyDLL("kernel32.dll").NewProc("IsProcessInJob"
 // running after the terminal or agent shell that ran this command closes. Some shells end
 // every program they started. A job that doesn't allow leaving refuses the flag, or, further
 // up the chain of jobs, keeps the program in. It finds out with a suspended copy that it ends.
-func outlives(exe string) bool {
+// It returns an error when Windows can't start the program at all.
+func outlives(exe string) (bool, error) {
 	cmd := exec.Command(exe, "version")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: noWindow | breakaway | suspended}
-	if err := cmd.Start(); err != nil {
-		return false
+	if err := cmd.Start(); errors.Is(err, syscall.ERROR_ACCESS_DENIED) {
+		return false, nil
+	} else if err != nil {
+		return false, err
 	}
-	defer cmd.Wait()
-	defer cmd.Process.Kill()
-	return !inJob(cmd.Process.Pid)
+	kept := !inJob(cmd.Process.Pid)
+	// A suspended copy that can't be ended would never let Wait return.
+	if cmd.Process.Kill() == nil {
+		cmd.Wait()
+	}
+	return kept, nil
 }
 
 // startNow starts exe serve with no window and out of every job. The Run entry's conhost

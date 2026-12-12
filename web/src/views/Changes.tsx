@@ -445,6 +445,7 @@ function DecideConfirm({ asked, onClose }: { asked: Asked; onClose: () => void }
   const byMachine = Map.groupBy(twins, ([twin]) => machineName(twin.machine, hangar));
   const twinFound = twins.filter(([twin]) => twin.origin === "found").length;
   const twinEdits = twins.length - twinFound;
+  const spreads = changes.some((change) => change.reaches.some((id) => id !== change.machine));
 
   const done = (next: Overview) => {
     moveOnFrom(changes, next);
@@ -463,7 +464,8 @@ function DecideConfirm({ asked, onClose }: { asked: Asked; onClose: () => void }
       const keys = changes.some((change) => isRemoval(change) && change.kind === "settings")
         ? " Keys that a deleted settings file set stay in each tool's settings file."
         : "";
-      return `Accepted ${plural(count, "change")}${from}. Other machines follow when they next check, within a minute for those that are on.${keys}`;
+      const follow = spreads ? " Other machines follow when they next check, within a minute for those that are on." : "";
+      return `Accepted ${plural(count, "change")}${from}.${follow}${keys}`;
     }
     // Named machines must get every change, so changes going to different places are summed up.
     const reach = (change: Change) => [...change.reaches].sort().join(" ");
@@ -491,11 +493,9 @@ function DecideConfirm({ asked, onClose }: { asked: Asked; onClose: () => void }
     >
       <p>
         {decision === "accept"
-          ? !adding
-            ? "The library takes these changes, and your other machines follow:"
-            : changes.some((change) => change.reaches.some((id) => id !== change.machine))
-              ? "These go into the library and on to your other machines:"
-              : "These go into the library:"
+          ? adding
+            ? `These go into the library${spreads ? " and on to your other machines" : ""}:`
+            : `The library takes these changes${spreads ? ", and your other machines follow" : ""}:`
           : decision === "keepLocal"
             ? "These stay on the machine that has them, and no other machine gets them:"
             : "Each machine undoes its edit, and saves what it removes to its backup.zip first:"}

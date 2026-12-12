@@ -1,11 +1,13 @@
 package hangar
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -26,7 +28,7 @@ func importPath(rel string) (problem string, copied bool) {
 		if place.Ignored(part) || strings.EqualFold(part, ".git") || strings.EqualFold(part, ".gitignore") {
 			return "", false
 		}
-		if windowsDevice.MatchString(part) || windowsInvalid.MatchString(part) {
+		if windowsDevice.MatchString(part) || windowsInvalid.MatchString(part) || strings.EqualFold(part, "git~1") {
 			return fmt.Sprintf("%q contains a name Windows can't use. Rename %q and import the skill again", rel, part), false
 		}
 	}
@@ -81,32 +83,50 @@ func (paths importPaths) add(rel string) (bool, error) {
 	return true, nil
 }
 
-var lfsPointer = regexp.MustCompile(`^version https://(git-lfs|hawser)\.github\.com/spec/v1[ \t]*\r?\n(ext-[^\r\n]+\r?\n)*oid sha256:[0-9a-f]{64}[ \t]*\r?\nsize [0-9]+[ \t\r\n]*$`)
+const lfsHash = `sha256:[0-9a-f]{64}[ \t]*\r?\n`
+
+var lfsPointer = regexp.MustCompile(
+	`^version https://(?:git-lfs|hawser)\.github\.com/spec/v1[ \t]*\r?\n` +
+		`((?:ext-[0-9]-\w[^ \t\r\n]* ` + lfsHash + `)*)` +
+		`oid ` + lfsHash + `size ([+-]?[0-9]+)$`)
 
 func checkLFS(rel string, content []byte) error {
-	if lfsPointer.Match(content) {
-		return fmt.Errorf("%q is a Git LFS pointer. Drop a copy of the skill folder with the actual file in it", rel)
+	match := lfsPointer.FindSubmatch(bytes.TrimSpace(content))
+	if match == nil {
+		return nil
 	}
-	return nil
+	size, err := strconv.ParseInt(string(match[2]), 10, 64)
+	if err != nil || size < 0 {
+		return nil
+	}
+	// Each extension has a distinct single-digit priority after "ext-".
+	var seen [10]bool
+	for ext := range bytes.Lines(match[1]) {
+		priority := ext[4] - '0'
+		if seen[priority] {
+			return nil
+		}
+		seen[priority] = true
+	}
+	return fmt.Errorf("%q is a Git LFS pointer. Drop a copy of the skill folder with the actual file in it", rel)
 }
 
 func missingSubmodule(rel string) error {
 	return fmt.Errorf("%q is a Git submodule. Drop a copy of the skill folder with the submodule's files in it", rel)
 }
 
-// A dropped folder has no Git tree. Check each path in .gitmodules against
-// the files the import will actually copy.
-func (paths importPaths) checkSubmodules(rel string, content []byte) error {
+// A drop has no Git tree. Only the selected root can declare submodules.
+func (paths importPaths) checkSubmodules(content []byte) error {
 	list, err := (gitx.Repo{}).RunWith(gitx.Cmd{Stdin: content}, "config", "--no-includes", "--file", "-", "-z", "--get-regexp", `^submodule\..*\.path$`)
 	if err != nil && gitx.Code(err) != 1 { // 1 means no matching keys.
-		return fmt.Errorf("couldn't read %q. Check its submodule paths and drop the folder again", rel)
+		return errors.New("couldn't read .gitmodules. Check its submodule paths and drop the folder again")
 	}
 	for entry := range strings.SplitSeq(list, "\x00") {
 		_, value, found := strings.Cut(entry, "\n")
 		if !found {
 			continue
 		}
-		name := path.Join(path.Dir(rel), value)
+		name := path.Clean(value)
 		dir, base := path.Split(name)
 		first := paths[importPart{dir, foldImportName(base)}]
 		if !strings.HasPrefix(first, name+"/") {

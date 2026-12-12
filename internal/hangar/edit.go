@@ -261,11 +261,8 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 		if _, has := out[item+"/SKILL.md"]; !has {
 			return errors.New("a skill needs a SKILL.md at its top level, and what was dropped has none")
 		}
-		for file, content := range out {
-			if path.Base(file) != ".gitmodules" {
-				continue
-			}
-			if err := paths.checkSubmodules(strings.TrimPrefix(file, item+"/"), content); err != nil {
+		if config, ok := out[item+"/.gitmodules"]; ok {
+			if err := paths.checkSubmodules(config); err != nil {
 				return err
 			}
 		}

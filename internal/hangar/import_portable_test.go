@@ -17,6 +17,7 @@ func TestSkillImportsRejectNamesWindowsCannotKeep(t *testing.T) {
 	}{
 		{"device", []string{"scripts/CON/run"}, "Windows"},
 		{"extension", []string{"aux.txt"}, "Windows"},
+		{"alias", []string{"GiT~1/notes.md"}, "Windows"},
 		{"colon", []string{"bad:colon.txt"}, "Windows"},
 		{"dot", []string{"notes."}, "Windows"},
 		{"space", []string{"docs /one"}, "Windows"},
@@ -105,6 +106,30 @@ func TestSkillImportsNeedTheActualFiles(t *testing.T) {
 	a.must(err)
 }
 
+func TestImportRecognizesLFSPointersWithoutRejectingExamples(t *testing.T) {
+	const header = "version https://git-lfs.github.com/spec/v1\n"
+	hash := "sha256:" + strings.Repeat("f", 64) + "\n"
+	ext := "ext-0-verify " + hash
+	oid := "oid " + hash
+	for _, data := range []string{
+		"\n" + header + oid + "size +42\n",
+		header + ext + oid + "size 0\n",
+	} {
+		if checkLFS("asset", []byte(data)) == nil {
+			t.Fatalf("missed Git LFS pointer %q", data)
+		}
+	}
+	for _, data := range []string{
+		header + "ext-invalid\n" + oid + "size 1\n",
+		header + ext + ext + oid + "size 1\n",
+		header + oid + "size 9999999999999999999999\n",
+	} {
+		if err := checkLFS("notes", []byte(data)); err != nil {
+			t.Fatalf("mistook %q for a pointer", data)
+		}
+	}
+}
+
 func TestDroppedSubmodulesNeedFiles(t *testing.T) {
 	a := newWorld(t).library()
 	files := map[string][]byte{
@@ -115,6 +140,7 @@ func TestDroppedSubmodulesNeedFiles(t *testing.T) {
 	err := a.ImportFiles("skill", "tool", files)
 	checkRejectedSkill(t, a, "tool", err, "submodule", "lib/my assets")
 	files["tool/lib/my assets/logo.png"] = []byte("logo")
+	files["tool/examples/.gitmodules"] = []byte("[submodule \"example\"]\npath = not-a-submodule\n")
 	a.must(a.ImportFiles("skill", "tool", files))
 }
 

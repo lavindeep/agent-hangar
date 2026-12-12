@@ -304,7 +304,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			return
 		}
 		if at, seen := foundAt[item]; seen {
-			if place.SameContent(result.Found[at].Source, source) {
+			if place.SameContent(source, result.Found[at].Source) {
 				result.Found[at].Targets = append(result.Found[at].Targets, t.ID)
 			} else {
 				result.Found[at].Next = append(result.Found[at].Next, t.ID)
@@ -610,7 +610,7 @@ func (d *Hangar) proposeInstructions(lib accepted, l local, t target, source str
 	if lib.Manifest.Instructions.Default == "" {
 		taken := false
 		for _, other := range already {
-			if other.Item == "instructions/default.md" && !place.SameContent(other.Source, source) {
+			if other.Item == "instructions/default.md" && !place.SameContent(source, other.Source) {
 				taken = true
 			}
 		}

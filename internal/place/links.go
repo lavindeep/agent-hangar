@@ -262,9 +262,9 @@ func (p Placer) ForeignParent(root, path string) string {
 	return ""
 }
 
-// SameContent ignores LF versus CRLF in text, empty folders and ignored names.
-// A skill's executable bits still count on systems that keep them.
-func SameContent(a, b string) bool { return compareEntry(a, b, false) != Differs }
+// SameContent reports whether source can stand in for a copy. Empty folders
+// and ignored names don't count. Executable bits count where the OS keeps them.
+func SameContent(copy, source string) bool { return compareEntry(copy, source, false) != Differs }
 
 func compareEntry(a, b string, inFolder bool) State {
 	infoA, errA := os.Lstat(a)
@@ -291,7 +291,7 @@ func compareEntry(a, b string, inFolder bool) State {
 			return Differs
 		case bytes.Equal(dataA, dataB):
 			return Same
-		case textFile(infoA) && textFile(infoB) && sameText(dataA, dataB):
+		case canLinkText(infoB, dataB) && sameText(dataA, dataB):
 			return SameText
 		}
 		return Differs
@@ -317,13 +317,17 @@ func compareEntry(a, b string, inFolder bool) State {
 
 // Unknown assets can contain valid UTF-8 bytes. A carriage return in an
 // executable's first line can change the interpreter the system looks for.
-func textFile(info fs.FileInfo) bool {
+func canLinkText(info fs.FileInfo, source []byte) bool {
 	if runtime.GOOS != "windows" && info.Mode()&0o111 != 0 {
 		return false
 	}
 	switch strings.ToLower(filepath.Ext(info.Name())) {
+	case ".sh", ".bash", ".zsh":
+		// Even a non-executable script can be passed to a shell. Never
+		// substitute CRLF there, including under Git Bash on Windows.
+		return !bytes.Contains(source, []byte("\r\n"))
 	case ".md", ".mdx", ".rst", ".txt", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".ini",
-		".sh", ".bash", ".zsh", ".ps1", ".cmd", ".bat", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx",
+		".ps1", ".cmd", ".bat", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx",
 		".go", ".rs", ".rb", ".sql", ".html", ".css", ".xml", ".svg":
 		return true
 	}

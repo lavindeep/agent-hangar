@@ -343,14 +343,19 @@ func TestLineEndingsCountInBinaryAssetsAndExecutableSkills(t *testing.T) {
 	if SameContent(src, dst) {
 		t.Error("different pixels should never count as a text match")
 	}
+	lib := write(t, filepath.Join(src, "scripts", "run.sh"), "#!/bin/sh\r\n")
+	local := write(t, filepath.Join(dst, "scripts", "run.sh"), "#!/bin/sh\n")
+	if p.Inspect(local, lib) != Differs {
+		t.Error("a shell may read a carriage return as part of a command")
+	}
 	if runtime.GOOS != "windows" {
 		for dir, ending := range map[string]string{src: "\r\n", dst: "\n"} {
-			script := write(t, filepath.Join(dir, "scripts", "run.sh"), "#!/bin/sh"+ending)
-			if err := os.Chmod(script, 0o755); err != nil {
+			py := write(t, filepath.Join(dir, "scripts", "tool.py"), "#!/usr/bin/python3"+ending)
+			if err := os.Chmod(py, 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if SameContent(filepath.Join(src, "scripts"), filepath.Join(dst, "scripts")) {
+		if SameContent(filepath.Join(dst, "scripts", "tool.py"), filepath.Join(src, "scripts", "tool.py")) {
 			t.Error("a carriage return changes the interpreter a script needs")
 		}
 	}

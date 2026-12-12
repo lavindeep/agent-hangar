@@ -455,6 +455,10 @@ func run(args []string) error {
 		return uninstall(env, d)
 	case "service":
 		if len(rest) == 1 && rest[0] == "install" {
+			// The program can't run without Git, so a shell that lacks it leaves a running one alone.
+			if err := gitx.CheckVersion(); err != nil {
+				return err
+			}
 			message, started, err := service.Install(env.Home, env.Exe)
 			if err != nil {
 				return err

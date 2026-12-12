@@ -13,15 +13,16 @@
   <a href="./SECURITY.md">Security</a>
 </p>
 
-![A change to the review skill on linuxbox, with the diff and the two machines that will receive it](./docs/changes.png)
+![The review skill on linuxbox, with the diff and the three machines that will receive the edit](./docs/changes.png)
 
-Ask Claude Code on your laptop to add a regression check to your review skill. Read the diff, accept it, and Codex on your desktop will use the updated skill too.
+Ask Claude Code on your laptop to add a regression check to your review skill. Read the diff, accept it, and Codex on your desktop can use the updated skill too.
 
-Agent Hangar keeps your skills and global instructions in a private Git repository called your **library**. Edits to linked files take effect on that machine right away. In review mode, the default, you decide when they reach the rest.
+Agent Hangar keeps your skills and global instructions in a private Git repository called your **library**. An edit to a linked file takes effect on that machine right away. In review mode, the default, you decide when other machines get it.
 
-- **Changes** shows the diff, where the edit is already live, and which machines will get it. Once you accept, online machines usually pick it up within a minute.
-- **Machines** shows what each tool reads. Keep a laptop's instructions local or share them everywhere.
-- **History** lets you roll back an accepted change. Offline machines catch up when they reconnect.
+- **Changes** shows the diff and who will get the change. Online machines usually pick it up within a minute of acceptance.
+- **Machines** shows what each tool reads and what needs your attention.
+- **Library** shows where to edit a file and lets you choose which tools get it.
+- **History** lets you undo or redo an accepted change. Offline machines catch up when they reconnect.
 
 A single binary runs the sync service and the local dashboard. You use your own Git host. There's no Agent Hangar account or telemetry.
 
@@ -39,10 +40,10 @@ curl -fsSLo hangar-install.sh https://raw.githubusercontent.com/lavindeep/agent-
 
 ### Build from source
 
+Install Go 1.27.4 or newer, Node.js 26, and pnpm 12.23.0. Linux and macOS also need Make.
+
 <details>
 <summary>Linux and macOS</summary>
-
-Install make, Go 1.27.4 or newer, Node 26, and pnpm.
 
 ```sh
 git clone https://github.com/lavindeep/agent-hangar.git
@@ -52,9 +53,28 @@ mkdir -p "$HOME/.local/bin"
 install -m 755 hangar "$HOME/.local/bin/hangar"
 ```
 
-Add `~/.local/bin` to your `PATH`. Use the installed copy for setup. Hooks and the background program use its full path.
+Add `~/.local/bin` to your `PATH`.
 
 </details>
+
+<details>
+<summary>Windows x64</summary>
+
+Turn on Developer Mode. In PowerShell, build the dashboard first so the binary includes it.
+
+```powershell
+git clone https://github.com/lavindeep/agent-hangar.git
+Set-Location agent-hangar
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+go build -trimpath -tags nethttpomithttp2 -ldflags "-s -w" -o hangar.exe ./cmd/hangar
+```
+
+Move `hangar.exe` into a folder on your `PATH`.
+
+</details>
+
+Run `hangar version` to check the installed copy. Use that copy for setup. The hooks and background program use its full path.
 
 ## Connect your machines
 
@@ -80,7 +100,9 @@ You can also start with an empty private repository on any Git host and pass its
 hangar open
 ```
 
-Check **Machines** for the tools you expect. In **Changes**, pick a skill and choose **Add to library**. If another machine already has a different version, you choose which one to use. Identical copies become links automatically.
+Check **Machines** for the tools you expect. In **Changes**, pick a skill, read its files, and check who will get it. Choose **Add to library** to share it or **Keep local** to leave it with the tools that already use it.
+
+Matching copies become links automatically. If another machine has a different copy, you can [compare the two](./docs/guide.md#review-changes) before replacing either one.
 
 Agent Hangar also supports Claude Code subagents and [selected settings](./docs/guide.md#share-settings) for Claude Code and Codex. Your tool logins stay on each machine. See [what changes on disk](./docs/how-it-works.md) for the files, hooks, and backups.
 
@@ -104,23 +126,30 @@ Leave the dashboard and all decisions to the owner. Don't accept, keep, discard,
 
 ## Try it
 
-The demo runs three pretend machines against a local Git repository on Linux or macOS. It leaves your tools and private library alone. With `hangar` installed or a release available, run this in a fresh folder.
+Try three pretend machines on Linux or macOS. The demo uses a temporary folder and a local Git repository. It leaves your tools and private library alone.
+
+If you have `hangar` installed or a release is available, run this in a fresh folder.
 
 ```sh
-curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh && bash hangar-demo.sh
+curl -fsSLo hangar-demo.sh https://raw.githubusercontent.com/lavindeep/agent-hangar/main/scripts/demo.sh &&
+demo=$(mktemp -d) &&
+HANGAR_DEMO_DIR="$demo" bash hangar-demo.sh
 ```
 
-From a [source build](#build-from-source), run `scripts/demo.sh` instead.
+From a [source build](#build-from-source), run `demo=$(mktemp -d) && HANGAR_DEMO_DIR="$demo" scripts/demo.sh` instead.
 
-Open [linuxbox](http://127.0.0.1:4801), select **release-notes**, and choose **Add to library**. Within about a minute, look for the skill in **Library** on [macbook](http://127.0.0.1:4802). Try **History → Roll back**. When you're done, run the **Clean up** command the demo printed.
+1. Open [linuxbox](http://127.0.0.1:4801). In **Changes**, select **release-notes** and choose **Add to library**.
+2. Open **Library** on [macbook](http://127.0.0.1:4802). The skill should appear within a minute.
+3. In **History**, select the change and try **Undo**, then **Redo**.
+4. When you're done, run the **Clean up** command the demo printed.
 
 ## Daily use
 
-Run `hangar changes` to list pending changes, then `hangar diff 1` to read the first one. Use `hangar sync` to check now or `hangar help` for all commands.
+Use `hangar sync` to check now. Run `hangar changes` to list changes from the last sync, then `hangar diff 1` to read the first one. Run `hangar help` for all commands.
 
-- **Update** by rerunning the installer. On Windows, run `hangar service uninstall`, replace `hangar.exe`, then run `hangar service install`.
-- **Uninstall** with `hangar uninstall` on each machine. Your tools keep regular copies of their files and your repository stays intact. See [removal and recovery](./docs/guide.md#stop-using-agent-hangar).
+- [Update Agent Hangar](./docs/guide.md#update-agent-hangar) on each machine. Run `hangar changes` again before using a saved number.
+- [Uninstall](./docs/guide.md#stop-using-agent-hangar) with `hangar uninstall` on each machine. Your tools keep regular copies of their files and your repository stays intact.
 
-**Platform support** · Background sync has been tested on Linux, macOS, and Windows. On macOS and Windows, run `hangar open` after your next sign-in. If the dashboard doesn't open, follow the [startup instructions](./docs/guide.md#set-up-the-first-machine).
+Background sync runs on Linux, macOS, and Windows. On macOS and Windows, run `hangar open` after your next sign-in. If the dashboard doesn't open, follow the [startup instructions](./docs/guide.md#set-up-the-first-machine).
 
 [Guide](./docs/guide.md) · [How it works](./docs/how-it-works.md) · [Contributing](./CONTRIBUTING.md) · [Apache 2.0](./LICENSE) · [Third-party notices](./docs/third-party-notices.md)

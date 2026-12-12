@@ -121,6 +121,6 @@ Run `hangar changes` to list pending changes, then `hangar diff 1` to read the f
 - **Update** by rerunning the installer. On Windows, run `hangar service uninstall`, replace `hangar.exe`, then run `hangar service install`.
 - **Uninstall** with `hangar uninstall` on each machine. Your tools keep regular copies of their files and your repository stays intact. See [removal and recovery](./docs/guide.md#stop-using-agent-hangar).
 
-**Platform support** · Linux is in daily use. Tests run on Linux, macOS, and Windows. Background startup on macOS and Windows still needs verification on real machines.
+**Platform support** · Background sync has been tested on Linux, macOS, and Windows. On macOS and Windows, run `hangar open` after your next sign-in. If the dashboard doesn't open, follow the [startup instructions](./docs/guide.md#set-up-the-first-machine).
 
 [Guide](./docs/guide.md) · [How it works](./docs/how-it-works.md) · [Contributing](./CONTRIBUTING.md) · [Apache 2.0](./LICENSE) · [Third-party notices](./docs/third-party-notices.md)

@@ -104,14 +104,19 @@ func (d *Hangar) fetch() error {
 	return err
 }
 
-// remoteDigest summarises the remote's refs without downloading anything.
-func (d *Hangar) remoteDigest() (string, error) {
-	out, err := d.repo.Run("ls-remote", "origin", mainRef, "refs/hangar/*")
+// fetchedDigest uses the refs the machine actually saw, including its own pushes.
+// Asking the remote again could count a change that arrived after the fetch.
+func (d *Hangar) fetchedDigest() string {
+	out, err := d.repo.Run("for-each-ref", "--format=%(objectname)%09%(refname)", originRef, "refs/hangar/")
 	if err != nil {
-		return "", err
+		return ""
 	}
-	sum := sha256.Sum256([]byte(out))
-	return hex.EncodeToString(sum[:8]), nil
+	return refDigest(strings.Replace(out, "\t"+originRef, "\t"+mainRef, 1))
+}
+
+func refDigest(refs string) string {
+	sum := sha256.Sum256([]byte(refs))
+	return hex.EncodeToString(sum[:8])
 }
 
 type statusEntry struct {

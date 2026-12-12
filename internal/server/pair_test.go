@@ -191,3 +191,20 @@ func TestThisMachineNeedsNoPairingAndOnlyASharedDashboardOffersIt(t *testing.T) 
 		}
 	}
 }
+
+func TestPairingOnlyCountsAttemptsFromTheDashboard(t *testing.T) {
+	d := newSharedDashboard(&Pairing{})
+	code := d.code()
+	const dashboard = "https://box.tail1234.ts.net"
+	send := func(origin, value string) int {
+		r := httptest.NewRequest("POST", dashboard+"/pair", strings.NewReader(`{"code":"`+value+`"}`))
+		r.Header.Set("Origin", origin)
+		return d.send(r).Code
+	}
+	if send("https://other.example", "wrong") != http.StatusForbidden || d.pairing.Code.Wrong != 0 {
+		t.Fatal("another site used a pairing attempt")
+	}
+	if send(dashboard, code) != http.StatusOK {
+		t.Fatal("the pairing page could not use its code")
+	}
+}

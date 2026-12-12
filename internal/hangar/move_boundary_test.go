@@ -53,7 +53,10 @@ func TestMoveNeverSurveysAnIncompleteCheckout(t *testing.T) {
 	acceptEdit(a, skill+"Alpha's new line.\n")
 	stopAt(t, b, "index")
 	b.must(os.Remove(filepath.Join(b.stagePath(), "new", "skills/review/SKILL.md")))
-	if err := b.CheckUninstall(); err == nil {
+	if _, err := b.UninstallWith(false, func() error {
+		t.Fatal("the service stopped before checking the interrupted update")
+		return nil
+	}, nil); err == nil {
 		t.Fatal("preflight should report an incomplete checkout before stopping the service")
 	}
 	if _, err := b.Sync(); err == nil {

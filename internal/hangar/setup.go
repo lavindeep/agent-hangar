@@ -1,6 +1,7 @@
 package hangar
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -65,9 +66,6 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 	if err := gitx.CheckVersion(); err != nil {
 		return nil, err
 	}
-	if err := CheckInit(env); err != nil {
-		return nil, err
-	}
 	if strings.TrimSpace(repoURL) == "" {
 		return nil, errors.New("give the address of a private git repository to keep your library in")
 	}
@@ -75,6 +73,14 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 		return nil, errors.New("use a clone address without a password, token, query or fragment. For HTTPS, leave out the username and use a git credential helper. For SSH, keep the username and use an SSH key")
 	}
 	if err := os.MkdirAll(env.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	release, err := waitForLock(context.Background(), env.lockPath(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if err := CheckInit(env); err != nil {
 		return nil, err
 	}
 	library := env.libraryDir()

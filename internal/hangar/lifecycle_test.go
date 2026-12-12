@@ -25,7 +25,7 @@ func TestTheNextRepositoryCheckRetriesAnUnreportedEdit(t *testing.T) {
 			a := w.library()
 			b := w.machine("beta", nil)
 			a.sync()
-			if a.RemoteChanged() {
+			if a.RemoteChanged(t.Context()) {
 				t.Fatal("nothing changed since the last sync")
 			}
 
@@ -36,14 +36,14 @@ func TestTheNextRepositoryCheckRetriesAnUnreportedEdit(t *testing.T) {
 				t.Fatalf("expected one waiting edit and a connection problem, got %+v", report)
 			}
 			run(t, a.Folder(), "git", "config", key, w.remote)
-			if !a.RemoteChanged() {
+			if !a.RemoteChanged(t.Context()) {
 				t.Fatal("the next repository check skipped the unsent edit")
 			}
 			a.sync()
-			if a.RemoteChanged() {
+			if a.RemoteChanged(t.Context()) {
 				t.Error("this machine's own report triggered another sync")
 			}
-			if !b.RemoteChanged() {
+			if !b.RemoteChanged(t.Context()) {
 				t.Fatal("beta missed the edit")
 			}
 			b.sync()

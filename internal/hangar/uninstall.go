@@ -1,6 +1,7 @@
 package hangar
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -23,21 +24,52 @@ import (
 // repository, for when it is gone or refuses this machine, and moves the clone, which may
 // then hold the only copy of the library, to KeptFolder.
 func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
-	release, err := d.lock()
+	return d.UninstallWith(unreachable, nil, nil)
+}
+
+// UninstallWith lets the command line stop sharing and the service after the checks.
+// Cleanup returns the config lock's release function so no dashboard can write
+// between cleanup and removal of the machine's identity.
+func (d *Hangar) UninstallWith(unreachable bool, before func() error, cleanup func() (func(), error)) ([]string, error) {
+	release, err := d.lockContext(context.Background(), true)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		release()
-		// Once this machine's identity is gone, there is nothing left for the lock to guard.
-		if _, err := os.Stat(d.env.identityPath()); errors.Is(err, fs.ErrNotExist) {
-			os.Remove(d.env.lockPath())
-		}
-	}()
+	defer release()
 	l, err := d.checkedLocal()
 	if err != nil {
 		return nil, err
 	}
+	unlockService, err := d.LockService()
+	if err != nil {
+		return nil, err
+	}
+	defer unlockService()
+	if before != nil {
+		if err := before(); err != nil {
+			return nil, err
+		}
+	}
+	// An editor may have saved through a parked original while the service
+	// stopped. Recheck it and retire the journal before copying any links.
+	if err := d.settleCheckout(&l, true); err != nil {
+		return nil, fmt.Errorf("couldn't finish the previous sync: %w", err)
+	}
+	problems, err := d.uninstall(l, unreachable)
+	if err != nil || len(problems) != 0 {
+		return problems, err
+	}
+	if cleanup != nil {
+		unlock, err := cleanup()
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
+	return nil, d.removeIdentity()
+}
+
+func (d *Hangar) uninstall(l local, unreachable bool) ([]string, error) {
 	var problems []string
 	settings := place.Settings{Placer: d.placer}
 	for _, t := range d.targets(l) {
@@ -94,13 +126,13 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 		if err := os.RemoveAll(d.env.libraryDir()); err != nil {
 			return []string{fmt.Sprintf("couldn't remove %s: %v.", d.env.libraryDir(), err)}, nil
 		}
-		return nil, d.removeIdentity(nil)
+		return nil, nil
 	}
 	keep := func() ([]string, error) {
 		if err := os.Rename(d.env.libraryDir(), d.KeptFolder()); err != nil {
 			return []string{fmt.Sprintf("couldn't move %s to %s: %v.", d.env.libraryDir(), d.KeptFolder(), err)}, nil
 		}
-		return nil, d.removeIdentity(nil)
+		return nil, nil
 	}
 	if unreachable {
 		if len(problems) > 0 {
@@ -152,7 +184,7 @@ func (d *Hangar) Uninstall(unreachable bool) ([]string, error) {
 	if err := os.RemoveAll(d.env.libraryDir()); err != nil {
 		return []string{fmt.Sprintf("couldn't remove %s: %v.", d.env.libraryDir(), err)}, nil
 	}
-	return problems, d.removeIdentity(problems)
+	return nil, nil
 }
 
 // ErrUnreachable means Uninstall couldn't reach the repository, which may be gone, and
@@ -161,18 +193,6 @@ var ErrUnreachable = errors.New("couldn't remove this machine from the repositor
 
 // KeptFolder is where Uninstall(true) moves the clone, out of the way of a later init.
 func (d *Hangar) KeptFolder() string { return filepath.Join(d.env.Dir, "library-"+d.id.ID) }
-
-// CheckUninstall returns the error that would stop Uninstall before it changes anything,
-// so the command line can check before it stops the background program.
-func (d *Hangar) CheckUninstall() error {
-	unlock, err := d.lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	_, err = d.checkedLocal()
-	return err
-}
 
 func (d *Hangar) removeReports() error {
 	refs, err := d.repo.Run("ls-remote", "--refs", "origin", stateRef(d.id.ID), pendingRef(d.id.ID), requestsRef(d.id.ID))
@@ -226,11 +246,8 @@ func (d *Hangar) ignoredFiles() ([]string, error) {
 }
 
 // removeIdentity goes last, so a run that stops early can be run again.
-func (d *Hangar) removeIdentity(problems []string) error {
-	if len(problems) > 0 {
-		return nil
-	}
-	for _, name := range []string{"state.json", "local.json", "move.json", "machine.json"} {
+func (d *Hangar) removeIdentity() error {
+	for _, name := range []string{"state.json", "local.json", "machine.json"} {
 		if err := os.Remove(filepath.Join(d.env.Dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

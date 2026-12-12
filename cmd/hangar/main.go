@@ -177,29 +177,53 @@ func updateConfig(env hangar.Env, change func(*config) error) error {
 
 func lockPath(env hangar.Env) string { return filepath.Join(env.Dir, "config.lock") }
 
-// lockConfig holds config.lock. A change takes milliseconds, so a lock older than 10 seconds
-// belonged to a run that died.
+// Keep the OS lock on a separate file. Older versions remove config.lock after
+// ten seconds, even if the writer is still running.
 func lockConfig(env hangar.Env) (func(), error) {
+	guard := filepath.Join(env.Dir, "config.guard")
 	path := lockPath(env)
 	deadline := time.Now().Add(5 * time.Second)
-	for {
+	for ; time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		release, err := hangar.TryLockFile(guard)
+		if err != nil {
+			return nil, err
+		}
+		if release == nil {
+			continue
+		}
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
 			file.Close()
-			return func() { os.Remove(path) }, nil
+			return func() {
+				os.Remove(path)
+				release()
+			}, nil
 		}
 		if !errors.Is(err, fs.ErrExist) {
+			release()
 			return nil, err
 		}
+		// Only an older version or a crashed writer can have left this marker.
 		if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > 10*time.Second {
 			os.Remove(path)
-			continue
 		}
-		if time.Now().After(deadline) {
-			return nil, errors.New("another Agent Hangar run on this machine is changing its settings. Try again in a moment")
-		}
-		time.Sleep(10 * time.Millisecond)
+		release()
 	}
+	return nil, errors.New("another Agent Hangar run on this machine is changing its settings. Try again in a moment")
+}
+
+// The list and dashboard port can be written during sync. Uninstall holds
+// the config lock until it has removed the setup's identity.
+func writeSetupFile(env hangar.Env, d *hangar.Hangar, path string, data []byte) error {
+	unlock, err := lockConfig(env)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := d.CheckSetup(); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
 }
 
 // saveConfig replaces config.json whole, because the background program reads it on every
@@ -227,12 +251,17 @@ func newServer(env hangar.Env, d *hangar.Hangar, assets fs.FS) *server.Server {
 			return &share.Pairing
 		}
 		return nil
-	}, func(change func(*server.Pairing) error) error { return changePairing(env, change) })
+	}, func(change func(*server.Pairing) error) error {
+		return changePairing(env, d, change)
+	})
 }
 
-// changePairing changes who may use the shared dashboard, as updateConfig does.
-func changePairing(env hangar.Env, change func(*server.Pairing) error) error {
+// Cleanup takes config.lock too, so revocation needn't wait for a network sync.
+func changePairing(env hangar.Env, d *hangar.Hangar, change func(*server.Pairing) error) error {
 	return updateConfig(env, func(c *config) error {
+		if err := d.CheckSetup(); err != nil {
+			return err
+		}
 		if c.Share == nil {
 			return errNotShared
 		}
@@ -341,7 +370,7 @@ func run(args []string) error {
 	case "status":
 		return status(reportView, d.Folder())
 	case "changes":
-		return changes(env, reportView)
+		return changes(env, d, reportView)
 	case "diff":
 		if len(rest) != 1 {
 			return errors.New("give one change. Run hangar changes to list them")
@@ -521,7 +550,7 @@ func run(args []string) error {
 		if err := ownerOnly("pair"); err != nil {
 			return err
 		}
-		return pair(env, os.Stdout)
+		return pair(env, d, os.Stdout)
 	case "devices":
 		return devices(env, os.Stdout)
 	case "unpair":
@@ -531,7 +560,7 @@ func run(args []string) error {
 		if err := ownerOnly("unpair"); err != nil {
 			return err
 		}
-		return unpair(env, rest[0], os.Stdout)
+		return unpair(env, d, rest[0], os.Stdout)
 	case "uninstall":
 		return uninstall(env, d)
 	case "service":
@@ -540,7 +569,7 @@ func run(args []string) error {
 			if err := gitx.CheckVersion(); err != nil {
 				return err
 			}
-			message, started, err := service.Install(env.Home, env.Exe)
+			message, started, err := installService(env, d)
 			if err != nil {
 				return err
 			}
@@ -553,6 +582,11 @@ func run(args []string) error {
 			return nil
 		}
 		if len(rest) == 1 && rest[0] == "uninstall" {
+			unlock, err := d.LockService()
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			if err := service.Uninstall(env.Home); err != nil {
 				return err
 			}
@@ -653,7 +687,7 @@ func initMachine(env hangar.Env, args []string) error {
 		fmt.Println("Skipped the background program. " + startSteps(runtime.GOOS))
 		return nil
 	}
-	message, started, err := service.Install(env.Home, env.Exe)
+	message, started, err := installService(env, d)
 	if err == nil && started {
 		err = awaitDashboard(env, d)
 	}
@@ -688,16 +722,16 @@ func warnIfNotOnPath(exe string) {
 		"Keep it where it is. To switch to another copy later, run that copy's hangar sync, and its hangar service install if Agent Hangar runs in the background.\n", exe)
 }
 
-func uninstall(env hangar.Env, d *hangar.Hangar) error {
-	if err := ownerOnly("uninstall"); err != nil {
-		return err
+func installService(env hangar.Env, d *hangar.Hangar) (string, bool, error) {
+	unlock, err := d.LockService()
+	if err != nil {
+		return "", false, err
 	}
-	if err := confirm("uninstall", "Take Agent Hangar off this machine? Each tool keeps a real copy of every file it reads now, and the other machines stop listing this one."); err != nil {
-		return err
-	}
-	if err := d.CheckUninstall(); err != nil {
-		return err
-	}
+	defer unlock()
+	return service.Install(env.Home, env.Exe)
+}
+
+func stopForUninstall(env hangar.Env) error {
 	// Tailscale would keep forwarding the tailnet address to a dashboard that is gone. Uninstall
 	// goes on only when the error names the command that stops the forward by hand. Otherwise it
 	// stops here and keeps the record, so running it again can finish.
@@ -715,14 +749,26 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 			return err
 		}
 	}
-	problems, err := d.Uninstall(false)
+	return nil
+}
+
+func uninstall(env hangar.Env, d *hangar.Hangar) error {
+	if err := ownerOnly("uninstall"); err != nil {
+		return err
+	}
+	if err := confirm("uninstall", "Take Agent Hangar off this machine? Each tool keeps a real copy of every file it reads now, and the other machines stop listing this one."); err != nil {
+		return err
+	}
+	before := func() error { return stopForUninstall(env) }
+	cleanup := func() (func(), error) { return removeOwnFiles(env) }
+	problems, err := d.UninstallWith(false, before, cleanup)
 	unreachable := errors.Is(err, hangar.ErrUnreachable)
 	if unreachable {
 		fmt.Println("Needs you: " + err.Error())
 		if err := confirm("uninstall", "The repository may be gone, or this machine may have lost access to it. Finish taking Agent Hangar off this machine anyway? The other machines will keep listing this one, and your copy of the library is kept."); err != nil {
 			return fmt.Errorf("%w. Agent Hangar is only partly off this machine. To finish on this machine only, run hangar uninstall again and answer yes to both questions. To also stop the other machines listing this one, run it again once the repository can be reached", err)
 		}
-		problems, err = d.Uninstall(true)
+		problems, err = d.UninstallWith(true, before, cleanup)
 	}
 	if err != nil {
 		return err
@@ -733,7 +779,6 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	if len(problems) > 0 {
 		return errors.New("Agent Hangar is only partly off this machine. Fix what needs you, then run hangar uninstall again")
 	}
-	removeOwnFiles(env)
 	fmt.Println("Agent Hangar is off this machine. Your tools keep their files and settings, and the library is unchanged.")
 	if unreachable {
 		fmt.Println("The other machines still list this one, because the repository couldn't be reached.")
@@ -741,7 +786,7 @@ func uninstall(env hangar.Env, d *hangar.Hangar) error {
 	if _, err := os.Stat(d.KeptFolder()); err == nil {
 		fmt.Printf("Your copy of the library, with its history, is in %s. Delete it when you no longer need it.\n", d.KeptFolder())
 	}
-	if _, err := os.Stat(filepath.Join(env.Dir, "backup.zip")); os.Remove(env.Dir) != nil && err == nil {
+	if _, err := os.Stat(filepath.Join(env.Dir, "backup.zip")); err == nil {
 		fmt.Printf("Copies Agent Hangar saved before it changed, replaced or removed your files are in %s. Delete it when you no longer need them.\n", filepath.Join(env.Dir, "backup.zip"))
 	}
 	// HANGAR_DIR points at a pretend machine, like the demo's, which shares the real binary.
@@ -1085,13 +1130,13 @@ func ownNames(target api.Target, items []string) []string {
 	return names
 }
 
-func changes(env hangar.Env, overview api.Overview) error {
+func changes(env hangar.Env, d *hangar.Hangar, overview api.Overview) error {
 	rows := make([]listedRow, 0, len(overview.Changes))
 	for _, change := range overview.Changes {
 		rows = append(rows, listedRow{ID: change.ID, Version: change.Version})
 	}
 	data, _ := json.Marshal(rows)
-	if err := os.WriteFile(listedPath(env), data, 0o600); err != nil {
+	if err := writeSetupFile(env, d, listedPath(env), data); err != nil {
 		return err
 	}
 	if summary := changeSummary(overview); summary != "" {
@@ -1349,7 +1394,7 @@ func targetCommand(d *hangar.Hangar, args []string) error {
 	return errors.New("use: hangar target add <claude|codex|antigravity> <folder> [name]")
 }
 
-func listenDashboard(env hangar.Env, args []string, out, warnings io.Writer) (net.Listener, error) {
+func listenDashboard(env hangar.Env, d *hangar.Hangar, args []string, out, warnings io.Writer) (net.Listener, error) {
 	c := loadConfig(env)
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -1372,29 +1417,28 @@ func listenDashboard(env hangar.Env, args []string, out, warnings io.Writer) (ne
 	// stays after serve stops, because a newer serve may have written it, and open checks the
 	// port before it trusts it.
 	addr := listener.Addr().(*net.TCPAddr)
-	if err := os.WriteFile(servePortPath(env), []byte(strconv.Itoa(addr.Port)), 0o600); err != nil {
-		fmt.Fprintf(warnings, "Couldn't save the dashboard port: %v. If hangar open fails, use http://%s on this machine.\n", err, addr)
-		if needsTunnel() {
-			showTunnel(warnings, addr.Port)
-		}
+	if err := recordServePort(env, d, addr.Port, warnings); err != nil {
+		listener.Close()
+		return nil, err
 	}
 	fmt.Fprintf(out, "Agent Hangar is running. Dashboard: http://%s\n", addr)
 	return listener, nil
 }
 
 func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
-	listener, err := listenDashboard(env, args, os.Stdout, os.Stderr)
+	listener, err := listenDashboard(env, d, args, os.Stdout, os.Stderr)
 	if err != nil {
 		return err
 	}
 	s := newServer(env, d, web.Assets())
-	// systemd and launchd stop the program with SIGTERM. Letting the loop finish its sync
-	// releases the lock, so the next run, such as hangar uninstall, doesn't wait for it.
+	// systemd and launchd stop the program with SIGTERM. The loop also stops on its
+	// own when this setup goes away. In either case, give up the dashboard port.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	looped := make(chan struct{})
 	go func() {
 		s.Loop(ctx)
+		stop()
 		close(looped)
 	}()
 	// A stalled upload holds up sync. Give it the same minute the dashboard allows.
@@ -1414,14 +1458,32 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 
 func servePortPath(env hangar.Env) string { return filepath.Join(env.Dir, "serve.port") }
 
-// removeOwnFiles removes the files the command line keeps in Agent Hangar's folder. The
-// engine removes its own.
-func removeOwnFiles(env hangar.Env) {
-	_ = os.Remove(configPath(env))
-	_ = os.Remove(lockPath(env))
-	_ = os.Remove(configPath(env) + ".tmp")
-	_ = os.Remove(servePortPath(env))
-	_ = os.Remove(listedPath(env))
+func recordServePort(env hangar.Env, d *hangar.Hangar, port int, warnings io.Writer) error {
+	if err := writeSetupFile(env, d, servePortPath(env), []byte(strconv.Itoa(port))); err != nil {
+		// Even if the config lock was unavailable, only the current setup can serve.
+		if setupErr := d.CheckSetup(); setupErr != nil {
+			return setupErr
+		}
+		fmt.Fprintf(warnings, "Couldn't save the dashboard port: %v. If hangar open fails, use http://127.0.0.1:%d on this machine.\n", err, port)
+		if needsTunnel() {
+			showTunnel(warnings, port)
+		}
+	}
+	return nil
+}
+
+func removeOwnFiles(env hangar.Env) (func(), error) {
+	unlock, err := lockConfig(env)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range []string{servePortPath(env), listedPath(env), configPath(env) + ".tmp", configPath(env)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			unlock()
+			return nil, err
+		}
+	}
+	return unlock, nil
 }
 
 // dashboardPort is the port of this machine's running hangar serve, after it checks that the

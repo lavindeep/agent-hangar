@@ -4,6 +4,7 @@
 package hangar
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -127,14 +128,25 @@ func (e Env) lockPath() string     { return filepath.Join(e.Dir, "hangar.lock") 
 
 // Open loads this machine's identity and library clone.
 func Open(env Env) (*Hangar, error) {
-	var id identity
-	if err := readJSON(env.identityPath(), &id); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, ErrNotSetUp
-		}
-		return nil, fmt.Errorf("couldn't read %s: %w", env.identityPath(), err)
+	id, err := env.readIdentity()
+	if err != nil {
+		return nil, err
 	}
 	return newHangar(env, id), nil
+}
+
+func (e Env) readIdentity() (identity, error) {
+	var id identity
+	if err := readJSON(e.identityPath(), &id); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return identity{}, ErrNotSetUp
+		}
+		return identity{}, fmt.Errorf("couldn't read %s: %w", e.identityPath(), err)
+	}
+	if id.ID == "" {
+		return identity{}, fmt.Errorf("%s has no machine ID. Restore the file and try again", e.identityPath())
+	}
+	return id, nil
 }
 
 func newHangar(env Env, id identity) *Hangar {
@@ -255,40 +267,100 @@ func shortHost(host string) string {
 
 var errLockHeld = errors.New("another run holds the lock")
 
-// lock keeps the background program and a command from changing the clone at the same
-// time. The system holds the lock for the open file and lets go when the run ends, even
-// when it crashes, so a run that takes long keeps it. The file itself stays.
+// WithSetupLock lets the command line change its own files only while this setup is current.
+// The callback must not call another method that takes the lock.
+func (d *Hangar) WithSetupLock(change func() error) error {
+	release, err := waitForLock(context.Background(), d.env.lockPath(), d.CheckSetup)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return change()
+}
+
 func (d *Hangar) lock() (func(), error) {
-	path := d.env.lockPath()
+	return d.lockContext(context.Background(), false)
+}
+
+func (d *Hangar) lockContext(ctx context.Context, keepOriginals bool) (func(), error) {
+	release, err := waitForLock(ctx, d.env.lockPath(), d.CheckSetup)
+	if err != nil {
+		return nil, err
+	}
+	// Resume only after verifying that the checkout still belongs to us.
+	if err := d.resumeMove(keepOriginals); err != nil {
+		release()
+		return nil, fmt.Errorf("couldn't finish the previous sync: %w", err)
+	}
+	return release, nil
+}
+
+// LockService serializes service and sharing commands independently of sync.
+// Uninstall needs both locks, and takes the setup lock first.
+func (d *Hangar) LockService() (func(), error) {
+	return waitForLock(context.Background(), filepath.Join(d.env.Dir, "service.lock"), d.CheckSetup)
+}
+
+// CheckSetup lets the dashboard check its identity without waiting for a writer.
+// Writers still need to check under the lock.
+func (d *Hangar) CheckSetup() error {
+	id, err := d.env.readIdentity()
+	if err != nil {
+		return err
+	}
+	if id.ID != d.id.ID {
+		return errors.New("this machine was set up again. Restart Agent Hangar to use the new setup")
+	}
+	return nil
+}
+
+// Check the identity while waiting and again under the lock, since another run
+// may have removed or replaced the setup.
+func waitForLock(ctx context.Context, path string, check func() error) (func(), error) {
 	deadline := time.Now().Add(45 * time.Second)
 	for {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		release, err := TryLockFile(path)
 		if err != nil {
 			return nil, err
 		}
-		err = lockFile(file)
-		if err == nil {
-			// A run that waited while hangar uninstall worked finds nothing left to change.
-			if _, err := os.Stat(d.env.identityPath()); errors.Is(err, fs.ErrNotExist) {
-				file.Close()
-				os.Remove(path)
-				return nil, ErrNotSetUp
+		if check != nil {
+			if err := check(); err != nil {
+				if release != nil {
+					release()
+				}
+				return nil, err
 			}
-			// Accept and discard also survey the clone. Finish an interrupted
-			// move before any of them can mistake part of it for a local edit.
-			if err := d.resumeMove(); err != nil {
-				file.Close()
-				return nil, fmt.Errorf("couldn't finish the previous sync: %w", err)
-			}
-			return func() { file.Close() }, nil
 		}
-		file.Close()
-		if !errors.Is(err, errLockHeld) {
-			return nil, fmt.Errorf("couldn't lock %s: %w", path, err)
+		if release != nil {
+			return release, nil
 		}
 		if time.Now().After(deadline) {
 			return nil, errors.New("another Agent Hangar run on this machine is still working. Try again in a minute")
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
+}
+
+// TryLockFile returns a nil release function and no error when another run holds the lock.
+// Keep the file in place so every run locks the same file, even after a crash.
+func TryLockFile(path string) (func(), error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(file); err != nil {
+		file.Close()
+		if errors.Is(err, errLockHeld) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("couldn't lock %s: %w", path, err)
+	}
+	return func() { file.Close() }, nil
 }

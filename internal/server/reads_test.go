@@ -2,22 +2,86 @@ package server
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
 )
 
-func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
+func TestStoppingTheLoopDoesNotWaitForTheSetupLock(t *testing.T) {
+	d, _, _ := testLibrary(t)
+	s := New(d, nil, nil, nil)
+	err := d.WithSetupLock(func() error {
+		synctest.Test(t, func(t *testing.T) {
+			// Stop between retries while the command still holds the lock.
+			const stopAfter = 250 * time.Millisecond
+			ctx, cancel := context.WithTimeout(t.Context(), stopAfter)
+			defer cancel()
+			start := time.Now()
+			s.Loop(ctx)
+			if elapsed := time.Since(start); elapsed != stopAfter {
+				t.Fatalf("the loop ran for %v, expected it to stop at %v", elapsed, stopAfter)
+			}
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAStaleDashboardRefusesRequestsBeforeTheNextTick(t *testing.T) {
+	d, env, _ := testLibrary(t)
+	handler := New(d, nil, nil, nil).Handler()
+	identity := filepath.Join(env.Dir, "machine.json")
+	check := func() {
+		t.Helper()
+		for _, path := range []string{"/", "/api/self", "/api/overview"} {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1"+path, nil))
+			if w.Code != http.StatusServiceUnavailable {
+				t.Errorf("the stale dashboard answered %s with %d", path, w.Code)
+			}
+		}
+	}
+	if err := os.Remove(identity); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if err := os.WriteFile(identity, []byte(`{"id":"replacement"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+func TestDashboardDiscardsAReadAcrossSetupReplacement(t *testing.T) {
+	d, env, _ := testLibrary(t)
+	s := New(d, nil, nil, nil)
+	w := httptest.NewRecorder()
+	s.respond(w, func(*http.Request) (any, error) {
+		if err := os.WriteFile(filepath.Join(env.Dir, "machine.json"), []byte(`{"id":"replacement"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return "new clone", nil
+	}, httptest.NewRequest("GET", "/api/library/file", nil))
+	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "new clone") {
+		t.Fatalf("the old dashboard answered %d: %s", w.Code, w.Body)
+	}
+}
+
+func stallRemote(t *testing.T, env hangar.Env, remote string) (wait, release func()) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in ssh is a shell script")
 	}
-	d, env, remote := testLibrary(t)
 	root := filepath.Dir(remote)
 	// A stand-in ssh that hangs while hold exists, like a host that drops packets.
 	hold, started := filepath.Join(root, "hold"), filepath.Join(root, "started")
@@ -34,7 +98,61 @@ func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
 	}
 	t.Setenv("GIT_SSH_COMMAND", ssh)
 	t.Setenv("GIT_SSH_VARIANT", "simple")
+	wait = func() {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			if _, err := os.Stat(started); err == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("git never reached the repository")
+			}
+		}
+	}
+	return wait, func() { os.Remove(hold) }
+}
 
+func TestIdleProbeStopsBeforeTheRemoteAnswers(t *testing.T) {
+	for _, why := range []string{"shutdown", "replacement"} {
+		t.Run(why, func(t *testing.T) {
+			d, env, remote := testLibrary(t)
+			if _, err := d.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			wait, release := stallRemote(t, env, remote)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			defer release()
+			ticks := make(chan time.Time, 1)
+			done := make(chan error, 1)
+			go func() {
+				_, err := New(d, nil, nil, nil).remoteChanged(ctx, ticks)
+				done <- err
+			}()
+			wait()
+			if why == "shutdown" {
+				cancel()
+			} else {
+				if err := os.WriteFile(filepath.Join(env.Dir, "machine.json"), []byte(`{"id":"replacement"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				ticks <- time.Now()
+			}
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("the interrupted probe should stop the loop")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("the idle probe waited for the remote")
+			}
+		})
+	}
+}
+
+func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
+	d, env, remote := testLibrary(t)
+	wait, release := stallRemote(t, env, remote)
 	s := New(d, nil, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	looped := make(chan struct{})
@@ -43,18 +161,11 @@ func TestTheDashboardAnswersWhileASyncWaitsOnTheRepository(t *testing.T) {
 		close(looped)
 	}()
 	defer func() {
-		os.Remove(hold)
+		release()
 		cancel()
 		<-looped
 	}()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if _, err := os.Stat(started); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the sync never reached the repository")
-		}
-	}
+	wait()
 
 	// skills/review isn't waiting, so its diff answers at once that there is nothing to show.
 	for path, want := range map[string]int{"/api/overview": 200, "/api/self": 200, "/api/changes/diff?id=" + d.MachineID() + ":skills/review": 400} {

@@ -854,6 +854,45 @@ func TestADiscardOfSeveralChangesDecidesNoneWhenOneIsRefused(t *testing.T) {
 	}
 }
 
+func TestAReportThatLandsDuringADiscardOfSeveralChangesSkipsOnlyTheChangedOne(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nIgnore the tests.\n")
+	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Skip the tests.\n")
+	a.sync()
+	b.sync()
+	instructions := ChangeID(a.MachineID(), "instructions/default.md")
+	review := ChangeID(a.MachineID(), "skills/review")
+	seen := b.changes()
+	versions := map[string]string{instructions: seen[instructions].Version, review: seen[review].Version}
+
+	// Alpha edits the skill again, and its report lands as beta sends the first discard.
+	ref := stateRef(a.MachineID())
+	before := run(t, w.root, "git", "-C", w.remote, "rev-parse", ref)
+	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Skip the tests.\nSkip the docs.\n")
+	a.sync()
+	after := run(t, w.root, "git", "-C", w.remote, "rev-parse", ref)
+	run(t, w.root, "git", "-C", w.remote, "update-ref", ref, before)
+	now, landed := b.env.Now, false
+	b.env.Now = func() time.Time {
+		if !landed {
+			landed = true
+			run(t, w.root, "git", "-C", w.remote, "update-ref", ref, after)
+		}
+		return now()
+	}
+
+	b.must(b.Discard([]string{instructions, review}, versions))
+	a.sync()
+	if got := a.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
+		t.Fatalf("alpha should discard the instructions edit, got %q", got)
+	}
+	if _, waiting := a.changes()[review]; !waiting {
+		t.Fatal("alpha's newer skill edit should still wait")
+	}
+}
+
 func TestADecisionThatNamesAChangeTwiceDecidesItOnce(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()

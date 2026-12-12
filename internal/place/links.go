@@ -7,6 +7,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -354,11 +355,11 @@ func numbered(name string, number int) string {
 }
 
 // freeName returns name, or name with the first number that no saved entry uses.
-func freeName(name string, saved []string) string {
+func freeName(name string, saved []*zip.File) string {
 	for number := 1; ; number++ {
 		candidate := numbered(name, number)
-		if !slices.ContainsFunc(saved, func(entry string) bool {
-			return entry == candidate || strings.HasPrefix(entry, candidate+"/")
+		if !slices.ContainsFunc(saved, func(entry *zip.File) bool {
+			return entry.Name == candidate || strings.HasPrefix(entry.Name, candidate+"/")
 		}) {
 			return candidate
 		}
@@ -366,8 +367,7 @@ func freeName(name string, saved []string) string {
 }
 
 // A retry needs no new copy when a numbered backup already holds the same files.
-// SaveFiles writes each staged group in Git's path order, including the file modes.
-func holdsCopy(files []*zip.File, name string, want []SavedFile) bool {
+func holdsCopy(files []*zip.File, name string, want []savedEntry) bool {
 	dir, _ := path.Split(name)
 	groups := map[string][]*zip.File{}
 	for _, file := range files {
@@ -382,8 +382,8 @@ func holdsCopy(files []*zip.File, name string, want []SavedFile) bool {
 		if !found {
 			return false
 		}
-		if slices.EqualFunc(group, want, func(item *zip.File, file SavedFile) bool {
-			if item.Name != base+file.Suffix || file.Mode != 0 && item.Mode() != file.Mode {
+		if slices.EqualFunc(group, want, func(item *zip.File, file savedEntry) bool {
+			if item.Name != base+file.suffix || item.Mode() != file.mode {
 				return false
 			}
 			reader, err := item.Open()
@@ -391,8 +391,9 @@ func holdsCopy(files []*zip.File, name string, want []SavedFile) bool {
 				return false
 			}
 			defer reader.Close()
-			saved, err := io.ReadAll(reader)
-			return err == nil && bytes.Equal(saved, file.Data)
+			sum := sha256.New()
+			_, err = io.Copy(sum, reader)
+			return err == nil && bytes.Equal(sum.Sum(nil), file.sum[:])
 		}) {
 			return true
 		}
@@ -455,7 +456,7 @@ func Ignored(name string) bool {
 
 // Save copies a file or folder into the backup archive. A path in the home folder is saved
 // by its path from there, and any other path by its whole path under outside-home/. Every
-// copy stays: a later copy of the same path gets a number, such as "CLAUDE (2).md". Inside a
+// distinct copy stays. Later copies get a number, such as "CLAUDE (2).md". Inside a
 // zip, a saved instructions file or skill can't load as instructions. The archive is private
 // to this user.
 func (p Placer) Save(path string) error { return p.SaveAs(path, p.backupName(path)) }
@@ -474,11 +475,16 @@ func (p Placer) backupName(path string) string {
 }
 
 // SaveAs is Save with the name the copy gets inside the archive.
-func (p Placer) SaveAs(path, name string) error { return p.saveAs(path, name, false) }
+func (p Placer) SaveAs(path, name string) error {
+	_, err := p.SaveEdit(path, name, false)
+	return err
+}
 
-// SaveOwnFiles is SaveAs without the clutter Ignored names below path, such as a skill's
-// node_modules, apart from .git. The caller must leave that clutter where it is.
-func (p Placer) SaveOwnFiles(path, name string) error { return p.saveAs(path, name, true) }
+type savedEntry struct {
+	suffix string
+	mode   fs.FileMode
+	sum    [sha256.Size]byte
+}
 
 // SavedFile holds a copy from memory. Suffix is empty for a single file or starts
 // with a slash for a file inside a folder.
@@ -491,7 +497,11 @@ type SavedFile struct {
 // SaveFiles keeps the files under one numbered name, like SaveAs for a folder.
 func (p Placer) SaveFiles(name string, files []SavedFile) error {
 	return p.saveArchive(name, func(old []*zip.File) bool {
-		return holdsCopy(old, name, files)
+		entries := make([]savedEntry, len(files))
+		for i, file := range files {
+			entries[i] = savedEntry{file.Suffix, file.Mode, sha256.Sum256(file.Data)}
+		}
+		return holdsCopy(old, name, entries)
 	}, func(writer *zip.Writer, name string) error {
 		for _, file := range files {
 			header := &zip.FileHeader{Name: name + file.Suffix, Method: zip.Deflate}
@@ -508,17 +518,23 @@ func (p Placer) SaveFiles(name string, files []SavedFile) error {
 	})
 }
 
-func (p Placer) saveAs(path, name string, ownFiles bool) error {
-	return p.saveArchive(name, func(old []*zip.File) bool {
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			return false
-		}
-		data, err := readRegularFile(path, info)
-		return err == nil && holdsCopy(old, name, []SavedFile{{Data: data}})
+// SaveEdit returns a check against the bytes saved, including link targets.
+// With ownFiles, the caller leaves ignored clutter other than .git in place.
+func (p Placer) SaveEdit(path, name string, ownFiles bool) (func() bool, error) {
+	var saved []savedEntry
+	err := p.saveArchive(name, func(old []*zip.File) bool {
+		var err error
+		saved, err = readTree(path, ownFiles, nil, "")
+		return err == nil && holdsCopy(old, name, saved)
 	}, func(writer *zip.Writer, name string) error {
-		return addTree(writer, path, name, ownFiles)
+		var err error
+		saved, err = readTree(path, ownFiles, writer, name)
+		return err
 	})
+	return func() bool {
+		current, err := readTree(path, ownFiles, nil, "")
+		return err == nil && slices.Equal(saved, current)
+	}, err
 }
 
 func (p Placer) saveArchive(name string, savedAlready func([]*zip.File) bool, add func(*zip.Writer, string) error) error {
@@ -533,8 +549,12 @@ func (p Placer) saveArchive(name string, savedAlready func([]*zip.File) bool, ad
 		}
 	}
 	defer closeOld()
-	if old != nil && savedAlready(old.File) {
-		return nil
+	dest := name
+	if old != nil {
+		dest = freeName(name, old.File)
+		if dest != name && savedAlready(old.File) {
+			return nil
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(p.Backup), 0o700); err != nil {
 		return err
@@ -551,17 +571,15 @@ func (p Placer) saveArchive(name string, savedAlready func([]*zip.File) bool, ad
 		out.Close()
 		return err
 	}
-	var saved []string
 	if old != nil {
 		for _, item := range old.File {
-			saved = append(saved, item.Name)
 			if err := writer.Copy(item); err != nil {
 				return fail(err)
 			}
 		}
 	}
 	closeOld()
-	err = add(writer, freeName(name, saved))
+	err = add(writer, dest)
 	if err != nil {
 		return fail(err)
 	}
@@ -575,33 +593,10 @@ func (p Placer) saveArchive(name string, savedAlready func([]*zip.File) bool, ad
 	return os.Rename(partial, p.Backup)
 }
 
-func addTree(writer *zip.Writer, path, name string, ownFiles bool) error {
-	add := func(file, inside string, info fs.FileInfo) error {
-		header, err := zip.FileInfoHeader(info)
-		if err != nil {
-			return err
-		}
-		header.Name, header.Method = inside, zip.Deflate
-		entry, err := writer.CreateHeader(header)
-		if err != nil {
-			return err
-		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			target, err := os.Readlink(file)
-			if err != nil {
-				return err
-			}
-			_, err = io.WriteString(entry, target)
-			return err
-		}
-		data, err := readRegularFile(file, info)
-		if err != nil {
-			return err
-		}
-		_, err = entry.Write(data)
-		return err
-	}
-	return filepath.Walk(path, func(file string, info fs.FileInfo, err error) error {
+// Keep one digest per entry so a batch needn't keep whole skills in memory.
+func readTree(path string, ownFiles bool, writer *zip.Writer, name string) ([]savedEntry, error) {
+	var entries []savedEntry
+	err := filepath.Walk(path, func(file string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -611,16 +606,41 @@ func addTree(writer *zip.Writer, path, name string, ownFiles bool) error {
 			}
 			return nil
 		}
-		inside := name
+		suffix := ""
 		if rel, _ := filepath.Rel(path, file); rel != "." {
-			inside = name + "/" + filepath.ToSlash(rel)
+			suffix = "/" + filepath.ToSlash(rel)
 		}
-		if info.IsDir() {
-			_, err := writer.Create(inside + "/")
+		var data []byte
+		switch {
+		case info.IsDir():
+			suffix += "/"
+		case info.Mode()&fs.ModeSymlink != 0:
+			var target string
+			target, err = os.Readlink(file)
+			data = []byte(target)
+		default:
+			data, err = readRegularFile(file, info)
+		}
+		if err != nil {
 			return err
 		}
-		return add(file, inside, info)
+		entries = append(entries, savedEntry{suffix, info.Mode(), sha256.Sum256(data)})
+		if writer == nil {
+			return nil
+		}
+		header, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		header.Name, header.Method = name+suffix, zip.Deflate
+		entry, err := writer.CreateHeader(header)
+		if err != nil || info.IsDir() {
+			return err
+		}
+		_, err = entry.Write(data)
+		return err
 	})
+	return entries, err
 }
 
 func readRegularFile(file string, info fs.FileInfo) ([]byte, error) {

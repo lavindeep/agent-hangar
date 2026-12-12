@@ -288,6 +288,10 @@ func (d *Hangar) lockContext(ctx context.Context, keepOriginals bool) (func(), e
 		return nil, err
 	}
 	// Resume only after verifying that the checkout still belongs to us.
+	if err := d.releaseDiscardLock(); err != nil {
+		release()
+		return nil, fmt.Errorf("couldn't release the previous discard's lock: %w", err)
+	}
 	if err := d.resumeMove(keepOriginals); err != nil {
 		release()
 		return nil, fmt.Errorf("couldn't finish the previous sync: %w", err)

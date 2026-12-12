@@ -1,6 +1,7 @@
 package hangar
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -156,5 +157,88 @@ func TestQueuedDiscardBacksUpTheDraftAcrossAnUpdate(t *testing.T) {
 	}
 	if got := a.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
 		t.Fatalf("restored %q", got)
+	}
+}
+
+func TestDiscardLeavesALaterSaveAndItsStagedDraft(t *testing.T) {
+	a := newWorld(t).library()
+	const first = "instructions/default.md"
+	const second = "skills/review"
+	const draft = second + "/SKILL.md"
+	write(t, a.libraryPath(first), "Instructions draft.\n")
+	write(t, a.libraryPath(draft), skill+"Staged.\n")
+	run(t, a.Folder(), "git", "add", "--", draft)
+	write(t, a.libraryPath(draft), skill+"Earlier.\n")
+	hook := a.libraryPath(".git/hooks/post-checkout")
+	write(t, hook, `#!/bin/sh
+test ! -f .git/first-checkout || exit 0
+touch .git/first-checkout
+printf 'Later.\n' >> skills/review/SKILL.md
+`)
+	a.must(os.Chmod(hook, 0o755))
+
+	err := a.Discard([]string{ChangeID(a.MachineID(), first), ChangeID(a.MachineID(), second)}, nil)
+	var stale *StaleChangeError
+	if !errors.As(err, &stale) {
+		t.Fatalf("expected a stale change, got %v", err)
+	}
+	if got := a.read(".claude/skills/review/SKILL.md"); got != skill+"Earlier.\nLater.\n" {
+		t.Fatalf("working copy after the later save = %q", got)
+	}
+	if got := run(t, a.Folder(), "git", "show", ":"+draft); got != skill+"Staged." {
+		t.Fatalf("staged draft = %q", got)
+	}
+	if got := a.backupOf("discarded-edits/" + draft); got != skill+"Earlier.\n" {
+		t.Fatalf("working copy saved before checkout = %q", got)
+	}
+}
+
+func TestDiscardPublishesOnlyCompletedCheckouts(t *testing.T) {
+	a := newWorld(t).library()
+	const first = "instructions/default.md"
+	const second = "skills/review"
+	const draft = second + "/SKILL.md"
+	write(t, a.libraryPath(first), "Staged instructions.\n")
+	write(t, a.libraryPath(draft), skill+"Staged.\n")
+	run(t, a.Folder(), "git", "add", "--", first, draft)
+	write(t, a.libraryPath(first), "Working instructions.\n")
+	write(t, a.libraryPath(draft), skill+"Working copy.\n")
+	hook := a.libraryPath(".git/hooks/post-checkout")
+	write(t, hook, "#!/bin/sh\ntest ! -f .git/first-checkout || exit 1\ntouch .git/first-checkout\n")
+	a.must(os.Chmod(hook, 0o755))
+
+	if err := a.Discard([]string{ChangeID(a.MachineID(), first), ChangeID(a.MachineID(), second)}, nil); err == nil {
+		t.Fatal("expected the second checkout to fail")
+	}
+	if got := a.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
+		t.Fatalf("first checkout = %q", got)
+	}
+	if got := run(t, a.Folder(), "git", "show", ":"+first); got != "Be brief." {
+		t.Fatalf("first index entry = %q", got)
+	}
+	if got := run(t, a.Folder(), "git", "show", ":"+draft); got != skill+"Staged." {
+		t.Fatalf("failed checkout lost the staged draft: %q", got)
+	}
+}
+
+func TestInterruptedDiscardReleasesOnlyItsOwnIndexLock(t *testing.T) {
+	a := newWorld(t).library()
+	owner := a.libraryPath(".git/hangar-discard")
+	lock := a.libraryPath(".git/index.lock")
+	write(t, owner, "")
+	a.must(os.Link(owner, lock))
+	a.sync()
+	run(t, a.Folder(), "git", "add", "--", "instructions/default.md")
+
+	// An interruption after unlinking index.lock leaves the marker behind.
+	// Even an empty Git lock must survive the next sync.
+	write(t, owner, "")
+	write(t, lock, "")
+	before, err := os.Stat(lock)
+	a.must(err)
+	a.sync()
+	after, err := os.Stat(lock)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("recovery touched Git's own index lock: %v", err)
 	}
 }

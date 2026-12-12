@@ -1,6 +1,7 @@
 package hangar
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -184,7 +185,7 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 		return d.discardFound(found, l)
 	}
 	staged := make(map[string][]place.SavedFile)
-	err := d.withLockedIndex(func(ix *index) error {
+	err := d.withLockedIndex(func(live *index) error {
 		for _, p := range edits {
 			files, err := d.stagedFiles(p.Item)
 			if err != nil {
@@ -192,10 +193,13 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 			}
 			staged[p.Item] = files
 		}
-		for _, p := range edits {
-			if err := d.saveEdit(p); err != nil {
+		unchanged := make([]func() bool, len(edits))
+		for i, p := range edits {
+			check, err := d.saveEdit(p)
+			if err != nil {
 				return err
 			}
+			unchanged[i] = check
 			if files := staged[p.Item]; len(files) > 0 {
 				if err := d.placer.SaveFiles("discarded-staged/"+p.Item, files); err != nil {
 					return fmt.Errorf("couldn't back up the staged version of %s, so it was left alone: %w", p.Item, err)
@@ -205,8 +209,8 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 		if err := d.discardFound(found, l); err != nil {
 			return err
 		}
-		for _, p := range edits {
-			if err := ix.discardEdit(p); err != nil {
+		for i, p := range edits {
+			if err := live.discardEdit(p, unchanged[i]); err != nil {
 				return err
 			}
 		}
@@ -228,42 +232,57 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 	return nil
 }
 
-// Git writers reserve index.lock and rename it over the index to publish their changes.
-// Use that lock as our temporary index so git add can't slip between backup and checkout.
-func (d *Hangar) withLockedIndex(edit func(*index) error) error {
+// Keep Git writers out through the whole batch. The lock stays linked to
+// our marker even as each completed checkout publishes a new index.
+func (d *Hangar) withLockedIndex(edit func(*index) error) (err error) {
+	path, err := d.repo.Run("rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return err
+	}
+	owner := d.libraryPath(".git/hangar-discard")
+	if err := createFile(owner, nil, 0o600); err != nil {
+		return err
+	}
+	defer func() {
+		if releaseErr := d.releaseDiscardLock(); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+	if err := os.Link(owner, path+".lock"); err != nil {
+		return fmt.Errorf("couldn't lock the library's Git index. Wait for Git to finish and try again: %w", err)
+	}
+	return edit(&index{d: d, path: path})
+}
+
+// Only the hard link proves an interrupted discard owns this lock. Git
+// may already have replaced it with a lock of its own.
+func (d *Hangar) releaseDiscardLock() error {
+	owner := d.libraryPath(".git/hangar-discard")
+	ours, err := os.Lstat(owner)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !ours.Mode().IsRegular() || ours.Size() != 0 {
+		return fmt.Errorf("check the unexpected file at %s before trying again", owner)
+	}
 	path, err := d.repo.Run("rev-parse", "--path-format=absolute", "--git-path", "index")
 	if err != nil {
 		return err
 	}
 	lock := path + ".lock"
-	file, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("couldn't lock the library's Git index. Wait for Git to finish and try again: %w", err)
+	current, err := os.Lstat(lock)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
-	published := false
-	defer func() {
-		if !published {
-			os.Remove(lock)
+	if err == nil && os.SameFile(current, ours) {
+		if err := os.Remove(lock); err != nil {
+			return err
 		}
-	}()
-	data, err := os.ReadFile(path)
-	if err == nil {
-		_, err = file.Write(data)
 	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := edit(&index{d: d, path: lock}); err != nil {
-		return err
-	}
-	if err := os.Rename(lock, path); err != nil {
-		return err
-	}
-	published = true
-	return nil
+	return os.Remove(owner)
 }
 
 func (d *Hangar) discardFound(items []pendingItem, l *local) error {
@@ -280,31 +299,51 @@ func (d *Hangar) discardFound(items []pendingItem, l *local) error {
 	return nil
 }
 
-func (d *Hangar) saveEdit(p pendingItem) error {
+func (d *Hangar) saveEdit(p pendingItem) (func() bool, error) {
 	path := d.libraryPath(p.Item)
-	// A link whose target is gone is still there to back up. An item the library keeps
-	// leaves its clutter, such as a skill's node_modules, on disk, so the backup skips it.
-	if _, err := os.Lstat(path); err == nil {
-		save := d.placer.SaveAs
-		if p.InLibrary && !d.foldersOverFiles(p.Item) {
-			save = d.placer.SaveOwnFiles
-		}
-		if err := save(path, "discarded-edits/"+p.Item); err != nil {
-			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("couldn't check %s, so it was left alone: %w", p.Item, err)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return func() bool {
+			_, err := os.Lstat(path)
+			return errors.Is(err, fs.ErrNotExist)
+		}, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("couldn't check %s, so it was left alone: %w", p.Item, err)
 	}
-	return nil
+	ownFiles := p.InLibrary && !d.foldersOverFiles(p.Item)
+	check, err := d.placer.SaveEdit(path, "discarded-edits/"+p.Item, ownFiles)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
+	}
+	return check, nil
 }
 
-func (ix *index) discardEdit(p pendingItem) error {
-	d := ix.d
-	path := d.libraryPath(p.Item)
-	// The index goes back too, so a file staged with git add doesn't stay behind.
+// Only publish this item's reset after its checkout succeeds. A later
+// failure must leave both earlier resets and any remaining drafts intact.
+func (live *index) discardEdit(p pendingItem, unchanged func() bool) error {
+	data, err := os.ReadFile(live.path)
+	if err != nil {
+		return err
+	}
+	ix := &index{d: live.d, path: live.path + ".discard-" + rand.Text()}
+	if err := createFile(ix.path, data, 0o600); err != nil {
+		return err
+	}
+	defer ix.close()
 	if _, err := ix.run(nil, "reset", "--quiet", "HEAD", "--", p.Item); err != nil {
 		return err
 	}
+	if !unchanged() {
+		return staleChange("%s changed after it was backed up. Look at it again, then decide", p.Item)
+	}
+	if err := ix.restoreEdit(p); err != nil {
+		return err
+	}
+	return os.Rename(ix.path, live.path)
+}
+
+func (ix *index) restoreEdit(p pendingItem) error {
+	d := ix.d
+	path := d.libraryPath(p.Item)
 	if p.InLibrary {
 		if _, err := ix.run(nil, "checkout", "--quiet", "HEAD", "--", p.Item); err != nil {
 			return err

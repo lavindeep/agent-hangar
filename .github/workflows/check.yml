@@ -8,25 +8,27 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  go:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  paths:
+    runs-on: ubuntu-latest
+    outputs:
+      web_only: ${{ steps.paths.outputs.web_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
-      - name: Check formatting
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-      - run: go vet ./...
-      # Runs every test fresh and skips recording test-cache inputs, which took about 4 minutes on Windows.
-      - run: go test -count=1 -timeout 30m ./...
+          fetch-depth: 2
+      # Compare the actual merge with its first parent. Anything outside the
+      # dashboard and docs, or an unreadable diff, runs both other platforms.
+      - id: paths
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet --no-renames HEAD^ HEAD -- . ':!web/' ':!docs/' ':(exclude,top,glob)*.md'; then
+            echo "web_only=true" >> "$GITHUB_OUTPUT"
+          fi
 
   web:
     runs-on: ubuntu-latest
@@ -40,3 +42,49 @@ jobs:
         working-directory: web
       - run: pnpm build
         working-directory: web
+
+  linux:
+    name: go (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go test -count=1 -timeout 30m ./...
+
+  mac:
+    needs: paths
+    if: needs.paths.outputs.web_only != 'true'
+    uses: ./.github/workflows/platform.yml
+    with:
+      os: macos-latest
+      parts: '["other", 1, 2]'
+
+  windows:
+    needs: paths
+    if: needs.paths.outputs.web_only != 'true'
+    uses: ./.github/workflows/platform.yml
+    with:
+      os: windows-latest
+      parts: '["other", 1, 2, 3, 4, 5, 6]'
+
+  # Keep the required check names stable as the number of parts changes.
+  mac-result:
+    name: go (macos-latest)
+    needs: [paths, mac]
+    if: always() && needs.paths.outputs.web_only != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.mac.result }}" = success
+
+  windows-result:
+    name: go (windows-latest)
+    needs: [paths, windows]
+    if: always() && needs.paths.outputs.web_only != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.windows.result }}" = success

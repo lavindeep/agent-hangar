@@ -527,7 +527,10 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if total > scanLimit {
 		return "", fmt.Errorf("that skill holds more than %d MiB of files, the most Agent Hangar copies", scanLimit>>20)
 	}
-	contents := src.Blobs(ids)
+	contents, err := src.Blobs(ids)
+	if err != nil {
+		return "", fmt.Errorf("couldn't read the skill from %s: %w", repoURL, err)
+	}
 	var skillFile []byte
 	for _, file := range files {
 		content, ok := contents[file.oid]

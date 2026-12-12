@@ -419,13 +419,18 @@ func trailer(key string) string {
 // to to: the commits, and each offer ("item@version") an acceptance used up. A report from
 // that machine that still lists such an offer was written before the acceptance.
 func (d *Hangar) taken(machine, from, to string) (commits []string, offers map[string]bool) {
+	commits, offers, _ = d.readTaken(machine, from, to)
+	return commits, offers
+}
+
+func (d *Hangar) readTaken(machine, from, to string) (commits []string, offers map[string]bool, err error) {
 	offers = map[string]bool{}
 	if from == "" || to == "" || from == to {
-		return nil, offers
+		return nil, offers, nil
 	}
 	out, err := d.repo.Run("log", "--format=%H%x1f"+trailer("Machine")+"%x1f"+trailer("Took")+"%x1e", from+".."+to)
 	if err != nil {
-		return nil, offers
+		return nil, offers, err
 	}
 	for _, record := range strings.Split(out, "\x1e") {
 		fields := strings.Split(strings.TrimSpace(record), "\x1f")
@@ -437,7 +442,7 @@ func (d *Hangar) taken(machine, from, to string) (commits []string, offers map[s
 			offers[offer] = true
 		}
 	}
-	return commits, offers
+	return commits, offers, nil
 }
 
 // superseded lists the edited paths whose content the library accepted from this machine,
@@ -757,10 +762,10 @@ func message(subject string, trailers map[string]string) string {
 }
 
 // treeFiles lists the file paths in a commit.
-func (d *Hangar) treeFiles(commit string) []string {
+func (d *Hangar) treeFiles(commit string) ([]string, error) {
 	out, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-z", "--name-only", commit)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var paths []string
 	for _, path := range bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0}) {
@@ -768,7 +773,7 @@ func (d *Hangar) treeFiles(commit string) []string {
 			paths = append(paths, string(path))
 		}
 	}
-	return paths
+	return paths, nil
 }
 
 // removeSkill removes a skill's whole folder, which is saved first. It goes only from the

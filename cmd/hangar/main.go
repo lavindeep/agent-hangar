@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,22 +46,27 @@ Set up
                               in to, and creates it if it isn't there.
                               --name <name> names this machine.
                               --no-service skips the background program.
+                              Run hangar serve to start it in this terminal.
   hangar target add <tool> <folder> [name]
-                              Add a second install of claude, codex or
-                              antigravity.
+                              Add another install of Claude Code, Codex or
+                              Antigravity. Use claude, codex or antigravity.
   hangar service install      Run Agent Hangar in the background and at login.
-                              init does this.
+                              hangar init does this unless you use --no-service.
 
 Every day
-  hangar open                 Open the dashboard.
-  hangar status               Every machine, and what waits for you.
-  hangar changes              List the changes that wait.
+  hangar open                 Open the running dashboard. Over SSH, show how
+                              to reach it from your computer.
+                              Start it with hangar serve if needed.
+  hangar status               Show each machine's last report.
+  hangar changes              List changes from the last sync. Use a number
+                              or a unique path, as in hangar diff 1.
   hangar diff <change>        Show what accepting a change would do.
   hangar accept <change>...   Put changes into the library.
                               Needs a person at a terminal.
   hangar discard <change>...  Undo changes.
                               The content is saved to a backup first.
-  hangar keep <change>...     Leave a machine's own file on that machine only.
+  hangar keep <change>...     Keep a machine's own file only in the tools
+                              that already have that copy.
   hangar history              List accepted changes.
   hangar rollback <commit>    Undo one accepted change.
                               Needs a person at a terminal.
@@ -73,6 +79,8 @@ Other
   hangar sync                 Sync this machine now.
   hangar serve [--port <port>]
                               Run the background program in this terminal.
+                              Leave it open and run hangar open in another.
+                              Use --port 0 to let the system pick a free port.
   hangar share                Put the dashboard on your tailnet with Tailscale,
                               and print its address and a code that pairs one
                               device. --https <port> uses another port when
@@ -90,16 +98,32 @@ Other
                               keeps its files.
                               Needs a person at a terminal.
   hangar version              Print the version.
+  hangar help [command]       Show all commands or help for one.
 `
 
-// listed reports whether the help lists command, as in "hangar <command> ...".
-func listed(command string) bool {
-	for _, line := range strings.Split(usage, "\n") {
-		if fields := strings.Fields(line); len(fields) > 1 && fields[0] == "hangar" && fields[1] == command {
-			return true
+func commandHelp(command string) string {
+	switch command {
+	case "join":
+		command = "init"
+	case "--version":
+		command = "version"
+	case "--help", "-h":
+		command = "help"
+	case "hook":
+		return "  hangar hook session-start|guard --tool <tool>\n"
+	}
+	var help strings.Builder
+	include := false
+	for line := range strings.Lines(usage) {
+		if !strings.HasPrefix(line, "    ") {
+			fields := strings.Fields(line)
+			include = len(fields) > 1 && fields[0] == "hangar" && fields[1] == command
+		}
+		if include {
+			help.WriteString(line)
 		}
 	}
-	return false
+	return help.String()
 }
 
 type config struct {
@@ -226,19 +250,34 @@ func main() {
 }
 
 func run(args []string) error {
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+	help := len(args) > 0 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")
+	if help {
+		args = args[1:]
+		if len(args) > 1 {
+			return errors.New("use: hangar help [command]")
+		}
+	}
+	if len(args) == 0 {
 		fmt.Print(usage)
 		return nil
 	}
 	command, rest := args[0], args[1:]
-	if !listed(command) && command != "join" && command != "hook" && command != "--version" {
+	topic := commandHelp(command)
+	if topic == "" {
 		return fmt.Errorf("%q isn't a hangar command. Run hangar help", command)
 	}
-	// A command's --help shows this help and changes nothing.
-	for _, arg := range rest {
-		if arg == "--help" || arg == "-h" {
-			fmt.Print(usage)
-			return nil
+	options := rest
+	if end := slices.Index(rest, "--"); end >= 0 {
+		options = rest[:end]
+	}
+	if help || slices.Contains(options, "--help") || slices.Contains(options, "-h") {
+		fmt.Print(topic)
+		return nil
+	}
+	switch command {
+	case "version", "--version", "open", "status", "changes", "history", "devices", "sync":
+		if len(rest) != 0 {
+			return fmt.Errorf("hangar %s takes no arguments. Run hangar help %s", command, command)
 		}
 	}
 	env, err := hangar.DefaultEnv(version)
@@ -259,25 +298,55 @@ func run(args []string) error {
 		return err
 	}
 	switch command {
+	case "sync", "status", "changes", "diff", "accept", "discard", "keep", "history", "rollback", "mode", "import", "target", "serve":
+		if err := gitx.CheckVersion(); err != nil {
+			return err
+		}
+	}
+	var reportView api.Overview
+	switch command {
+	case "status", "changes":
+		reportView, err = d.ReadOverview()
+		// A failed first upload can leave only the numbered list as evidence of a local report.
+		if err == nil && !hasLocalReport(reportView) {
+			for _, row := range listedRows(env) {
+				if strings.HasPrefix(row.ID, hangar.ChangeID(reportView.Self, "")) {
+					return errors.New(syncWarning(reportView))
+				}
+			}
+		}
+	case "history":
+		reportView.History, err = d.ReadHistory()
+	}
+	if err != nil {
+		return fmt.Errorf("couldn't read the library in %s: %w", d.Folder(), err)
+	}
+	switch command {
 	case "sync":
 		report, err := d.Sync()
 		if err != nil {
 			return err
 		}
 		printReport(report)
+		if report.UploadFailed {
+			return errors.New("this machine saved its report locally. Other machines may still see an older report. Check your write access to the repository, then run hangar sync again")
+		}
 		if !report.Online {
 			return errors.New("check the connection and your access to the repository, then run hangar sync again")
 		}
+		if len(report.Problems) > 0 {
+			return errors.New("fix the problems above, then run hangar sync again")
+		}
 		return nil
 	case "status":
-		return status(d)
+		return status(reportView, d.Folder())
 	case "changes":
-		return changes(env, d)
+		return changes(env, reportView)
 	case "diff":
 		if len(rest) != 1 {
 			return errors.New("give one change. Run hangar changes to list them")
 		}
-		ids, listedVersions, err := resolveAll(env, d, rest)
+		ids, listedVersions, err := resolveAll(env, d.Overview(), rest)
 		if err != nil {
 			return err
 		}
@@ -292,7 +361,8 @@ func run(args []string) error {
 		printDiff(os.Stdout, diff)
 		return nil
 	case "accept":
-		ids, listedVersions, err := resolveAll(env, d, rest)
+		overview := d.Overview()
+		ids, listedVersions, err := resolveAll(env, overview, rest)
 		if err != nil {
 			return err
 		}
@@ -318,12 +388,13 @@ func run(args []string) error {
 			return err
 		}
 		if err := d.Accept(ids, versions); err != nil {
-			return err
+			return decisionError(err, rest)
 		}
-		printDecided(d, ids, "Accepted %s from %s.")
+		printDecided(overview, ids, "Accepted %s from %s.")
 		return nil
 	case "discard", "keep":
-		ids, versions, err := resolveAll(env, d, rest)
+		overview := d.Overview()
+		ids, versions, err := resolveAll(env, overview, rest)
 		if err != nil {
 			return err
 		}
@@ -333,10 +404,10 @@ func run(args []string) error {
 			err = d.KeepLocal(ids, versions)
 		}
 		if err != nil {
-			return err
+			return decisionError(err, rest)
 		}
 		if command == "discard" {
-			printDecided(d, ids, "Discarded %s on %s.")
+			printDecided(overview, ids, "Discarded %s on %s.")
 			saved := func(id string) bool { return !strings.HasPrefix(versions[id], "deleted:") }
 			here := func(id string) bool { return strings.HasPrefix(id, d.MachineID()+":") }
 			if slices.ContainsFunc(ids, func(id string) bool { return here(id) && saved(id) }) {
@@ -350,13 +421,23 @@ func run(args []string) error {
 				fmt.Println(note)
 			}
 		} else {
-			printDecided(d, ids, "Kept %s on %s only.")
+			names := machineNames(overview)
+			for _, change := range overview.Changes {
+				if !slices.Contains(ids, change.ID) {
+					continue
+				}
+				name := names[change.Machine]
+				if change.Machine == overview.Self {
+					fmt.Printf("Kept %s on %s only.\n", change.Item, name)
+				} else {
+					fmt.Printf("Asked %s to keep %s locally at its next sync.\n", name, change.Item)
+				}
+			}
 			fmt.Println("To offer it again, use the Machines page of the dashboard.")
 		}
 		return nil
 	case "history":
-		overview := d.Overview()
-		for _, entry := range overview.History {
+		for _, entry := range reportView.History {
 			subject := entry.Subject
 			if entry.RolledBack {
 				subject += " (rolled back)"
@@ -488,8 +569,25 @@ func initMachine(env hangar.Env, args []string) error {
 	flags.SetOutput(io.Discard)
 	noService := flags.Bool("no-service", false, "don't start the background program")
 	name := flags.String("name", "", "what to call this machine, instead of its hostname")
-	// Flags are accepted before or after the address.
 	var positional []string
+	if end := slices.Index(args, "--"); end >= 0 {
+		positional = args[end+1:]
+		args = args[:end]
+	}
+	// The flag package would take the next flag as the name, even --no-service.
+	for i, arg := range args {
+		key, value, assigned := strings.Cut(arg, "=")
+		if key != "--name" && key != "-name" {
+			continue
+		}
+		if !assigned && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			value = args[i+1]
+		}
+		if strings.TrimSpace(value) == "" {
+			return errors.New("give this machine a name after --name")
+		}
+	}
+	// Flags are accepted before or after the address.
 	for len(args) > 0 {
 		if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 			fmt.Print(usage)
@@ -534,16 +632,25 @@ func initMachine(env hangar.Env, args []string) error {
 	}
 	report, err := d.Sync()
 	if err != nil {
-		return err
+		start := "hangar service install"
+		if *noService {
+			start = "hangar serve"
+		}
+		return fmt.Errorf("Agent Hangar is set up on this machine. The first sync failed: %w\nFix the problem, run hangar sync, then run %s", err, start)
 	}
 	fmt.Printf("This machine is %s (%s).\n", d.Name(), d.MachineID())
 	printReport(report)
+	if !report.Online || report.UploadFailed {
+		fmt.Println("Agent Hangar is set up on this machine. Other machines may not list it yet. Check your connection and write access to the repository, then run hangar sync.")
+	} else if len(report.Problems) > 0 {
+		fmt.Println("After each fix, run hangar sync again.")
+	}
 	if report.Waiting > 0 {
-		fmt.Println("Your existing files stay in place. Identical copies become links. Choose which remaining files to add to the library or keep on this machine.")
+		fmt.Println("Identical copies become links. You can add each remaining file to the library or keep it only in the tools that have that copy.")
 	}
 	warnIfNotOnPath(env.Exe)
 	if *noService {
-		fmt.Println("Agent Hangar isn't running in the background. Start it with hangar serve in a terminal, or in the background with hangar service install.")
+		fmt.Println("Skipped the background program. " + startSteps(runtime.GOOS))
 		return nil
 	}
 	message, started, err := service.Install(env.Home, env.Exe)
@@ -557,6 +664,8 @@ func initMachine(env hangar.Env, args []string) error {
 	fmt.Println(message)
 	if started {
 		fmt.Println("Open the dashboard with: hangar open")
+	} else {
+		fmt.Println("After you sign in again, run hangar open.")
 	}
 	return nil
 }
@@ -690,8 +799,25 @@ func ago(at time.Time) string {
 	return fmt.Sprintf("%d days ago", int(since.Hours()/24))
 }
 
-func status(d *hangar.Hangar) error {
-	overview := d.Overview()
+func hasLocalReport(overview api.Overview) bool {
+	return slices.ContainsFunc(overview.Machines, func(m api.Machine) bool { return m.Self })
+}
+
+// The dashboard warns after ten minutes without a library check.
+func syncWarning(overview api.Overview) string {
+	if !hasLocalReport(overview) {
+		return "This machine has no sync report. Run hangar sync."
+	}
+	if overview.CheckedAt == nil || overview.CheckedAt.IsZero() {
+		return "This machine hasn't checked the library yet. Run hangar sync."
+	}
+	if time.Since(*overview.CheckedAt) > 10*time.Minute {
+		return "This machine last checked the library " + ago(*overview.CheckedAt) + ". Run hangar sync to refresh it."
+	}
+	return ""
+}
+
+func status(overview api.Overview, folder string) error {
 	waiting := map[string]int{}
 	// A change with a decision on its way no longer waits, as on the dashboard.
 	for _, change := range overview.Changes {
@@ -700,23 +826,33 @@ func status(d *hangar.Hangar) error {
 		}
 	}
 	fmt.Printf("Library %s, %s mode, %s\n\n", overview.Head, overview.Mode, overview.Repo)
+	warning := syncWarning(overview)
+	if warning != "" {
+		fmt.Println(warning)
+	}
+	osNames := map[string]string{"linux": "Linux", "darwin": "macOS", "windows": "Windows"}
 	for _, machine := range overview.Machines {
-		state := "in step"
+		var state []string
 		switch {
 		case len(machine.Problems) > 0:
-			state = plural(len(machine.Problems), "1 problem", "%d problems")
-		case waiting[machine.ID] > 0:
-			state = plural(waiting[machine.ID], "1 change waits", "%d changes wait")
+			state = append(state, plural(len(machine.Problems), "1 problem", "%d problems"))
 		case machine.Behind:
-			state = "behind"
+			state = append(state, "behind")
 		case len(machine.Targets) == 0:
-			state = "no tools found"
+			state = append(state, "no tools found")
+		}
+		if n := waiting[machine.ID]; n > 0 {
+			state = append(state, plural(n, "1 change waits", "%d changes wait"))
+		}
+		if len(state) == 0 && warning == "" && time.Since(machine.SeenAt) <= 15*time.Minute {
+			state = append(state, "matched the library at last report")
 		}
 		name := machine.Name
 		if machine.Self {
 			name += " (this machine)"
 		}
-		fmt.Printf("%-28s %-8s %-18s seen %s\n", name, machine.OS, state, ago(machine.SeenAt))
+		platform := cmp.Or(osNames[machine.OS], machine.OS)
+		fmt.Printf("%-28s %-8s %-24s %s\n", name, platform, "reported "+ago(machine.SeenAt), strings.Join(state, ", "))
 		for _, target := range machine.Targets {
 			own := ownItems(overview.Changes, target)
 			var waits, kept, other []string
@@ -768,11 +904,14 @@ func status(d *hangar.Hangar) error {
 		for _, problem := range machine.Problems {
 			fmt.Printf("    Needs you: %s\n", problem)
 		}
+		if len(machine.Problems) > 0 {
+			fmt.Printf("    After each fix, run hangar sync on %s.\n", machine.Name)
+		}
 		for _, link := range machine.LeftAlone {
 			fmt.Printf("    Left alone: %s\n", link)
 		}
 	}
-	fmt.Printf("\nThis machine's copy of the library: %s\n", d.Folder())
+	fmt.Printf("\nThis machine's copy of the library: %s\n", folder)
 	return nil
 }
 
@@ -799,6 +938,14 @@ type listedRow struct {
 
 func listedPath(env hangar.Env) string { return filepath.Join(env.Dir, "listed.json") }
 
+func listedRows(env hangar.Env) []listedRow {
+	var rows []listedRow
+	if data, err := os.ReadFile(listedPath(env)); err == nil {
+		_ = json.Unmarshal(data, &rows)
+	}
+	return rows
+}
+
 func machineNames(overview api.Overview) map[string]string {
 	names := map[string]string{}
 	for _, machine := range overview.Machines {
@@ -824,8 +971,8 @@ func targetNames(overview api.Overview, ids []string) string {
 }
 
 // printDecided names the machine and item of each decision, so a wrong one is noticed.
-func printDecided(d *hangar.Hangar, ids []string, format string) {
-	names := machineNames(d.Overview())
+func printDecided(overview api.Overview, ids []string, format string) {
+	names := machineNames(overview)
 	for _, id := range ids {
 		machine, item, _ := strings.Cut(id, ":")
 		fmt.Printf(format+"\n", item, names[machine])
@@ -888,10 +1035,10 @@ func leavingNote(entry api.HistoryEntry, diff api.Diff, names map[string]string)
 	return note
 }
 
-func nothingWaits(machines []api.Machine) string {
+func changeSummary(overview api.Overview) string {
 	var troubled []string
 	behind := 0
-	for _, machine := range machines {
+	for _, machine := range overview.Machines {
 		switch {
 		case len(machine.Problems) > 0:
 			troubled = append(troubled, machine.Name)
@@ -900,20 +1047,28 @@ func nothingWaits(machines []api.Machine) string {
 		}
 	}
 	var notes []string
+	if warning := syncWarning(overview); warning != "" {
+		notes = append(notes, warning)
+	}
 	if len(troubled) > 0 {
 		note := troubled[0] + " needs you"
 		if n := len(troubled); n > 1 {
 			note = strings.Join(troubled[:n-1], ", ") + " and " + troubled[n-1] + " need you"
 		}
-		notes = append(notes, note)
+		notes = append(notes, note+".")
 	}
 	if behind > 0 {
-		notes = append(notes, plural(behind, "1 machine hasn't", "%d machines haven't")+" caught up with the library yet")
+		notes = append(notes, plural(behind, "1 machine hasn't", "%d machines haven't")+" caught up with the library yet.")
 	}
-	if len(notes) == 0 {
-		return "No changes are waiting for review."
+	if len(troubled) > 0 {
+		notes = append(notes, "Run hangar status for details. After fixing a problem, run hangar sync on that machine.")
+	} else if behind > 0 {
+		notes = append(notes, "Run hangar status for details.")
 	}
-	return "Nothing waits, but " + strings.Join(notes, ", and ") + ". hangar status shows where each machine is."
+	if len(overview.Changes) == 0 && len(overview.Machines) > 0 {
+		notes = append(notes, "The saved reports show no changes.")
+	}
+	return strings.Join(notes, "\n")
 }
 
 // ownNames names a tool's own instructions file as the tool does, such as CLAUDE.md, with
@@ -930,8 +1085,7 @@ func ownNames(target api.Target, items []string) []string {
 	return names
 }
 
-func changes(env hangar.Env, d *hangar.Hangar) error {
-	overview := d.Overview()
+func changes(env hangar.Env, overview api.Overview) error {
 	rows := make([]listedRow, 0, len(overview.Changes))
 	for _, change := range overview.Changes {
 		rows = append(rows, listedRow{ID: change.ID, Version: change.Version})
@@ -940,8 +1094,10 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 	if err := os.WriteFile(listedPath(env), data, 0o600); err != nil {
 		return err
 	}
+	if summary := changeSummary(overview); summary != "" {
+		fmt.Println(summary)
+	}
 	if len(overview.Changes) == 0 {
-		fmt.Println(nothingWaits(overview.Machines))
 		return nil
 	}
 	names := machineNames(overview)
@@ -960,6 +1116,12 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 			}
 		}
 		fmt.Printf("%2d  %-34s %s\n", index+1, change.Item, what)
+		if change.Origin == "found" && change.Request == nil {
+			if len(change.LiveOn) > 0 {
+				fmt.Printf("      The last report showed this copy in %s.\n", targetNames(overview, change.LiveOn))
+			}
+			fmt.Printf("      To keep this copy on %s only, run hangar keep %d.\n", names[change.Machine], index+1)
+		}
 		if change.Origin == "found" && change.InLibrary && change.Kind == "instructions" {
 			fmt.Printf("      Accepting puts this text in %s for every tool that reads it. To add it as a separate file, use the dashboard.\n", change.Item)
 		}
@@ -969,7 +1131,7 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 				waits = "have different versions. They show up"
 			}
 			which := ""
-			if len(change.LiveOn) > 0 {
+			if change.Origin != "found" && len(change.LiveOn) > 0 {
 				which = "This is the copy in " + targetNames(overview, change.LiveOn) + ". "
 			}
 			fmt.Printf("      %s%s %s here once you decide on this one.\n", which, targetNames(overview, change.Next), waits)
@@ -982,12 +1144,12 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 		if change.Request != nil {
 			decision := *change.Request
 			if decision == "keep-local" {
-				decision = "keep on that machine"
+				decision = "keep"
 			}
 			fmt.Printf("      Your decision (%s) is on its way to %s.\n", decision, names[change.Machine])
 		}
 	}
-	fmt.Println("\nUse the number or the path with diff, accept, discard and keep. For example: hangar diff 1")
+	fmt.Println("\nUse a number or a unique path with diff, accept, discard or keep. To see the first change, run hangar diff 1.")
 	return nil
 }
 
@@ -998,10 +1160,7 @@ func changes(env hangar.Env, d *hangar.Hangar) error {
 func resolve(env hangar.Env, overview api.Overview, given string) (id, version string, err error) {
 	var number int
 	if _, err := fmt.Sscanf(given, "%d", &number); err == nil && fmt.Sprint(number) == given {
-		var rows []listedRow
-		if data, err := os.ReadFile(listedPath(env)); err == nil {
-			_ = json.Unmarshal(data, &rows)
-		}
+		rows := listedRows(env)
 		if number < 1 || number > len(rows) {
 			return "", "", fmt.Errorf("there is no change %d in the last list. Run hangar changes", number)
 		}
@@ -1041,11 +1200,10 @@ func sameAsListed(given, listed, current string) error {
 }
 
 // resolveAll resolves each change the owner typed, and the versions the numbers name.
-func resolveAll(env hangar.Env, d *hangar.Hangar, given []string) ([]string, map[string]string, error) {
+func resolveAll(env hangar.Env, overview api.Overview, given []string) ([]string, map[string]string, error) {
 	if len(given) == 0 {
 		return nil, nil, errors.New("give at least one change. Run hangar changes to list them")
 	}
-	overview := d.Overview()
 	ids := make([]string, 0, len(given))
 	versions := map[string]string{}
 	for _, one := range given {
@@ -1059,6 +1217,18 @@ func resolveAll(env hangar.Env, d *hangar.Hangar, given []string) ([]string, map
 		}
 	}
 	return ids, versions, nil
+}
+
+func decisionError(err error, given []string) error {
+	if _, stale := errors.AsType[*hangar.StaleChangeError](err); !stale {
+		return err
+	}
+	for _, arg := range given {
+		if _, parseErr := strconv.Atoi(arg); parseErr == nil {
+			return fmt.Errorf("%w\nRun hangar sync, then run hangar changes again before using a number", err)
+		}
+	}
+	return err
 }
 
 func printDiff(out io.Writer, diff api.Diff) {
@@ -1179,22 +1349,43 @@ func targetCommand(d *hangar.Hangar, args []string) error {
 	return errors.New("use: hangar target add <claude|codex|antigravity> <folder> [name]")
 }
 
-func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
-	if err := gitx.CheckVersion(); err != nil {
-		return err
-	}
+func listenDashboard(env hangar.Env, args []string, out, warnings io.Writer) (net.Listener, error) {
 	c := loadConfig(env)
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
-	port := flags.Int("port", c.Port, "port for the dashboard on 127.0.0.1")
+	flags.SetOutput(io.Discard)
+	value := flags.String("port", strconv.Itoa(c.Port), "port for the dashboard on 127.0.0.1")
 	if err := flags.Parse(args); err != nil {
-		return err
+		return nil, fmt.Errorf("%w. Run hangar help serve", err)
 	}
 	if flags.NArg() > 0 {
-		return errors.New("use: hangar serve, or hangar serve --port <port>")
+		return nil, errors.New("use: hangar serve, or hangar serve --port <port>")
 	}
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+	port, err := strconv.Atoi(*value)
+	if err != nil || port < 0 || port > 65535 {
+		return nil, errors.New("--port takes a port from 0 to 65535")
+	}
+	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
-		return fmt.Errorf("couldn't open 127.0.0.1:%d: %w. Is Agent Hangar already running? If it is, run hangar open. Otherwise pick another port with --port <port>", *port, err)
+		return nil, fmt.Errorf("couldn't open 127.0.0.1:%d: %w. Is Agent Hangar already running? If it is, run hangar open. Otherwise pick another port with --port <port>", port, err)
+	}
+	// hangar open reads the port from here, since --port may differ from config.json. The file
+	// stays after serve stops, because a newer serve may have written it, and open checks the
+	// port before it trusts it.
+	addr := listener.Addr().(*net.TCPAddr)
+	if err := os.WriteFile(servePortPath(env), []byte(strconv.Itoa(addr.Port)), 0o600); err != nil {
+		fmt.Fprintf(warnings, "Couldn't save the dashboard port: %v. If hangar open fails, use http://%s on this machine.\n", err, addr)
+		if needsTunnel() {
+			showTunnel(warnings, addr.Port)
+		}
+	}
+	fmt.Fprintf(out, "Agent Hangar is running. Dashboard: http://%s\n", addr)
+	return listener, nil
+}
+
+func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
+	listener, err := listenDashboard(env, args, os.Stdout, os.Stderr)
+	if err != nil {
+		return err
 	}
 	s := newServer(env, d, web.Assets())
 	// systemd and launchd stop the program with SIGTERM. Letting the loop finish its sync
@@ -1214,12 +1405,6 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 		defer cancel()
 		_ = httpServer.Shutdown(shutdown)
 	}()
-	// hangar open reads the port from here, since --port may differ from config.json. The file
-	// stays after serve stops, because a newer serve may have written it, and open checks the
-	// port before it trusts it.
-	listening := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-	_ = os.WriteFile(servePortPath(env), []byte(listening), 0o600)
-	fmt.Printf("Agent Hangar is running. Dashboard: http://127.0.0.1:%s\n", listening)
 	if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -1242,18 +1427,35 @@ func removeOwnFiles(env hangar.Env) {
 // dashboardPort is the port of this machine's running hangar serve, after it checks that the
 // program on the port is Agent Hangar for this machine and not another web server.
 func dashboardPort(env hangar.Env, d *hangar.Hangar) (int, error) {
-	ports := []int{loadConfig(env).Port}
+	port := loadConfig(env).Port
+	tried := fmt.Sprintf("127.0.0.1:%d", port)
 	if data, err := os.ReadFile(servePortPath(env)); err == nil {
-		if served, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && served != ports[0] {
-			ports = append([]int{served}, ports...)
+		served, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err == nil && served > 0 && served <= 65535 && served != port {
+			if answers(served, d.MachineID()) {
+				return served, nil
+			}
+			tried = fmt.Sprintf("127.0.0.1:%d or %s", served, tried)
 		}
 	}
-	for _, port := range ports {
-		if answers(port, d.MachineID()) {
-			return port, nil
-		}
+	if answers(port, d.MachineID()) {
+		return port, nil
 	}
-	return 0, fmt.Errorf("Agent Hangar isn't running on this machine at 127.0.0.1:%d. Start it with hangar serve in a terminal, or in the background with hangar service install", ports[len(ports)-1])
+	return 0, fmt.Errorf("this machine's dashboard didn't answer at %s. %s", tried, startSteps(runtime.GOOS))
+}
+
+func startSteps(platform string) string {
+	steps := "Run hangar serve and leave that terminal open.\n" +
+		"Run hangar open in another terminal on this machine. Over SSH, it prints the tunnel command.\n" +
+		"For background sync instead, run hangar service install"
+	switch platform {
+	case "darwin":
+		return steps + " in Terminal on the Mac's desktop."
+	case "windows":
+		return steps + " in your own Windows terminal. If it doesn't start now, sign out and back in."
+	default:
+		return steps + "."
+	}
 }
 
 // answers reports whether Agent Hangar for the machine with this ID answers on the port.
@@ -1284,15 +1486,25 @@ func awaitDashboard(env hangar.Env, d *hangar.Hangar) error {
 	return nil
 }
 
+func needsTunnel() bool {
+	return os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_CLIENT") != "" || os.Getenv("SSH_TTY") != "" ||
+		runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == ""
+}
+
+func showTunnel(out io.Writer, port int) {
+	fmt.Fprintf(out, "On your computer, replace HOST with this machine's SSH address and run:\n  ssh -L 14747:127.0.0.1:%d -N HOST\n", port)
+	fmt.Fprintln(out, "Keep that terminal open and visit http://127.0.0.1:14747 on your computer.")
+}
+
 func open(env hangar.Env, d *hangar.Hangar) error {
 	port, err := dashboardPort(env, d)
 	if err != nil {
 		return err
 	}
 	address := fmt.Sprintf("http://127.0.0.1:%d", port)
-	// xdg-open starts even with no display, then fails after Start returns.
-	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
-		fmt.Printf("The dashboard is at %s, on this machine only, and this terminal has no display. If your computer runs Agent Hangar, run hangar open there, because every dashboard shows every machine's changes. Otherwise, run ssh -L 14747:127.0.0.1:%d <this machine> on your computer and visit http://127.0.0.1:14747, or run hangar share to open it from another device.\n", address, port)
+	if needsTunnel() {
+		fmt.Printf("The dashboard is at %s, on this machine only.\n", address)
+		showTunnel(os.Stdout, port)
 		return nil
 	}
 	var command *exec.Cmd
@@ -1308,7 +1520,7 @@ func open(env hangar.Env, d *hangar.Hangar) error {
 		fmt.Println("Open this address in a browser: " + address)
 		return nil
 	}
-	fmt.Println("Opened " + address + ". If no browser opened, visit that address on this machine.")
+	fmt.Println("If the browser doesn't open, visit " + address + " on this machine.")
 	return nil
 }
 

@@ -325,6 +325,13 @@ func (d *Hangar) OfferAgain(machine, item string) error {
 	return err
 }
 
+// StaleChangeError means a change moved on or stopped waiting before a decision.
+type StaleChangeError struct{ error }
+
+func staleChange(format string, args ...any) error {
+	return &StaleChangeError{fmt.Errorf(format, args...)}
+}
+
 // decide runs one decision per change id. A change on this machine is handled now. A
 // change on another machine is sent to it, and that machine carries it out at its next sync.
 // Every change is checked before any is decided, so a refusal leaves them all waiting.
@@ -377,9 +384,9 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 		them = "them"
 	}
 	if len(newer) == len(ids) {
-		return fmt.Errorf("%s changed after you opened %s, so nothing was decided", names, them)
+		return staleChange("%s changed after you opened %s, so nothing was decided", names, them)
 	}
-	return fmt.Errorf("%s changed after you opened %s, so this decision wasn't sent for %s. The rest were decided", names, them, them)
+	return staleChange("%s changed after you opened %s, so this decision wasn't sent for %s. The rest were decided", names, them, them)
 }
 
 // decideEach checks each change, and with check false decides each one on this machine. A
@@ -397,7 +404,7 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 			state, known := d.readState(machine)
 			p, waiting := findPending(state.Pending, item)
 			if !known || !waiting {
-				return fmt.Errorf("%s is no longer waiting on that machine", item)
+				return staleChange("%s is no longer waiting on that machine", item)
 			}
 			// An older Agent Hangar reports no version for a held change, and then the
 			// decision could land on whatever the file holds when that machine carries it out.
@@ -415,7 +422,7 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 				return err
 			}
 			if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
-				return fmt.Errorf("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
+				return staleChange("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
 			}
 			sends[id] = request{Action: action, Item: item, Version: p.Version}
 			continue
@@ -426,10 +433,10 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 		}
 		p, waiting := findPending(s.State.Pending, item)
 		if !waiting {
-			return fmt.Errorf("%s is no longer waiting on this machine", item)
+			return staleChange("%s is no longer waiting on this machine", item)
 		}
 		if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
-			return fmt.Errorf("%s changed after you opened it. Look at it again, then decide", item)
+			return staleChange("%s changed after you opened it. Look at it again, then decide", item)
 		}
 		switch {
 		case check:
@@ -593,15 +600,15 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 	}
 	switch {
 	case !waiting:
-		return "", fmt.Errorf("%s is no longer waiting. It may have been accepted or discarded already", item)
+		return "", staleChange("%s is no longer waiting. It may have been accepted or discarded already", item)
 	case p.Held:
 		return "", fmt.Errorf("%s can't be accepted: %s", item, firstFailure(p))
 	case source == "":
 		return "", fmt.Errorf("%s hasn't been uploaded by %s yet. Try again after its next sync", item, from)
 	case version != "" && offered != p.Version:
-		return "", fmt.Errorf("%s changed on %s after you opened it. Look at it again, then accept", item, from)
+		return "", staleChange("%s changed on %s after you opened it. Look at it again, then accept", item, from)
 	case version != "" && d.rev(base+":"+item) != library:
-		return "", fmt.Errorf("the library's copy of %s changed after you opened it, so the diff you read is out of date. Look at it again, then accept", item)
+		return "", staleChange("the library's copy of %s changed after you opened it, so the diff you read is out of date. Look at it again, then accept", item)
 	}
 	// The report and the upload are two refs. Copy only the content the report describes.
 	if uploaded := d.rev(source + ":" + item); uploaded != p.Version && (uploaded != "" || p.Version != "deleted") {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -42,13 +43,19 @@ func TestANumberRefusesARowThatChangedSinceTheList(t *testing.T) {
 	edit(`{"model":"shown"}`)
 	must("sync")
 	must("changes")
+	if err := run([]string{"keep", "1"}); err == nil || !strings.Contains(err.Error(), "can't stay on one machine") || strings.Contains(err.Error(), "hangar sync") {
+		t.Errorf("an ineligible change doesn't need a fresh list: %v", err)
+	}
 
 	// Until the next sync, diff 1 shows what that sync saw, which is the row the list showed.
 	edit(`{"model":"never shown, and longer"}`)
 	must("diff", "1")
+	if err := run([]string{"discard", "1"}); err == nil || !strings.Contains(err.Error(), "hangar sync") || !strings.Contains(err.Error(), "hangar changes again") {
+		t.Fatalf("an edit since the last sync needs a fresh list: %v", err)
+	}
 	must("sync")
-	if err := run([]string{"discard", "1"}); err == nil {
-		t.Fatal("discard 1 acted on content the list never showed")
+	if err := run([]string{"discard", "1"}); err == nil || !strings.Contains(err.Error(), "hangar changes again") {
+		t.Fatalf("a newer report needs a fresh list: %v", err)
 	}
 	data, _ := os.ReadFile(filepath.Join(root, "hangar", "library", "settings", "claude.json"))
 	if string(data) != `{"model":"never shown, and longer"}` {

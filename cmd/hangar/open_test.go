@@ -16,12 +16,40 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/server"
 )
 
-func TestOpenFindsThisMachinesDashboardAndNothingElse(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("HOME decides the home folder only outside Windows")
+func TestServePublishesTheAssignedPort(t *testing.T) {
+	t.Setenv("SSH_TTY", "/dev/pts/9")
+	for _, blocked := range []bool{false, true} {
+		env := hangar.Env{Dir: t.TempDir()}
+		if blocked {
+			if err := os.Mkdir(servePortPath(env), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out, warnings strings.Builder
+		listener, err := listenDashboard(env, []string{"--port", "0"}, &out, &warnings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := listener.Addr().(*net.TCPAddr)
+		listener.Close()
+		url := "http://" + addr.String()
+		if addr.Port == 0 || !addr.IP.IsLoopback() || !strings.Contains(out.String(), url) {
+			t.Errorf("expected the bound address %s, got %q", url, out.String())
+		}
+		if blocked {
+			if !strings.Contains(warnings.String(), "hangar open") || !strings.Contains(warnings.String(), url) || !strings.Contains(warnings.String(), "ssh -L 14747:"+addr.String()) {
+				t.Errorf("missing warning and address: %q", warnings.String())
+			}
+		} else if data, err := os.ReadFile(servePortPath(env)); err != nil || string(data) != fmt.Sprint(addr.Port) || warnings.Len() != 0 {
+			t.Errorf("saved port %q, error %v, warnings %q", data, err, warnings.String())
+		}
 	}
+}
+
+func TestOpenFindsThisMachinesDashboardAndNothingElse(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", filepath.Join(root, "home"))
+	t.Setenv("USERPROFILE", filepath.Join(root, "home"))
 	t.Setenv("HANGAR_DIR", filepath.Join(root, "hangar"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	remote := filepath.Join(root, "remote.git")
@@ -39,6 +67,11 @@ func TestOpenFindsThisMachinesDashboardAndNothingElse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, value := range []string{"-1", "65536", "abc"} {
+		if err := run([]string{"serve", "--port", value}); err == nil || !strings.Contains(err.Error(), "0 to 65535") {
+			t.Errorf("serve --port %s: %v", value, err)
+		}
+	}
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "{}") }))
 	defer other.Close()
 	ours := httptest.NewServer(server.New(d, nil, nil, nil).Handler())
@@ -46,37 +79,46 @@ func TestOpenFindsThisMachinesDashboardAndNothingElse(t *testing.T) {
 	closed, _ := net.Listen("tcp", "127.0.0.1:0")
 	closed.Close()
 	port := func(address string) string { return address[strings.LastIndex(address, ":")+1:] }
-	// No browser opener on PATH, so a successful open prints the address instead.
+	// SSH can have a display, even when the browser belongs on another computer.
 	t.Setenv("PATH", t.TempDir())
+	t.Setenv("SSH_CONNECTION", "192.0.2.1 10000 192.0.2.2 22")
+	t.Setenv("DISPLAY", ":1")
 
 	write(t, configPath(env), `{"port": `+port(other.URL)+`}`)
-	if err := run([]string{"open"}); err == nil {
-		t.Error("another web server on the configured port isn't Agent Hangar")
+	write(t, servePortPath(env), port(closed.Addr().String()))
+	if err := run([]string{"open"}); err == nil || !strings.Contains(err.Error(), port(other.URL)) ||
+		!strings.Contains(err.Error(), port(closed.Addr().String())) || !strings.Contains(err.Error(), "hangar serve") {
+		t.Errorf("open should name both failed ports and how to start the dashboard: %v", err)
+	}
+	write(t, configPath(env), `{"port": `+port(ours.URL)+`}`)
+	if got, err := dashboardPort(env, d); err != nil || fmt.Sprint(got) != port(ours.URL) {
+		t.Errorf("open should fall back to the configured port: %d %v", got, err)
 	}
 	write(t, configPath(env), `{"port": `+port(closed.Addr().String())+`}`)
 	write(t, servePortPath(env), port(ours.URL))
-	if err := run([]string{"open"}); err != nil {
-		t.Errorf("open should find hangar serve --port %s: %v", port(ours.URL), err)
-	}
 
-	// With no display, such as over ssh, open names the address and how to reach it.
-	if runtime.GOOS != "linux" {
-		return
+	checkTunnel := func() {
+		t.Helper()
+		out, err := os.CreateTemp(root, "out")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Close()
+		stdout := os.Stdout
+		os.Stdout = out
+		defer func() { os.Stdout = stdout }()
+		err = run([]string{"open"})
+		text, _ := os.ReadFile(out.Name())
+		if err != nil || !strings.Contains(string(text), "127.0.0.1:"+port(ours.URL)+", on this machine only") || !strings.Contains(string(text), "ssh -L 14747:127.0.0.1:"+port(ours.URL)) {
+			t.Errorf("open should forward the running dashboard's port: %v\n%s", err, text)
+		}
 	}
-	t.Setenv("DISPLAY", "")
-	t.Setenv("WAYLAND_DISPLAY", "")
-	out, err := os.CreateTemp(root, "out")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer out.Close()
-	stdout := os.Stdout
-	os.Stdout = out
-	err = run([]string{"open"})
-	os.Stdout = stdout
-	text, _ := os.ReadFile(out.Name())
-	if err != nil || !strings.Contains(string(text), "127.0.0.1:"+port(ours.URL)+", on this machine only") || !strings.Contains(string(text), "ssh -L") {
-		t.Errorf("open with no display should give the address and how to reach it: %v\n%s", err, text)
+	checkTunnel()
+	if runtime.GOOS == "linux" {
+		for _, key := range []string{"SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT", "DISPLAY", "WAYLAND_DISPLAY"} {
+			t.Setenv(key, "")
+		}
+		checkTunnel()
 	}
 }
 

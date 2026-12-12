@@ -53,12 +53,12 @@ func plistPath(home string) string {
 }
 
 // Install sets the background program up to run exe and starts it. It returns a sentence
-// saying what it did.
-func Install(home, exe string) (string, error) {
+// saying what it did, and whether it started the program now.
+func Install(home, exe string) (message string, started bool, err error) {
 	switch runtime.GOOS {
 	case "linux":
 		if _, err := exec.LookPath("systemctl"); err != nil {
-			return "", errors.New("this machine has no systemd, so Agent Hangar can't start itself. Run hangar serve from whatever starts your programs at login")
+			return "", false, errors.New("this machine has no systemd, so Agent Hangar can't start itself. Run hangar serve from whatever starts your programs at login")
 		}
 		unit := "[Unit]\nDescription=Agent Hangar keeps agent setups in step across machines\n\n" +
 			"[Service]\nExecStart=\"" + exe + "\" serve\nRestart=on-failure\nRestartSec=10\n" +
@@ -66,7 +66,7 @@ func Install(home, exe string) (string, error) {
 		path := unitPath(home)
 		_, before := os.Lstat(path)
 		if err := writeFile(path, unit); err != nil {
-			return "", err
+			return "", false, err
 		}
 		// Uninstall treats a unit file as a service it must stop. An older unit
 		// may still be running, but a new one hasn't started yet.
@@ -77,16 +77,16 @@ func Install(home, exe string) (string, error) {
 		}
 		if err := run("systemctl", "--user", "daemon-reload"); err != nil {
 			removeNewUnit()
-			return "", fmt.Errorf("couldn't reach this user's systemd from this shell: %w. Start hangar serve from whatever starts your programs, or run hangar service install from a login session as this user. On a server nobody logs in to, run loginctl enable-linger before that", err)
+			return "", false, fmt.Errorf("couldn't reach this user's systemd from this shell: %w. Start hangar serve from whatever starts your programs, or run hangar service install from a login session as this user. On a server nobody logs in to, run loginctl enable-linger before that", err)
 		}
 		if err := run("systemctl", "--user", "enable", "hangar.service"); err != nil {
 			removeNewUnit()
-			return "", fmt.Errorf("couldn't enable the Agent Hangar service: %w", err)
+			return "", false, fmt.Errorf("couldn't enable the Agent Hangar service: %w", err)
 		}
 		if err := run("systemctl", "--user", "restart", "hangar.service"); err != nil {
-			return "", fmt.Errorf("couldn't start the Agent Hangar service: %w", err)
+			return "", false, fmt.Errorf("couldn't start the Agent Hangar service: %w", err)
 		}
-		return "Agent Hangar now runs in the background and starts when you log in. On a server you never log in to, also run: loginctl enable-linger", nil
+		return "Agent Hangar now runs in the background and starts when you log in. On a server you never log in to, also run: loginctl enable-linger", true, nil
 	case "darwin":
 		plist := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -100,34 +100,35 @@ func Install(home, exe string) (string, error) {
 </dict></plist>
 `
 		if err := writeFile(plistPath(home), plist); err != nil {
-			return "", err
+			return "", false, err
 		}
 		domain := fmt.Sprintf("gui/%d", os.Getuid())
 		_ = run("launchctl", "bootout", domain+"/"+label)
 		if err := run("launchctl", "bootstrap", domain, plistPath(home)); err != nil {
-			return "", fmt.Errorf("couldn't start Agent Hangar now: %w. It starts the next time you log in at this Mac's desktop. To start it now, run hangar service install in a terminal on the desktop", err)
+			return "", false, fmt.Errorf("couldn't start Agent Hangar now: %w. It starts the next time you log in at this Mac's desktop. To start it now, run hangar service install in a terminal on the desktop", err)
 		}
-		return "Agent Hangar now runs in the background and starts when you log in.", nil
+		return "Agent Hangar now runs in the background and starts when you log in.", true, nil
 	case "windows":
 		// At login, conhost --headless runs the console program with no window. A Run entry
 		// needs no administrator rights, unlike a logon task.
 		command := `conhost.exe --headless "` + exe + `" serve`
 		if err := run("reg", "add", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Agent Hangar", "/t", "REG_SZ", "/d", command, "/f"); err != nil {
-			return "", fmt.Errorf("couldn't add Agent Hangar to the programs that start at login: %w", err)
+			return "", false, fmt.Errorf("couldn't add Agent Hangar to the programs that start at login: %w", err)
+		}
+		// A copy started here would stop when this shell closes, so a copy that runs already is
+		// left running rather than replaced by one that won't last.
+		if !outlives(exe) {
+			return "Agent Hangar starts when you log in. The program that ran this command may stop what it starts when it closes, so nothing was started or stopped now. To start Agent Hangar now, run hangar service install in a terminal of your own.", false, nil
 		}
 		// As systemd and launchd restart it, a program already running gives way, so the new
 		// one gets the port, and no older copy keeps syncing.
 		stopOthers()
-		kept, err := startNow(exe)
-		if err != nil {
-			return "", fmt.Errorf("Agent Hangar will start at your next login, but couldn't be started now: %w", err)
+		if err := startNow(exe); err != nil {
+			return "", false, fmt.Errorf("Agent Hangar will start at your next login, but couldn't be started now: %w", err)
 		}
-		if !kept {
-			return "Agent Hangar runs now, but the program that ran this command may stop it when it closes. It starts again when you log in. To keep it running until then, run hangar service install in a terminal of your own.", nil
-		}
-		return "Agent Hangar now runs in the background and starts when you log in.", nil
+		return "Agent Hangar now runs in the background and starts when you log in.", true, nil
 	}
-	return "", fmt.Errorf("Agent Hangar can't start itself on %s. Run hangar serve yourself", runtime.GOOS)
+	return "", false, fmt.Errorf("Agent Hangar can't start itself on %s. Run hangar serve yourself", runtime.GOOS)
 }
 
 // Installed reports whether Install set the background program up for this home folder.

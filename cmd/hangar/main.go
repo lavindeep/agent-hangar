@@ -455,12 +455,14 @@ func run(args []string) error {
 		return uninstall(env, d)
 	case "service":
 		if len(rest) == 1 && rest[0] == "install" {
-			message, err := service.Install(env.Home, env.Exe)
+			message, started, err := service.Install(env.Home, env.Exe)
 			if err != nil {
 				return err
 			}
-			if err := awaitDashboard(env, d); err != nil {
-				return fmt.Errorf("Agent Hangar starts when you log in, but isn't running now: %w", err)
+			if started {
+				if err := awaitDashboard(env, d); err != nil {
+					return fmt.Errorf("Agent Hangar starts when you log in, but isn't running now: %w", err)
+				}
 			}
 			fmt.Println(message)
 			return nil
@@ -540,8 +542,8 @@ func initMachine(env hangar.Env, args []string) error {
 		fmt.Println("Agent Hangar isn't running in the background. Start it with hangar serve in a terminal, or in the background with hangar service install.")
 		return nil
 	}
-	message, err := service.Install(env.Home, env.Exe)
-	if err == nil {
+	message, started, err := service.Install(env.Home, env.Exe)
+	if err == nil && started {
 		err = awaitDashboard(env, d)
 	}
 	if err != nil {
@@ -549,7 +551,9 @@ func initMachine(env hangar.Env, args []string) error {
 		return nil
 	}
 	fmt.Println(message)
-	fmt.Println("Open the dashboard with: hangar open")
+	if started {
+		fmt.Println("Open the dashboard with: hangar open")
+	}
 	return nil
 }
 

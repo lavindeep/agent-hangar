@@ -65,13 +65,13 @@ func TestFailedFirstInstallDoesNotLeaveAServiceToStop(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			home := t.TempDir()
 			fake(t, "systemctl", `[ "$2" != `+step+` ]`)
-			if _, err := Install(home, "/bin/hangar"); err == nil || Installed(home) {
+			if _, _, err := Install(home, "/bin/hangar"); err == nil || Installed(home) {
 				t.Fatalf("failed %s left a service to stop: %v", step, err)
 			}
 			if err := writeFile(unitPath(home), "installed"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := Install(home, "/bin/hangar"); err == nil || !Installed(home) {
+			if _, _, err := Install(home, "/bin/hangar"); err == nil || !Installed(home) {
 				t.Fatalf("failed %s forgot an existing service: %v", step, err)
 			}
 		})

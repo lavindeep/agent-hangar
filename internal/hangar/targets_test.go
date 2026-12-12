@@ -124,3 +124,60 @@ func TestKeptInstructionsBehindALinkKeepTheirNameBesideAnotherToolsCopy(t *testi
 		}
 	}
 }
+
+func TestFolderAtFilePathDoesNotOfferADeletion(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	const item = "agents/rev.md"
+	id := ChangeID(a.MachineID(), item)
+	write(t, a.libraryPath(item), "Review once.\n")
+	a.sync()
+	a.must(a.Accept([]string{id}, nil))
+
+	// An older client could offer a folder containing only clutter as an empty tree.
+	b := w.machine("beta", map[string]string{".claude/" + item + "/.DS_Store": "local", ".claude/CLAUDE.md/notes.md": "notes"})
+	if changes := b.changes(); len(changes) != 0 {
+		t.Fatalf("treated a folder as a replacement file: %+v", changes)
+	}
+	if b.read(".claude/"+item+"/.DS_Store") != "local" || b.read(".claude/CLAUDE.md/notes.md") != "notes" {
+		t.Fatal("changed a folder in the tool")
+	}
+	if len(b.sync().Problems) != 2 {
+		t.Fatal("both folders should be named on the machine")
+	}
+	write(t, a.libraryPath(item), "Review twice.\n")
+	a.sync()
+	if c := a.changes()[id]; c.ID == "" || slices.Contains(c.Reaches, b.MachineID()) {
+		t.Fatalf("promised an edit to a blocked tool: %+v", c)
+	}
+	if a.rev("HEAD:"+item) == "" {
+		t.Fatal("lost the library copy")
+	}
+}
+
+func TestOlderFoundReportCannotRemoveAnAgent(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	const item = "agents/rev.md"
+	write(t, a.libraryPath(item), "Read the diff.\n")
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	b.must(os.Remove(b.libraryPath(item)))
+	b.sync()
+	var old machineState
+	b.must(readJSON(b.statePath(), &old))
+	old.Version = 1
+	old.Pending[0].Origin = "found"
+	l := b.readLocal()
+	b.must(b.report(survey{State: old, Snapshot: old.Snapshot}, &l))
+	a.sync()
+	id := ChangeID(b.MachineID(), item)
+	head := a.head()
+	if _, ok := a.changes()[id]; ok {
+		t.Error("offered a deletion as a found file")
+	}
+	if err := a.Accept([]string{id}, nil); err == nil || head != a.head() {
+		t.Fatalf("allowed an old found-file report to delete the shared file: %v", err)
+	}
+}

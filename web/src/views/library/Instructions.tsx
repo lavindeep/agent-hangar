@@ -83,8 +83,9 @@ export function Instructions() {
     const { target, file, before } = row;
     const changed = file !== before;
     const behind = file !== (target.instructions ?? "");
-    const special = changed || behind || file !== planned.default || !file || !available(file) || !!planned.target[target.id];
-    return { ...row, label: targetLabel(target.id, hangar), changed, behind, special };
+    const own = (target.own ?? target.kept).some((item) => item.startsWith("instructions/"));
+    const special = own || changed || behind || file !== planned.default || !file || !available(file) || !!planned.target[target.id];
+    return { ...row, label: targetLabel(target.id, hangar), changed, behind, own, special };
   });
   const exceptions = results.filter((row) => row.special);
   const defaults = results.filter((row) => !row.special);
@@ -223,7 +224,7 @@ export function Instructions() {
                 )}
               </div>
               <ul className="divide-y divide-line text-sm">
-                {visible.map(({ target, label, file, tool, local, before, changed, behind, affected }) => (
+                {visible.map(({ target, label, file, tool, local, before, changed, behind, own, affected }) => (
                   <li key={target.id} className="grid gap-x-3 py-2 sm:grid-cols-2 sm:items-baseline">
                     <p>{label}</p>
                     {file === null ? (
@@ -234,6 +235,11 @@ export function Instructions() {
                           {!draft && <Button size="sm" className="mt-1" aria-label={`Fix ${label}`} onClick={() => start(`target:${target.id}`)}>Fix</Button>}
                         </div>
                       )
+                    ) : own ? (
+                      <div>
+                        <p>Uses its own instructions</p>
+                        <p className="text-muted">{file ? `Rule assigns ${file}` : "No shared file assigned"}</p>
+                      </div>
                     ) : (
                       <div>
                         <p className={cx(changed && "font-semibold", (!file || !available(file)) && "text-warn")}>

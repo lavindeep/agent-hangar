@@ -177,6 +177,7 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 	comparisons := map[string]string{}
 	copies := map[string]int{}
 	skipped := map[string]string{}
+	notesOnly := map[string]bool{}
 	for index, state := range states {
 		if own != nil && state.ID == d.id.ID {
 			state = own.State
@@ -217,7 +218,7 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 		originErr = fmt.Errorf("couldn't read %s: %w. Run hangar sync to refresh it", originRef, originErr)
 	}
 	var versions map[string]string
-	for _, state := range states {
+	for i, state := range states {
 		if len(state.Pending) == 0 {
 			continue
 		}
@@ -235,7 +236,7 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 				return false
 			}
 			if strings.HasPrefix(p.Item, "skills/") {
-				return p.Origin == "edit" && versions[p.Item+"/SKILL.md"] != ""
+				return p.Origin == "edit"
 			}
 			return state.Version < 2
 		}) {
@@ -254,6 +255,11 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 			reportErr = errors.Join(reportErr, err)
 		}
 		for _, p := range state.Pending {
+			// Older machines could report an empty folder as a deleted file.
+			if p.Origin == "found" && p.Version == "deleted" {
+				out.Machines[i].Problems = append(out.Machines[i].Problems, fmt.Sprintf("Check the local copy of %s on %s. Update Agent Hangar there and run hangar sync.", p.Item, state.Name))
+				continue
+			}
 			current := versions[p.Item]
 			reported := p.Item + "@" + p.Version
 			p.restoreOfferMode(state.Version, snapshot[p.Item])
@@ -268,6 +274,11 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 			}
 			if originErr == nil {
 				p.InLibrary = current != ""
+				// The folder may hold notes after the owner removes the skill.
+				// Keep its tree for the diff, but it can't replace a tool's own skill.
+				if p.Origin == "found" && strings.HasPrefix(p.Item, "skills/") {
+					p.InLibrary = versions[p.Item+"/SKILL.md"] != ""
+				}
 				// A snapshot that skipped local entries can match the library even
 				// though the machine still has its own copy after sync.
 				if !p.Held && !p.Incomplete && !unverified && requests[reported] == "" {
@@ -295,7 +306,12 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 			// Compare the reported tree with the library the owner sees now.
 			if kind == "skill" && p.Origin == "edit" && !p.Held && p.Version != "deleted" {
 				entry := p.Item + "/SKILL.md"
-				change.RemovesSkill = versions[entry] != "" && snapshot[p.Item] == p.Version && snapshot[entry] == ""
+				if snapshot[p.Item] == p.Version && snapshot[entry] == "" {
+					change.RemovesSkill = versions[entry] != ""
+					if !change.RemovesSkill {
+						notesOnly[change.ID] = true
+					}
+				}
 			}
 			// The accepted version moved on after this machine made its edit.
 			if p.Origin == "edit" && originErr == nil && current != p.Base {
@@ -318,7 +334,7 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 			out.Changes = append(out.Changes, change)
 		}
 	}
-	previewDelivery(&out, lib.Manifest)
+	previewDelivery(&out, lib.Manifest, notesOnly)
 	for i := range out.Changes {
 		c := &out.Changes[i]
 		// Keep the file versions first for diffs and matching copies. A
@@ -339,11 +355,26 @@ func (d *Hangar) overviewAt(head string, own *survey) (api.Overview, error) {
 	return out, errors.Join(reportErr, originErr, acceptedErr, libraryErr, historyErr)
 }
 
-// A machine's own file blocks only the tool reading it. An edit in its
-// library clone blocks updates for every tool there, but not removal of
-// managed links. Keep each remote target for review even when Reaches
-// summarizes several targets as one machine.
-func previewDelivery(out *api.Overview, m manifest.Manifest) {
+// Like advance, protect the draft's files while allowing edits to the rest
+// of an existing skill. A new or deleted skill stays together.
+func reachesDraft(change, draft *api.Change) bool {
+	if !draft.Held && draft.Version == change.Version {
+		return true
+	}
+	if change.Kind != "skill" || !change.InLibrary || draft.RemovesSkill ||
+		strings.HasPrefix(draft.Version, "deleted:") || len(draft.Files) == 0 {
+		return false
+	}
+	edited := make(map[string]bool, len(draft.Files))
+	for _, file := range draft.Files {
+		edited[file.Path] = true
+	}
+	return slices.ContainsFunc(change.Files, func(f api.FileChange) bool { return !edited[f.Path] })
+}
+
+// Keep each remote target for review even when Reaches summarizes several
+// targets as one machine.
+func previewDelivery(out *api.Overview, m manifest.Manifest, notesOnly map[string]bool) {
 	pending := make(map[string]*api.Change, len(out.Changes))
 	for i := range out.Changes {
 		c := &out.Changes[i]
@@ -352,6 +383,9 @@ func previewDelivery(out *api.Overview, m manifest.Manifest) {
 	for i := range out.Changes {
 		c := &out.Changes[i]
 		c.Reaches, c.LocalTargets, c.Unassigned, c.ReceivingTargets = []string{}, []string{}, nil, nil
+		if notesOnly[c.ID] {
+			continue
+		}
 		deleting := c.RemovesSkill || strings.HasPrefix(c.Version, "deleted:")
 		linked := c.Kind != "settings" && c.Kind != "manifest"
 		removing := deleting && linked
@@ -384,7 +418,7 @@ func previewDelivery(out *api.Overview, m manifest.Manifest) {
 			}
 			other := pending[ChangeID(machine.ID, c.Item)]
 			edited := other != nil && other.Origin == "edit"
-			if linked && !here && !removing && edited && (other.Held || other.Version != c.Version) {
+			if linked && !here && !removing && edited && !reachesDraft(c, other) {
 				continue
 			}
 			before := len(c.ReceivingTargets)
@@ -731,7 +765,26 @@ func (d *Hangar) HistoryDiff(commit string) (api.Diff, error) {
 		parent = "4b825dc642cb6eb9a060e54bf8d69288fbee4904" // git's empty tree
 	}
 	diff, err := d.diff(parent, full, "")
-	if err == nil && len(diff.Files) == 1 && diff.Files[0].Path == manifest.File {
+	if err != nil {
+		return diff, err
+	}
+	// Restoring SKILL.md can make an existing folder a skill again. Its
+	// reversal removes the entry point without archiving a whole folder.
+	var before map[string]string
+	for i, file := range diff.Files {
+		item := itemOf(file.Path)
+		if file.Status != "added" || file.Path != item+"/SKILL.md" {
+			continue
+		}
+		if before == nil {
+			before, err = d.itemVersions(parent)
+			if err != nil {
+				return diff, err
+			}
+		}
+		diff.Files[i].ExistingFolder = before[item] != ""
+	}
+	if len(diff.Files) == 1 && diff.Files[0].Path == manifest.File {
 		from, to := parent+":"+manifest.File, full+":"+manifest.File
 		files, err := d.repo.Blobs([]string{from, to})
 		if err != nil {
@@ -741,7 +794,7 @@ func (d *Hangar) HistoryDiff(commit string) (api.Diff, error) {
 			diff.Instructions, diff.AdditionalRules = &rules[0], rules[1:]
 		}
 	}
-	return diff, err
+	return diff, nil
 }
 
 // Read both versions. A patch may leave out the section heading that identifies a rule.

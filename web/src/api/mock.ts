@@ -1165,6 +1165,14 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
     if (source) {
       checks.push({ name: "import", ok: false, detail: `Imported from ${source.url} at commit ${source.commit}. Someone else wrote it, so it waits for you in auto mode too.` });
     }
+    // Instructions need a rule first. Only Claude Code receives subagents.
+    const recipients = state.machines.flatMap((machine) => {
+      if (machine.self || kind === "instructions") return [];
+      const targets = machine.targets.filter((target) => (kind !== "agent" || target.tool === "claude") &&
+        !target.own?.includes(item) && !target.blockedItems?.includes(item) &&
+        !target.blockedDirs?.includes(kind === "agent" ? "agents" : "skills"));
+      return targets.length ? [{ machine: machine.id, targets }] : [];
+    });
     state.changes.push({
       id,
       machine: state.self,
@@ -1180,9 +1188,9 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
       checks,
       liveOn: [],
       next: [],
-      // A new instructions file reaches nobody until someone assigns it.
       localTargets: [],
-      reaches: kind === "instructions" ? [] : state.machines.filter((machine) => machine.id !== state.self).map((machine) => machine.id),
+      reaches: recipients.map(({ machine }) => machine),
+      receivingTargets: recipients.flatMap(({ targets }) => targets.map(({ id }) => id)),
       request: null,
       version: commitId(),
     });

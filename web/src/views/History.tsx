@@ -137,7 +137,7 @@ function addedItems(entry: HistoryEntry, { files }: Diff) {
   const added = new Set(files.filter((file) => file.status === "added").map((file) => file.path));
   const leaves =
     items.length > 0 &&
-    files.every((file) => file.status === "added" || file.path === "hangar.toml") &&
+    files.every((file) => (file.status === "added" && !file.existingFolder) || file.path === "hangar.toml") &&
     items.every((item) => !item.startsWith("settings/") && added.has(item.startsWith("skills/") ? `${item}/SKILL.md` : item));
   if (!leaves) return null;
   const reassigns = files.some((file) => file.path === "hangar.toml") && items.some((item) => item.startsWith("instructions/"));
@@ -499,7 +499,8 @@ function ReverseFile({ file }: { file: DiffFile }) {
   return (
     <div className="space-y-1 text-sm">
       <p className="font-medium text-fg">{file.path}</p>
-      {file.status === "added" ? <p>Remove this file from the library.</p>
+      {file.status === "added" && file.existingFolder ? <p>Remove SKILL.md. Tools stop using this skill. The other files stay in the library.</p>
+        : file.status === "added" ? <p>Remove this file from the library.</p>
         : file.status === "deleted" ? <p>Restore this file to the library.</p>
         : file.binary ? <p>Restore the previous binary file.</p>
         : <ReverseLines patch={file.patch} />}

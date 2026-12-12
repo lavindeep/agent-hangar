@@ -76,7 +76,7 @@ export interface Target {
   agents: string[];
   /** Library folders where Hangar can't change any links for this target. */
   blockedDirs?: ("instructions" | "skills" | "agents")[];
-  /** Individual library paths whose links the owner controls. */
+  /** Paths where Hangar can't replace the tool's file or link. */
   blockedItems?: string[];
   /**
    * Library paths of the items this target reads a copy of its own of: one that waits for a
@@ -241,6 +241,8 @@ export interface Diff {
 }
 
 export interface DiffFile {
+  /** SKILL.md was added to a folder that already contained other files. */
+  existingFolder?: boolean;
   path: string;
   status: FileStatus;
   binary: boolean;

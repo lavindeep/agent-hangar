@@ -52,7 +52,7 @@ type Target struct {
 	Agents       []string `json:"agents"`
 	// BlockedDirs lists library folders where Hangar can't change any links for this target.
 	BlockedDirs []string `json:"blockedDirs,omitempty"`
-	// BlockedItems lists individual library paths whose links the owner controls.
+	// BlockedItems lists paths where Hangar can't replace the tool's file or link.
 	BlockedItems []string `json:"blockedItems,omitempty"`
 	// Own lists library paths of the items this target reads a copy of its own of: one that
 	// waits for a decision, one kept on this machine, or one that matches what the library has.
@@ -193,6 +193,8 @@ type DiffFile struct {
 	Binary bool   `json:"binary"`
 	Patch  string `json:"patch"`
 	Mode   string `json:"mode"` // "+x" when the file becomes executable, "-x" when it stops, or ""
+	// ExistingFolder marks a SKILL.md added to a folder already in the parent commit.
+	ExistingFolder bool `json:"existingFolder,omitempty"`
 }
 
 type FileContent struct {

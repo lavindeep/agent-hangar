@@ -433,7 +433,10 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			problem("%s is set to read instructions/%s, which isn't in the library.", t.Name, file)
 			file = ""
 		}
-		if file != "" {
+		if blocksFile(dest) {
+			p.BlockedDirs = append(p.BlockedDirs, "instructions")
+			problem("%s needs to be a file. Move it aside, then run hangar sync.", d.placer.Show(dest))
+		} else if file != "" {
 			if link(t, dest, "instructions/"+file) {
 				p.Instructions = file
 			} else if name, found := fromLibrary("instructions", dest); found && readable(dest) {
@@ -459,8 +462,20 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			}
 		}
 
-		// Skills and subagents.
 		blockedItems := map[string]bool{}
+		// Settings apply to the tool's own file. Hangar never writes through a link.
+		switch t.Layout.Tool {
+		case tools.Claude:
+			if place.IsLink(filepath.Join(t.Dir, "settings.json")) {
+				blockedItems["settings/claude.json"] = true
+			}
+		case tools.Codex:
+			if place.IsLink(filepath.Join(t.Dir, "config.toml")) {
+				blockedItems["settings/codex.toml"] = true
+			}
+		}
+
+		// Skills and subagents.
 		for _, group := range []struct {
 			dir      string
 			names    map[string]bool
@@ -491,7 +506,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 					item := group.root + "/" + name
 					_, limitName := kindOf(item)
 					count(t, group.placed, item, limitName)
-					if blocked == "" {
+					if blocked == "" && !d.viaManagedLink(path, filepath.Join(group.dir, name)) {
 						blockedItems[item] = true
 					}
 				}
@@ -527,7 +542,10 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				}
 				wanted[name] = true
 				dest := filepath.Join(group.dir, name)
-				if link(t, dest, item) {
+				if !group.isFolder && blocksFile(dest) {
+					blockedItems[item] = true
+					problem("%s needs to be a file. Move it aside, then run hangar sync.", d.placer.Show(dest))
+				} else if link(t, dest, item) {
 					count(t, group.placed, item, limitName)
 				} else {
 					readsLibrary(dest)
@@ -546,6 +564,10 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 				case readsLibrary(path):
 				default:
 					own(item, t, path)
+				}
+				if !group.isFolder && blocksFile(path) {
+					blockedItems[item] = true
+					continue
 				}
 				if group.isFolder {
 					if !ownFile(path, filepath.Join(path, "SKILL.md")) {
@@ -567,6 +589,28 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 	}
 	sort.Slice(result.Found, func(a, b int) bool { return result.Found[a].Item < result.Found[b].Item })
 	return result
+}
+
+// An alias that depends on Hangar's own link stops working when it is pruned.
+func (d *Hangar) viaManagedLink(path, managed string) bool {
+	if !d.placer.Owns(managed) {
+		return false
+	}
+	seen := map[string]bool{}
+	for path != "" && !seen[path] {
+		if path == managed {
+			return true
+		}
+		seen[path] = true
+		path = place.LinkTarget(path)
+	}
+	return false
+}
+
+// Git could mistake a folder of ignored files for a deletion. Inspect handles links.
+func blocksFile(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && !info.Mode().IsRegular() && !place.IsLink(path)
 }
 
 // Windows can report config/skills as missing when config is a file.

@@ -138,16 +138,67 @@ func TestSharedSettingsReachToolsWithDrafts(t *testing.T) {
 	}
 }
 
+func TestLinkedSettingsFilesBlockOnlyTheirOwnTools(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
+	b.must(os.Symlink(b.path("local.json"), b.path(".claude/settings.json")))
+	b.must(os.Symlink(b.path("local.toml"), b.path(".codex/config.toml")))
+	b.sync()
+	write(t, a.libraryPath("settings/claude.json"), "{\"model\":\"shared\"}\n")
+	write(t, a.libraryPath("settings/codex.toml"), "model = \"shared\"\n")
+	a.sync()
+	changes := a.changes()
+	for _, item := range []string{"settings/claude.json", "settings/codex.toml"} {
+		if c := changes[ChangeID(a.MachineID(), item)]; c.ID == "" || len(c.Reaches) != 0 {
+			t.Errorf("beta's settings link should block %s: %+v", item, c)
+		}
+	}
+}
+
+func TestSkillEditReachesToolsWithDraftsInOtherFiles(t *testing.T) {
+	w := newWorld(t)
+	a := w.skillWithNotes()
+	b := w.machine("beta", map[string]string{".codex/x": ""})
+	g := w.machine("gamma", map[string]string{".codex/x": ""})
+	const item = "skills/review"
+	write(t, b.libraryPath(item+"/notes.md"), "Beta's draft.\n")
+	write(t, g.libraryPath(item+"/SKILL.md"), skill+"Gamma's draft.\n")
+	b.sync()
+	g.sync()
+	write(t, a.libraryPath(item+"/SKILL.md"), skill+"Accepted.\n")
+	a.sync()
+	id := ChangeID(a.MachineID(), item)
+	c := a.changes()[id]
+	if !slices.Equal(c.ReceivingTargets, []string{b.MachineID() + "/codex"}) {
+		t.Fatalf("only beta can take the new SKILL.md: %+v", c)
+	}
+	a.must(a.AcceptAt(a.head(), []string{id}, map[string]string{id: c.Version}, false))
+	b.sync()
+	g.sync()
+	if b.read(".codex/skills/review/SKILL.md") != skill+"Accepted.\n" ||
+		b.read(".codex/skills/review/notes.md") != "Beta's draft.\n" ||
+		g.read(".codex/skills/review/SKILL.md") != skill+"Gamma's draft.\n" {
+		t.Fatal("delivery differed from the preview")
+	}
+}
+
 func TestDeliveryIgnoresAManagedLinkOutsideTheNewRule(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
 	b := w.machine("beta", map[string]string{".claude/x": ""})
+	b.must(os.Symlink(b.path(".claude/skills/review"), b.path(".claude/skills/alias")))
+	b.sync()
 	a.must(a.AssignOnly("skill", "review", []string{"machine:" + a.MachineID()}))
 	write(t, a.libraryPath("skills/review/SKILL.md"), skill+"Revised.\n")
 	a.sync()
 	c := a.changes()[ChangeID(a.MachineID(), "skills/review")]
 	if c.ID == "" || slices.Contains(c.Reaches, b.MachineID()) {
 		t.Fatalf("beta's old link will be removed at sync: %+v", c)
+	}
+	b.sync()
+	if _, err := os.Stat(b.path(".claude/skills/alias/SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("the alias should stop working with its managed link: %v", err)
 	}
 }
 

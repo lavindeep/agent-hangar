@@ -805,6 +805,8 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 		return "", fmt.Errorf("%s can't be accepted: %s", item, firstFailure(p))
 	case source == "":
 		return "", fmt.Errorf("%s hasn't been uploaded by %s yet. Try again after its next sync", item, from)
+	case p.Origin == "found" && p.Version == "deleted":
+		return "", staleChange("%s on %s has no file to accept. Check the path and sync that machine again", item, from)
 	case version != "" && offered != p.Version:
 		return "", staleChange("%s changed on %s after you opened it. Look at it again, then accept", item, from)
 	case version != "" && d.itemVersion(base, item) != library:

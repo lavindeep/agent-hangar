@@ -26,7 +26,7 @@ func TestNotesDraftRemovesRestoredSkill(t *testing.T) {
 	write(t, b.libraryPath(item+"/notes.md"), "Beta's draft.\n")
 	b.sync()
 	id := ChangeID(b.MachineID(), item)
-	if c := b.changes()[id]; c.Item == "" || c.RemovesSkill {
+	if c := b.changes()[id]; c.Item == "" || c.RemovesSkill || len(c.LocalTargets)+len(c.ReceivingTargets) != 0 {
 		t.Fatalf("the draft only changes notes while SKILL.md is absent: %+v", c)
 	}
 	removed := a.head()
@@ -86,8 +86,34 @@ func TestRedoPartialSkillRemoval(t *testing.T) {
 		t.Fatal("rollback should restore the skill")
 	}
 	restored := a.head()
+	diff, err := a.HistoryDiff(restored)
+	a.must(err)
+	if len(diff.Files) != 1 || !diff.Files[0].ExistingFolder {
+		t.Fatalf("redo removes only SKILL.md, not the folder: %+v", diff)
+	}
 	a.must(a.RollbackAt(restored, restored))
 	if a.rev("HEAD:"+item) != a.rev(removed+":"+item) || a.isLink(".claude/skills/review") {
 		t.Fatal("redo should leave only the accepted notes")
+	}
+}
+
+func TestNotesAloneCannotReplaceAFoundSkill(t *testing.T) {
+	w := newWorld(t)
+	a := w.skillWithNotes()
+	const item = "skills/review"
+	a.must(os.Remove(a.libraryPath(item + "/SKILL.md")))
+	a.sync()
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
+	b := w.machine("beta", map[string]string{".codex/skills/review/SKILL.md": skill})
+	a.sync()
+	id := ChangeID(b.MachineID(), item)
+	c := a.changes()[id]
+	if c.Origin != "found" || c.InLibrary {
+		t.Fatalf("offered a skill that only has notes as a replacement: %+v", c)
+	}
+	diff, err := a.ChangeDiff(id, c.Version)
+	a.must(err)
+	if len(diff.Files) != 2 {
+		t.Fatalf("the diff must still include the notes: %+v", diff)
 	}
 }

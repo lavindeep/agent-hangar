@@ -152,9 +152,9 @@ func (s *Server) Handler() http.Handler {
 				writeJSON(w, http.StatusForbidden, api.Error{Error: "This page is out of date. Reload it."})
 				return
 			}
-			s.mu.Lock()
-			defer s.mu.Unlock()
 			respond(w, func(r *http.Request) (any, error) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
 				if err := handle(r); err != nil {
 					return nil, err
 				}

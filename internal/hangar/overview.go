@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,20 +19,65 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/tools"
 )
 
-// states returns every machine's last report, this machine's from disk and the others'
+// blobs reads the dashboard's files in one Git process. Git echoes a missing name,
+// which can itself contain a newline. Existing blobs are framed by their byte count.
+func (d *Hangar) blobs(names []string) map[string][]byte {
+	files := map[string][]byte{}
+	if len(names) == 0 {
+		return files
+	}
+	input := strings.Join(names, "\x00") + "\x00"
+	out, err := d.repo.Raw(gitx.Cmd{Stdin: []byte(input)}, "cat-file", "--batch=%(objecttype) %(objectsize)", "-z")
+	if err != nil {
+		return nil
+	}
+	for _, name := range names {
+		if rest, missing := bytes.CutPrefix(out, []byte(name+" missing\n")); missing {
+			out = rest
+			continue
+		}
+		header, body, found := bytes.Cut(out, []byte{'\n'})
+		kind, size, _ := strings.Cut(string(header), " ")
+		n, err := strconv.Atoi(size)
+		if !found || err != nil || n < 0 || n >= len(body) || body[n] != '\n' {
+			return nil
+		}
+		if kind == "blob" {
+			files[name] = body[:n]
+		}
+		out = body[n+1:]
+	}
+	return files
+}
+
+// states reads this machine's report from disk, the others and any queued decisions
 // from the refs the last fetch brought in.
-func (d *Hangar) states() []machineState {
+func (d *Hangar) states() ([]machineState, map[string][]request) {
 	var out []machineState
 	if self, known := d.readState(d.id.ID); known {
 		out = append(out, self)
 	}
-	refs, _ := d.repo.Run("for-each-ref", "--format=%(refname)", "refs/hangar/state/")
+	refs, _ := d.repo.Run("for-each-ref", "--format=%(refname)", stateRef(""), requestsRef(""))
+	var names []string
 	for _, ref := range strings.Fields(refs) {
-		machine := strings.TrimPrefix(ref, "refs/hangar/state/")
-		if machine == d.id.ID {
+		switch {
+		case strings.HasPrefix(ref, requestsRef("")):
+			names = append(names, ref+":requests.json")
+		case ref != stateRef(d.id.ID):
+			names = append(names, ref+":state.json")
+		}
+	}
+	queue := map[string][]request{}
+	for name, data := range d.blobs(names) {
+		if ref, ok := strings.CutSuffix(name, ":requests.json"); ok {
+			var list []request
+			if json.Unmarshal(data, &list) == nil {
+				queue[strings.TrimPrefix(ref, requestsRef(""))] = list
+			}
 			continue
 		}
-		if state, known := d.readState(machine); known {
+		var state machineState
+		if json.Unmarshal(data, &state) == nil {
 			out = append(out, state)
 		}
 	}
@@ -41,7 +87,23 @@ func (d *Hangar) states() []machineState {
 		}
 		return out[a].ID < out[b].ID
 	})
-	return out
+	return out, queue
+}
+
+// An offer compares a skill's whole tree, but a single blob for instructions or agents.
+func (d *Hangar) itemVersions(commit string) map[string]string {
+	versions := map[string]string{}
+	listing, _ := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-t", "-z", commit)
+	for record := range bytes.SplitSeq(listing, []byte{0}) {
+		meta, path, ok := strings.Cut(string(record), "\t")
+		if !ok || itemOf(path) != path {
+			continue
+		}
+		if fields := strings.Fields(meta); len(fields) == 3 {
+			versions[path] = fields[2]
+		}
+	}
+	return versions
 }
 
 // Overview is everything the dashboard shows, read from what the last sync left here.
@@ -49,7 +111,7 @@ func (d *Hangar) Overview() api.Overview {
 	head := d.head()
 	lib, _ := d.accepted(head) // A malformed manifest leaves the review-mode defaults.
 	l, localErr := d.checkedLocal()
-	states := d.states()
+	states, queue := d.states()
 	out := api.Overview{
 		Self: d.id.ID, Repo: cleanURL(d.id.Repo), Mode: lib.Manifest.Mode, Head: short(head),
 		CheckedAt: l.CheckedAt, Machines: []api.Machine{}, Changes: []api.Change{},
@@ -70,24 +132,28 @@ func (d *Hangar) Overview() api.Overview {
 		out.Machines = append(out.Machines, api.Machine{
 			ID: state.ID, Name: state.Name, OS: state.OS, Self: state.ID == d.id.ID, SeenAt: state.SeenAt,
 			Head: short(state.Head), Behind: state.Head != head, Version: state.Hangar, Tag: index % 6,
-			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept), Offered: d.offered(state),
+			Targets: state.Targets, Problems: state.Problems, Kept: orEmpty(state.Kept), Offered: offered(state, queue[state.ID]),
 			LeftAlone: orEmpty(state.LeftAlone),
 		})
 	}
 	origin := d.rev(originRef)
+	var versions map[string]string
 	for _, state := range states {
 		if len(state.Pending) == 0 {
 			continue
 		}
+		if versions == nil {
+			versions = d.itemVersions(origin)
+		}
 		requests := map[string]string{}
-		for _, req := range d.readRequests(state.ID) {
+		for _, req := range queue[state.ID] {
 			requests[req.Item+"@"+req.Version] = req.Action
 		}
 		_, took := d.taken(state.ID, state.Head, origin)
 		for _, p := range state.Pending {
 			// A report can be a minute old, or older when its machine is off. A change the
 			// library holds, or took since that report, no longer waits.
-			current := d.rev(origin + ":" + p.Item)
+			current := versions[p.Item]
 			if !p.Held && (current == p.Version || (current == "" && p.Version == "deleted") || took[p.Item+"@"+p.Version]) {
 				continue
 			}
@@ -229,15 +295,23 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) api.L
 			UsedBy: holders(func(t api.Target) bool { return t.Instructions != nil && *t.Instructions == file }),
 		})
 	}
-	for _, name := range sortedKeys(lib.Skills) {
+	skills := sortedKeys(lib.Skills)
+	var names []string
+	for _, name := range skills {
+		dir := head + ":skills/" + name + "/"
+		names = append(names, dir+"SKILL.md", dir+sourceFile)
+	}
+	files := d.blobs(names)
+	for _, name := range skills {
+		dir := head + ":skills/" + name + "/"
 		skill := api.Skill{
 			Name: name, Only: onlyOrNil(m.Skills[name].Only),
 			Recipients: holders(func(t api.Target) bool { return slices.Contains(t.Skills, name) }),
 		}
-		if data, found := d.show(head, "skills/"+name+"/SKILL.md"); found {
+		if data, found := files[dir+"SKILL.md"]; found {
 			skill.Description = checks.Frontmatter(data)["description"]
 		}
-		if data, found := d.show(head, "skills/"+name+"/"+sourceFile); found {
+		if data, found := files[dir+sourceFile]; found {
 			var source api.Source
 			if json.Unmarshal(data, &source) == nil && source.URL != "" {
 				skill.Source = &source
@@ -275,12 +349,12 @@ func orEmptyMap(m map[string]string) map[string]string {
 }
 
 // offered lists the files a machine keeps that an offer was sent for, which it has not run yet.
-func (d *Hangar) offered(state machineState) []string {
+func offered(state machineState, requests []request) []string {
 	out := []string{}
 	if len(state.Kept) == 0 {
 		return out
 	}
-	for _, req := range d.readRequests(state.ID) {
+	for _, req := range requests {
 		if req.Action == "offer" && slices.Contains(state.Kept, req.Item) {
 			out = append(out, req.Item)
 		}

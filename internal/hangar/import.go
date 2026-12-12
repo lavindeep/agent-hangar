@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/place"
 )
 
@@ -80,11 +81,37 @@ func (paths importPaths) add(rel string) (bool, error) {
 	return true, nil
 }
 
-var lfsPointer = regexp.MustCompile(`^version https://git-lfs\.github\.com/spec/v1\r?\n(ext-[^\r\n]+\r?\n)*oid sha256:[0-9a-f]{64}\r?\nsize [0-9]+(\r?\n)?$`)
+var lfsPointer = regexp.MustCompile(`^version https://(git-lfs|hawser)\.github\.com/spec/v1[ \t]*\r?\n(ext-[^\r\n]+\r?\n)*oid sha256:[0-9a-f]{64}[ \t]*\r?\nsize [0-9]+[ \t\r\n]*$`)
 
 func checkLFS(rel string, content []byte) error {
 	if lfsPointer.Match(content) {
 		return fmt.Errorf("%q is a Git LFS pointer. Drop a copy of the skill folder with the actual file in it", rel)
+	}
+	return nil
+}
+
+func missingSubmodule(rel string) error {
+	return fmt.Errorf("%q is a Git submodule. Drop a copy of the skill folder with the submodule's files in it", rel)
+}
+
+// A dropped folder has no Git tree. Check each path in .gitmodules against
+// the files the import will actually copy.
+func (paths importPaths) checkSubmodules(rel string, content []byte) error {
+	list, err := (gitx.Repo{}).RunWith(gitx.Cmd{Stdin: content}, "config", "--no-includes", "--file", "-", "-z", "--get-regexp", `^submodule\..*\.path$`)
+	if err != nil && gitx.Code(err) != 1 { // 1 means no matching keys.
+		return fmt.Errorf("couldn't read %q. Check its submodule paths and drop the folder again", rel)
+	}
+	for entry := range strings.SplitSeq(list, "\x00") {
+		_, value, found := strings.Cut(entry, "\n")
+		if !found {
+			continue
+		}
+		name := path.Join(path.Dir(rel), value)
+		dir, base := path.Split(name)
+		first := paths[importPart{dir, foldImportName(base)}]
+		if !strings.HasPrefix(first, name+"/") {
+			return missingSubmodule(name)
+		}
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package hangar
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -715,13 +716,13 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 		}
 		e, listed := files[file.Path]
 		if !listed {
-			return file.Path + unreadable
+			return cmp.Or(check(), file.Path+unreadable)
 		}
 		if e.mode == "120000" {
-			return file.Path + " is a link, so what it shows on each machine can't be checked"
+			return cmp.Or(check(), file.Path+" is a link, so what it shows on each machine can't be checked")
 		}
 		if e.size > scanLimit {
-			return file.Path + " is too large to check for secrets"
+			return cmp.Or(check(), file.Path+" is too large to check for secrets")
 		}
 		if total+e.size > scanLimit {
 			if reason := check(); reason != "" {

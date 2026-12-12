@@ -74,7 +74,7 @@ func TestSkillImportsNeedTheActualFiles(t *testing.T) {
 	repo := w.sourceRepo(map[string]string{
 		"module/SKILL.md":       skill,
 		"asset/SKILL.md":        skill,
-		"asset/data/logo.png":   pointer,
+		"asset/data/logo.png":   strings.Replace(pointer, "git-lfs", "hawser", 1),
 		"top/SKILL.md":          pointer,
 		"notes/SKILL.md":        skill,
 		"notes/docs/Read me.md": pointer + "\nThis is an example of a pointer.\n",
@@ -86,13 +86,15 @@ func TestSkillImportsNeedTheActualFiles(t *testing.T) {
 
 	_, err := a.ImportLink(repo + "#module")
 	checkRejectedSkill(t, a, "module", err, "submodule", "lib/code")
+	_, err = a.ImportLink(repo + "#module/lib/code")
+	checkRejectedSkill(t, a, "code", err, "submodule", "module/lib/code")
 	_, err = a.ImportLink(repo + "#asset")
 	checkRejectedSkill(t, a, "asset", err, "Git LFS", "data/logo.png")
 	_, err = a.ImportLink(repo + "#top")
 	checkRejectedSkill(t, a, "top", err, "Git LFS", "SKILL.md")
 	err = a.ImportFiles("skill", "drop", map[string][]byte{
 		"SKILL.md": []byte(skill),
-		"logo.png": []byte(strings.ReplaceAll(pointer, "\n", "\r\n")),
+		"logo.png": []byte(strings.ReplaceAll(pointer, "\n", "\r\n") + " \t\r\n"),
 	})
 	checkRejectedSkill(t, a, "drop", err, "Git LFS", "logo.png")
 
@@ -101,4 +103,34 @@ func TestSkillImportsNeedTheActualFiles(t *testing.T) {
 	}
 	_, err = a.ImportLink(repo + "#notes")
 	a.must(err)
+}
+
+func TestDroppedSubmodulesNeedFiles(t *testing.T) {
+	a := newWorld(t).library()
+	files := map[string][]byte{
+		"tool/SKILL.md":                   []byte(skill),
+		"tool/.gitmodules":                []byte("[submodule \"assets\"]\n\tpath = \"lib/my assets\" # required\n"),
+		"tool/lib/my assets-old/logo.png": []byte("old"),
+	}
+	err := a.ImportFiles("skill", "tool", files)
+	checkRejectedSkill(t, a, "tool", err, "submodule", "lib/my assets")
+	files["tool/lib/my assets/logo.png"] = []byte("logo")
+	a.must(a.ImportFiles("skill", "tool", files))
+}
+
+func TestSecretBeforeLinkIsReportedFirst(t *testing.T) {
+	a := newWorld(t).library()
+	head := a.head()
+	commit, err := a.commitOn(head, "Add a key and a link", a.owner(), func(ix *index) error {
+		if err := ix.put("skills/review/key", []byte("sk-ant-"+strings.Repeat("a1B2", 10)), false); err != nil {
+			return err
+		}
+		blob := a.rev(head + ":skills/review/SKILL.md")
+		_, err := ix.run(nil, "update-index", "--add", "--cacheinfo", "120000,"+blob+",skills/review/link")
+		return err
+	})
+	a.must(err)
+	if reason := a.secretIn(head, commit, "skills/review"); !strings.Contains(reason, "skills/review/key line 1") {
+		t.Fatalf("expected the first file's secret, got %q", reason)
+	}
 }

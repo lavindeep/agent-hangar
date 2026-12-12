@@ -156,7 +156,9 @@ const httpApi: Api = {
     const form = new FormData();
     form.set("kind", kind);
     form.set("name", name);
-    for (const { path, file } of files) form.append("files", file, path);
+    // Browsers escape quotes and line breaks in multipart filenames.
+    form.set("paths", JSON.stringify(files.map(({ path }) => path)));
+    for (const { file } of files) form.append("files", file, "file");
     return post("api/import/files", form);
   },
   importLink: (url) => post("api/import/link", { url }),

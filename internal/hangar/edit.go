@@ -261,6 +261,14 @@ func (d *Hangar) ImportFiles(kind, name string, files map[string][]byte) error {
 		if _, has := out[item+"/SKILL.md"]; !has {
 			return errors.New("a skill needs a SKILL.md at its top level, and what was dropped has none")
 		}
+		for file, content := range out {
+			if path.Base(file) != ".gitmodules" {
+				continue
+			}
+			if err := paths.checkSubmodules(strings.TrimPrefix(file, item+"/"), content); err != nil {
+				return err
+			}
+		}
 	case "instructions", "agent":
 		if len(files) != 1 {
 			return fmt.Errorf("drop one Markdown file for %s", kind)
@@ -465,8 +473,14 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	for _, record := range bytes.Split(listing, []byte{0}) {
 		meta, file, found := strings.Cut(string(record), "\t")
 		fields := strings.Fields(meta)
+		if !found || len(fields) != 4 {
+			continue
+		}
+		if file == folder && fields[0] == "160000" {
+			return "", missingSubmodule(file)
+		}
 		rel, under := strings.CutPrefix(file, prefix)
-		if !found || !under || len(fields) != 4 {
+		if !under {
 			continue
 		}
 		// A link could point anywhere on this machine. A submodule needs a separate repository.
@@ -491,7 +505,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 			continue
 		}
 		if mode == "160000" {
-			pathErr = fmt.Errorf("%q is a Git submodule. Drop a copy of the skill folder with the submodule's files in it", rel)
+			pathErr = missingSubmodule(rel)
 			continue
 		}
 		size, _ := strconv.Atoi(fields[3])

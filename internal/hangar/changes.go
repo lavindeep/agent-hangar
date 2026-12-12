@@ -556,6 +556,12 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 	if separate {
 		return d.acceptSeparate(head, source, machine, from, p, targets)
 	}
+	// A different machine or an earlier pick in this batch may have added the name.
+	if !p.InLibrary && p.Version != "deleted" && item != manifest.File {
+		if err := d.checkCase(head, item, nil); err != nil {
+			return "", err
+		}
+	}
 	subject := fmt.Sprintf("Accept %s from %s", item, from)
 	switch {
 	case p.Version == "deleted":
@@ -621,8 +627,13 @@ func (d *Hangar) acceptSeparate(base, source, machine, from string, p pendingIte
 			}
 		}
 	}
+	names, err := d.libraryNames(base, "instructions/")
+	if err != nil {
+		return "", err
+	}
 	name := stem + ".md"
-	for n := 2; d.rev(base+":instructions/"+name) != ""; n++ {
+	taken := func(other string) bool { return strings.EqualFold(other, "instructions/"+name) }
+	for n := 2; slices.ContainsFunc(names, taken); n++ {
 		name = fmt.Sprintf("%s-%d.md", stem, n)
 	}
 	m, err := d.readManifest(base)

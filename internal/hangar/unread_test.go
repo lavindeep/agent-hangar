@@ -379,10 +379,15 @@ func TestTwoWaitingSpellingsStayUnreadOnACaseSensitiveDisk(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
 	b := w.machine("beta", map[string]string{".claude/x": "", ".codex/x": ""})
-	write(t, a.path(".claude/skills/twin/SKILL.md"), twinA)
-	write(t, a.path(".claude/skills/Twin/SKILL.md"), twinA)
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/twin"), ChangeID(a.MachineID(), "skills/Twin")}, nil))
+	// Older libraries can hold both spellings even though accept now refuses the pair.
+	commit, err := a.commitOn(a.head(), "Both spellings", a.owner(), func(ix *index) error {
+		if err := ix.put("skills/twin/SKILL.md", []byte(twinA), false); err != nil {
+			return err
+		}
+		return ix.put("skills/Twin/SKILL.md", []byte(twinA), false)
+	})
+	a.must(err)
+	run(t, a.Folder(), "git", "push", "origin", commit+":main")
 	write(t, filepath.Join(b.Folder(), "skills", "twin", "SKILL.md"), twinB)
 	write(t, filepath.Join(b.Folder(), "skills", "Twin", "SKILL.md"), twinB)
 	b.sync()

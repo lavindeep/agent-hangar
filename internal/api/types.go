@@ -168,3 +168,10 @@ type FileContent struct {
 type Error struct {
 	Error string `json:"error"`
 }
+
+// Self names the machine whose dashboard answers. The command line asks for it to tell this
+// machine's dashboard from another program on the port, which the overview takes seconds
+// to do on Windows. The dashboard doesn't use it.
+type Self struct {
+	Self string `json:"self"`
+}

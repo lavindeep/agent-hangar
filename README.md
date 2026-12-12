@@ -78,7 +78,7 @@ Run `hangar version` to check the installed copy. Use that copy for setup. The h
 
 ## Connect your machines
 
-**Use a private repository.** The first sync can upload files for review before you accept them. Agent Hangar holds back [recognized secrets](./SECURITY.md#what-each-protection-covers), but it can miss unfamiliar formats and skips binary files.
+**Use a private repository.** The first sync can upload files for review before you accept them. The [secret check](./SECURITY.md#what-each-protection-covers) can miss unfamiliar formats. Agent Hangar can upload binary files up to 32 MiB without scanning them for secrets.
 
 **Already have a library?** Run `hangar status` on a connected machine. Copy the address from the first line and use it on each new machine in place of the example below. Skip setup on machines that already show the right library.
 
@@ -86,7 +86,7 @@ Run `hangar version` to check the installed copy. Use that copy for setup. The h
 hangar init git@github.com:you/agent-hangar-library.git
 ```
 
-**Starting fresh?** Sign in to the [GitHub CLI](https://cli.github.com/) with `gh auth login` and let it configure Git. Run this on each machine with the same account. It finds the private repository `agent-hangar-library` or creates it if it's missing.
+**Starting fresh?** Sign in to the [GitHub CLI](https://cli.github.com/) with `gh auth login`. For HTTPS, let it configure Git or run `gh auth setup-git` afterward. On each machine, use the same account and run the command below. It finds the private repository `agent-hangar-library` or creates it if it's missing.
 
 ```sh
 hangar init

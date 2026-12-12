@@ -6,7 +6,7 @@
 
 - [Install Agent Hangar](../README.md#install) on each machine. Open each tool once so Agent Hangar can find its config folder. A tool you open later joins at the next sync.
 - **Use a private repository.** Other machines read pending changes there before you accept them. The [secret check](../SECURITY.md#what-each-protection-covers) can miss a secret.
-- Make sure Git can connect without a prompt. For HTTPS, use a credential helper or `gh auth login` and leave the username out of the address. For SSH, keep the username and add the machine's SSH key to your account.
+- Make sure Git can connect without a prompt. For HTTPS, leave the username out of the address and set up a Git credential helper. On GitHub, let `gh auth login` configure Git or run `gh auth setup-git` afterward. For SSH, keep the username and add the machine's SSH key to your account.
 - Agent Hangar saves the clone address on disk. Leave out passwords, tokens, queries, and fragments.
 
 ## Set up the first machine
@@ -58,14 +58,16 @@ Open **Changes** and select an item. Check the machine, the diff, and who will g
 | Share an edit to a linked file | **Accept change** | `hangar accept 1` |
 | Undo a pending edit | **Discard change** | `hangar discard 1` |
 | Accept a deletion | **Delete from library** | `hangar accept 1` |
+| Accept the deletion of just `SKILL.md` | **Remove skill** | `hangar accept 1` |
 | Bring back a file deleted on one machine | **Restore** | `hangar discard 1` |
 
 `hangar changes` reads the last sync. Run `hangar sync` first to check now. The number refers to the last list you printed. You can also use a path such as `skills/review` if it appears only once. If the file or its recipients change, list the changes again and read the updated diff.
 
 ### Choose between copies
 
-- **Use library copy** saves the machine's copy to `backup.zip` and replaces it with a link. If a sharing rule excludes a tool, check the warning first. **Remove local copy** leaves that tool without a replacement.
-- **Use laptop's copy** replaces the library version with the copy on `laptop`. Check for newer edits in the library before you accept. The button uses your machine's name.
+- **Use library copy** (`hangar discard 1` for the first item) saves the machine's copy to `backup.zip` and replaces it with a link.
+- **Replace local copies** means only some tools get the library copy. Check which tools will lose their copy. **Remove local copy** means none get a replacement. Both actions back up the local files first.
+- **Use laptop's copy** (`hangar accept 1` for the first item) replaces the library version with the copy on `laptop`. Check for newer edits in the library before you accept. The button uses your machine's name.
 - **Keep local** leaves the selected copy where it is. Check **Changes** for copies on other machines. To reconsider, open **Machines**, select the machine, and choose **Review again** under **Kept on this machine**. The button appears when the machine can offer the file again.
 - For different instructions, expand **Keep local or add as a separate file**. **Add as a separate file** gives the tools that use that copy their own file in the library.
 
@@ -77,15 +79,17 @@ Check the rows you want, or use the box beside a group. Shift-click to select a 
 
 Only changes you can decide together have checkboxes. Review competing copies, stale edits, shared settings, and `hangar.toml` individually. In a terminal, give one command several numbers, such as `hangar accept 1 2 3`. Accept `hangar.toml` on its own.
 
-A request to keep or discard a file on another machine waits for that machine to sync. The file stays in use there until then. If a newer save or a different replacement invalidates the request, review the change again. If a batch stops partway through, check which items finished before retrying.
+**Accept** publishes the whole selection at once. If the local sync fails afterward, check **History** before trying again. You can undo each change separately.
+
+Keep and discard requests can succeed on one machine and fail on another. Check which items finished and which requests went out before retrying. A remote machine keeps using its copy until it syncs. If a newer save or a different replacement invalidates a request, review the change again.
 
 ### When machines disagree
 
 If two machines edit the same file, accepting one edit leaves the other draft for review. Check the diff against the newer library copy. Edits to different files in one skill can arrive separately.
 
-A new file in the library folder waits for acceptance before tools get it. If another machine deletes a skill you've edited, your draft stays in the library folder for review.
+Tools on this machine can read new files inside a linked skill immediately. Other machines get them after acceptance. If you create a new skill in the library folder, Agent Hangar waits for acceptance before linking it.
 
-To remove a skill, delete its folder. Deleting only `SKILL.md` makes the skill unavailable but leaves notes and scripts in the library.
+To remove a skill, delete its folder. Deleting only `SKILL.md` makes the skill unavailable but leaves notes and scripts in the library. If another machine deletes a skill you've edited, your draft stays in the library folder for review.
 
 Sync stops if a folder would replace an edited file, or the reverse. On a disk that ignores case, names such as `Review` and `review` can also collide. Check the reported path. Rename your draft or decide on the waiting change, then sync again.
 
@@ -93,9 +97,18 @@ Sync stops if a folder would replace an edited file, or the reverse. On a disk t
 
 **Already accepted the change?** Open **History**, select it, and choose **Undo**. Check what the confirmation will remove and restore. **Redo** reapplies the original change. Other machines update at their next sync. In a terminal, use `hangar history`, then `hangar rollback <commit>`. To redo the change, reverse the undo commit.
 
-If a later edit changed the same lines, undo that edit first. Undoing an addition removes the shared item. Each machine saves a copy to `backup.zip` before removing a link it manages. A machine that stayed offline through both the addition and the undo keeps its own copy. Removing just `SKILL.md` leaves the other files in place. Use History to restore the missing file.
+If a later edit changed the same lines, undo that edit first. Agent Hangar also stops if undoing a new skill would leave later files without a `SKILL.md`. Undo those additions first or move the files out of the skill and accept their removal.
 
-**Discarded a draft?** Open `backup.zip` on the machine that had the file. The archive is in [Agent Hangar's folder](./how-it-works.md#what-else-it-writes-on-each-machine). Look under `discarded-edits` for edits to the library copy and `discarded-staged` for changes you staged in Git. Restore can also save a staged edit before resetting it.
+Undoing an addition removes the shared item. Each machine backs up the copy before removing a link it manages. A machine that stayed offline through both the addition and the undo keeps its own matching copy. That copy stays out of **Changes** until you edit it. Choose **Redo** to share the item again.
+
+**Looking for a backup?** Open `backup.zip` in [Agent Hangar's folder](./how-it-works.md#what-else-it-writes-on-each-machine) on the machine that had the file.
+
+| What you need | Where to look in the archive |
+|---|---|
+| A discarded edit to the library copy | `discarded-edits/` |
+| A staged Git edit saved by Discard or Restore | `discarded-staged/` |
+| Files saved before replacing or removing a link, a local copy, or a settings file | The tool's path from your home folder, such as `.claude/skills/review/SKILL.md`. Look under `outside-home/` for other paths. |
+| Drafts saved from the library folder during uninstall | `library/` |
 
 Extract the copy to a separate folder and compare it with the current file. Copy back the text you want to keep. Different versions get numbers such as `default (2).md`. Agent Hangar can reuse a backup when the contents match.
 
@@ -105,7 +118,7 @@ Open **Settings** and choose **Review** or **Auto** under **Mode**. The setting 
 
 **Review** is the default. You decide which changes to accept.
 
-**Auto** accepts edits and deletions once the checks pass and the change has stayed the same for 30 seconds. That includes eligible changes already waiting when you switch modes. Check the list before you switch.
+**Auto** accepts edits and deletions after they pass the checks and stay unchanged for 30 seconds. The machine that made the change must sync for this to happen. Check the list before switching modes. Auto also applies to eligible changes already waiting.
 
 These changes still need your review.
 
@@ -129,7 +142,7 @@ In **Library**, search for a file and open it. For Markdown files, **Read** show
 Each tool reads one whole instructions file. To share a passage between files, use the import syntax of the tool that reads them.
 
 1. In **Library**, open **Who reads what**.
-2. Choose **Add rule**. Pick a tool on every machine, every tool on one machine, or one tool on one machine.
+2. To set the default, choose **Change** beside **Default for all tools**. For an exception, choose **Add rule** and pick a tool on every machine, every tool on one machine, or one tool on one machine.
 3. Choose the instructions file. Check **Files by tool** before saving. A tool with its own local copy can keep reading that copy even after you assign a file.
 4. If a tool rule and a machine rule disagree, choose the file for that tool on that machine. This choice takes priority. Choose **Save**.
 
@@ -137,9 +150,12 @@ If you already have conflicting rules, the affected tool gets no instructions fr
 
 ### Limit a skill or subagent
 
-By default, every tool gets every skill. Only Claude Code gets subagents. Open the item in **Library**, choose **Change sharing**, then **Choose where**.
+Open the item in **Library** and choose **Change sharing**.
 
-Select a whole machine, a tool across machines, or individual tools. Selecting a machine includes tools you add there later. A dimmed check means a broader selection already includes that tool. Check **After save** to see who gets the item and where sharing will stop, then choose **Save**.
+- **Skills** go to every tool by default. Use **Choose where** to select whole machines, one tool across machines, or individual installs.
+- **Subagents** go to **All Claude Code installs** by default. Use **Choose where** to select whole machines or individual Claude Code installs.
+
+Selecting a machine includes future installs there. A dimmed check means a broader selection already includes that tool. Check **After save** to see who gets the item and where sharing will stop, then choose **Save**.
 
 ### Add a second install of a tool
 
@@ -177,7 +193,8 @@ For another Git host, append the folder to the address, as in `git@example.com:o
 
 ### If an import fails or files are missing
 
-- **Git LFS and submodules.** Agent Hangar needs the files themselves. If a skill uses them, download the LFS files and initialize the submodules in a trusted checkout. Check that the files are there before you choose the skill folder. A folder upload can check submodule paths only when the selected folder itself contains `.gitmodules`. It cannot see declarations in a parent folder.
+- **Git LFS and submodules.** Download the LFS files and initialize the submodules in a trusted checkout. Check the files, then switch to **File or folder** and select the populated skill folder. Retrying the link reads the same Git objects. A folder upload can check submodule paths only if the selected folder itself contains `.gitmodules`.
+- **Large files.** If a file exceeds the 8 MiB upload limit, use a link to a revision that stores the files directly in Git. The whole skill must fit within 32 MiB.
 - **Filenames.** A name Windows can't use, including one ending in a dot or space, stops the whole import. So do names in the same folder that differ only by case. Rename the file or folder and try again.
 - **Accented names.** Two names can look identical but use different Unicode spellings. Agent Hangar may accept both on Linux even when a Mac treats them as one. Give them visibly different names before importing.
 
@@ -234,21 +251,26 @@ Agent Hangar can use the Tailscale app in Applications on macOS. If Tailscale de
 
 A new code replaces any unused code. Pair again if you clear the cookie or it expires after 400 days.
 
+`hangar share --off` revokes pairings first. If Tailscale still forwards the address, follow the printed instructions and retry `hangar share --off` to [finish cleanup](./how-it-works.md#what-sharing-the-dashboard-writes).
+
 ### Change the local port
 
 If another program uses port 4747, pick a free port for the dashboard.
 
 1. If you shared the dashboard, run `hangar share --off` first.
 2. Open `config.json` in [Agent Hangar's folder](./how-it-works.md#what-else-it-writes-on-each-machine). Change the top-level `port` and keep the other keys. If the file doesn't exist, create it with a value such as `{"port": 4800}`.
-3. Run `hangar service install`, then `hangar open`. If you shared the dashboard, run `hangar share` and pair your devices again.
+3. If Agent Hangar runs in the background, run `hangar service install`, then `hangar open`. If you started `hangar serve` in a terminal, stop it and start it again. Remove the old `--port` option or set it to the new port. It overrides `config.json`.
+4. If you shared the dashboard, run `hangar share` and pair your devices again.
 
 ## Update Agent Hangar
 
 Replace the binary at the same path on each machine. The hooks and background program use that path. Keep your library and setup in place.
 
-- **Linux and macOS.** Rerun the [installer](../README.md#install). If it asks you to restart the background program, run `hangar service install`.
+If you run `hangar serve` in a terminal, stop it before the update and start it again afterward. Skip the service commands below for a manual setup.
+
+- **Linux and macOS.** Rerun the [installer](../README.md#install). It uses `~/.local/bin` by default. If you set `HANGAR_INSTALL_DIR`, use the same directory again. If the installer asks you to restart the background program, run `hangar service install`.
 - **Windows.** Run `hangar service uninstall`. Replace `hangar.exe` with the [new download](../README.md#install), then run `hangar service install`.
-- **Manual start.** If you run `hangar serve` yourself, stop it before replacing the binary and start it again afterward.
+- **Built from source.** [Build the new version](../README.md#build-from-source) and replace your existing copy. On Windows, stop the background program first with `hangar service uninstall`. On any system that runs it in the background, restart it with `hangar service install`.
 
 Check `hangar version`, run `hangar sync`, and reload any open dashboard tabs. Run `hangar changes` again before you use a saved number. Agent Hangar can refuse numbers from the previous version even when the files haven't changed.
 
@@ -261,7 +283,8 @@ To stop the background program, run `hangar service uninstall` and stop any `han
 To remove the setup from one machine, run `hangar uninstall` in your own terminal. Read the paths it prints before deleting anything.
 
 - Agent Hangar replaces the links it manages with regular copies of what the tools read, including pending edits. It removes its hooks. Settings keys you shared stay in place.
-- Dashboard sharing stops and the machine forgets paired devices. The other machines stop listing this machine and its changes once its reports leave the repository.
+- Agent Hangar revokes device pairings. If you see **Needs you** with a Tailscale command, run it to stop forwarding the dashboard address. Tailscale can keep forwarding it even after uninstall succeeds.
+- Other machines stop listing this machine and its changes once its reports leave the repository.
 - Backups stay in `backup.zip`. Agent Hangar also saves pending edits in the library folder and files hidden by Git ignore rules. If you staged or stashed changes in that folder, it keeps the whole clone instead.
 
 If cleanup fails, fix the problem it reports and rerun `hangar uninstall`. To join again later, run `hangar init` with the same library address as your other machines.

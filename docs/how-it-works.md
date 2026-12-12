@@ -37,8 +37,10 @@ Run `hangar status` to find the library folder. Its parent holds the machine's r
 | `listed.json` | The numbered list saved by `hangar changes` |
 | `config.json` | The dashboard port if you set one, plus any sharing and pairing records |
 | `serve.port` | The port `hangar open` can use to find the running dashboard |
+| `move.json` | Progress through an update to the library folder |
+| `library/.git/hangar-discard.json` | Progress through a discard |
 
-An interrupted sync or discard can leave recovery records such as `move.json` and temporary files under `library/.git/`. When replacing a tool's own copy, Agent Hangar can also keep the original beside it in a hidden `.hangar-replaced-` folder and record its path under `replaced/`. This lets it check for a save made through an editor that still had the original open. Leave these files in place and run `hangar sync` to resume.
+When replacing a tool's own copy, Agent Hangar can keep the original beside it in a hidden `.hangar-replaced-` folder and record its path under `replaced/`. This lets it check for a save made through an editor that still had the original open. If an update or discard stops midway, leave the records and temporary files in place and run `hangar sync` to resume.
 
 ### Where the background program starts
 
@@ -54,21 +56,21 @@ An interrupted sync or discard can leave recovery records such as `move.json` an
 
 The `share` record in that machine's `config.json` holds its tailnet name, the HTTPS port, and the local dashboard port. While a pairing code is active, it also holds the code's hash, expiry time, and count of wrong attempts. Each paired device has a name, pairing time, and cookie hash. The browser keeps the cookie itself. These records stay on the machine that shares the dashboard.
 
-`hangar share --off` revokes all pairings and removes the dashboard's forwarding rule. Other Tailscale Serve routes stay in place.
+`hangar share --off` revokes pairings and cancels any unused code first. It removes the `/` route only if it still points to this dashboard, then clears the `share` record. Other Tailscale Serve routes stay in place. If Tailscale can't remove the route, Agent Hangar keeps the record so you can retry `hangar share --off`.
 
 ## How syncing works
 
 The background program looks for local edits every 2 seconds and checks the repository for changes every 60 seconds. A new agent session also triggers a sync. You can run `hangar sync` at any time.
 
-The `main` branch holds the accepted library. Git also stores three records per machine under `refs/hangar/` so you can review changes from any machine.
+The `main` branch holds the accepted library. Each machine publishes a report under `refs/hangar/`. Agent Hangar creates the other refs as needed.
 
 | Git ref | Contents |
 |---|---|
 | `refs/hangar/state/<id>` | The machine's report |
-| `refs/hangar/pending/<id>` | The files waiting for review that passed the secret check |
-| `refs/hangar/requests/<id>` | Decisions for that machine to carry out on its next sync |
+| `refs/hangar/pending/<id>` | A snapshot of the accepted library with this machine's eligible drafts applied |
+| `refs/hangar/requests/<id>` | Decisions queued for that machine's next sync |
 
-A pending file can be in the private repository before you accept it. A file flagged by the [secret check](../SECURITY.md#what-each-protection-covers) stays on its machine. The report can name the file and line.
+When a machine has no more drafts to send, it removes its pending ref. A draft the [secret check](../SECURITY.md#what-each-protection-covers) flags stays on that machine. Its report can name the file and line. Binary files can reach the repository without a scan.
 
 Accepting an edit writes a commit to `main`. Agent Hangar builds that commit separately from your working files so unrelated edits stay out of it. **Undo** and **Redo** add commits to the same history.
 

@@ -198,7 +198,7 @@ func (d *Hangar) recall(l *local) {
 		// touched the item is that take.
 		base := p.Base
 		if base == "" && d.rev(head+":"+p.Item) != "" {
-			out, _ := d.repo.Run("--literal-pathspecs", "log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
+			out, _ := d.repo.Run("log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
 			machine, took, _ := strings.Cut(out, "\x1f")
 			if strings.TrimSpace(machine) == d.id.ID && strings.TrimSpace(took) == p.Item+"@"+p.Version {
 				base = d.rev(head + ":" + p.Item)

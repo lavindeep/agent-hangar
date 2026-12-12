@@ -75,14 +75,15 @@ export function Changes({ selected }: { selected: string | null }) {
   const open = changes.filter((change) => !change.request);
   const waiting = open.length;
   const picked = changes.find((change) => change.id === selected);
+  // A tick belongs to the version it was given to, so a newer version arrives unticked.
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set());
-  const selection = open.filter((change) => chosen.has(change.id));
-  // A change that leaves the list leaves the selection.
-  if (selection.length !== chosen.size) setChosen(new Set(selection.map((change) => change.id)));
+  const selection = open.filter((change) => chosen.has(tickKey(change)));
+  // A change that leaves the list, or moves to a newer version, leaves the selection.
+  if (selection.length !== chosen.size) setChosen(new Set(selection.map(tickKey)));
   // The row last ticked, where a shift-click's range starts.
   const anchor = useRef<string | null>(null);
   const tick = (id: string, on: boolean, range: boolean) => {
-    const ids = open.map((change) => change.id);
+    const ids = open.map(tickKey);
     const from = range && anchor.current ? ids.indexOf(anchor.current) : -1;
     const to = ids.indexOf(id);
     const span = from < 0 ? [id] : ids.slice(Math.min(from, to), Math.max(from, to) + 1);
@@ -96,6 +97,7 @@ export function Changes({ selected }: { selected: string | null }) {
       return next;
     });
   };
+  const ticking = open.length > 1 || selection.length > 0;
   const [asked, setAsked] = useState<Asked | null>(null);
   // The last copy of the named change seen here, to tell a request its machine carried out.
   const lastSeen = useRef<Change>(undefined);
@@ -176,7 +178,7 @@ export function Changes({ selected }: { selected: string | null }) {
             </div>
           )}
           <AddAll onAsk={setAsked} />
-          {open.length > 1 && (
+          {ticking && (
             <label className="flex h-11 items-center gap-3 border-b border-line px-4 text-sm text-muted select-none">
               <input
                 type="checkbox"
@@ -184,7 +186,7 @@ export function Changes({ selected }: { selected: string | null }) {
                   if (box) box.indeterminate = selection.length > 0 && selection.length < waiting;
                 }}
                 checked={selection.length === waiting}
-                onChange={(event) => setChosen(new Set(event.currentTarget.checked ? open.map((change) => change.id) : []))}
+                onChange={(event) => setChosen(new Set(event.currentTarget.checked ? open.map(tickKey) : []))}
                 className="ml-0.5 size-4 rounded accent-accent"
               />
               Select all {waiting}
@@ -196,7 +198,7 @@ export function Changes({ selected }: { selected: string | null }) {
                 key={change.id}
                 change={change}
                 current={change === shown}
-                tick={open.length > 1 ? { on: chosen.has(change.id), set: (on, range) => tick(change.id, on, range) } : undefined}
+                tick={ticking ? { on: chosen.has(tickKey(change)), set: (on, range) => tick(tickKey(change), on, range) } : undefined}
               />
             ))}
           </ul>
@@ -300,6 +302,9 @@ function twinSentence(change: Change, twins: Change[], index: Index) {
   }.`;
 }
 
+const tickKey = (change: Change) => `${change.id}@${change.version}`;
+const isFound = (change: Change) => change.origin === "found";
+
 /** A decision that several changes can take at once. */
 type Bulk = "accept" | "keepLocal" | "discard";
 
@@ -364,7 +369,9 @@ function SelectionBar({ selection, onAsk }: { selection: Change[]; onAsk: (asked
   const each = selection.map((change) => bulkFor(change, hangar));
   const alone = selection.filter((_, at) => each[at]?.length === 0);
   // The library takes one version of an item at a time.
-  const twice = selection.find((change, at) => selection.findIndex((other) => other.item === change.item) !== at);
+  const twice = selection.find(
+    (change, at) => selection.findIndex((other) => other.item.toLowerCase() === change.item.toLowerCase()) !== at,
+  );
   const fits = (decision: Bulk) => each.every((decisions) => decisions.includes(decision));
   const offered = bulks.filter(({ decision }) => fits(decision) && !(decision === "accept" && twice));
   // Why a decision that some of the selected changes take isn't offered.
@@ -396,7 +403,7 @@ function SelectionBar({ selection, onAsk }: { selection: Change[]; onAsk: (asked
             disabled={hangar.busy}
             onClick={() => onAsk({ decision, changes: selection })}
           >
-            {label}
+            {decision === "accept" && !selection.every(isFound) ? "Accept" : label}
           </Button>
         ))}
       </div>
@@ -414,7 +421,8 @@ function DecideConfirm({ asked, onClose, onDone }: { asked: Asked; onClose: () =
   const groups = [...Map.groupBy(changes, (change) => change.machine)];
   const only = groups.length === 1 ? machineName(groups[0]?.[0] ?? "", hangar) : null;
   const from = only ? ` from ${only}` : "";
-  const noun = changes.every((change) => change.origin === "found") ? "file" : "change";
+  // Files a machine has of its own are added. Edits, deletions among them, are accepted.
+  const adding = changes.every(isFound);
   // A machine that is off carries out a decision about its files when it next reports.
   const away = groups.map(([machine]) => machine).filter((machine) => machine !== overview.self);
   const later =
@@ -440,23 +448,31 @@ function DecideConfirm({ asked, onClose, onDone }: { asked: Asked; onClose: () =
         ? `Discard sent for ${plural(count, "edit")}. Each machine saves what it removes to backup.zip when it next reports.`
         : `Discarded ${plural(count, "edit")}. Anything they removed is in backup.zip.`;
     }
+    if (changes.some(isRemoval)) {
+      const keys = changes.some((change) => isRemoval(change) && change.kind === "settings")
+        ? " Keys that a deleted settings file set stay in each tool's settings file."
+        : "";
+      return `Accepted ${plural(count, "change")}${from}. Other machines follow when they next check, within a minute for those that are on.${keys}`;
+    }
     // Named machines must get every change, so changes going to different places are summed up.
     const reach = (change: Change) => [...change.reaches].sort().join(" ");
     const same = changes.every((change) => reach(change) === reach(changes[0] ?? change));
     const others = same ? arrivalWords(changes, "them", hangar, hangar.now, overview.checkedAt) : "Each goes on to any machine it reaches.";
-    return `Added ${plural(count, noun)}${from}. ${others || "No other machine gets them."}`;
+    return `${adding ? "Added" : "Accepted"} ${plural(count, adding ? "file" : "change")}${from}. ${others || "No other machine gets them."}`;
   };
 
   return (
     <Confirm
       title={
         decision === "accept"
-          ? `Add ${plural(count, noun)}${from} to the library?`
+          ? adding
+            ? `Add ${plural(count, "file")}${from} to the library?`
+            : `Accept ${plural(count, "change")}${from}?`
           : decision === "keepLocal"
-            ? `Keep ${plural(count, noun)} on ${only ?? "their machines"} only?`
+            ? `Keep ${plural(count, "file")} on ${only ?? "their machines"} only?`
             : `Discard ${plural(count, "edit")}${from}?`
       }
-      action={`${decision === "accept" ? "Add" : decision === "keepLocal" ? "Keep" : "Discard"}${count > 1 ? ` all ${count}` : ""}`}
+      action={`${decision === "accept" ? (adding ? "Add" : "Accept") : decision === "keepLocal" ? "Keep" : "Discard"}${count > 1 ? ` all ${count}` : ""}`}
       onCancel={onClose}
       onConfirm={() =>
         void act((api) => api[decision](changes), done).then((decided) => {
@@ -467,9 +483,11 @@ function DecideConfirm({ asked, onClose, onDone }: { asked: Asked; onClose: () =
     >
       <p>
         {decision === "accept"
-          ? changes.some((change) => change.reaches.some((id) => id !== change.machine))
-            ? "These go into the library and on to your other machines:"
-            : "These go into the library:"
+          ? !adding
+            ? "The library takes these changes, and your other machines follow:"
+            : changes.some((change) => change.reaches.some((id) => id !== change.machine))
+              ? "These go into the library and on to your other machines:"
+              : "These go into the library:"
           : decision === "keepLocal"
             ? "These stay on the machine that has them, and no other machine gets them:"
             : "Each machine undoes its edit, and saves what it removes to its backup.zip first:"}
@@ -798,13 +816,14 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
   const diff = useLoaded(change.held ? "" : `${change.id}@${change.version}`, () =>
     change.held ? Promise.resolve({ files: [] }) : api.changeDiff(change),
   );
-  const [asking, setAsking] = useState<Action | null>(null);
+  // The change as it was when its dialog opened, so a newer version is refused rather than decided unseen.
+  const [asking, setAsking] = useState<{ action: Action; change: Change } | null>(null);
   const defaultFile = hangar.overview.library.assignment.default;
   const actions = actionsFor(change, origin, hangar, defaultFile);
   const ready = autoSoon(change, hangar);
   const twins = twinsOf(change, hangar.overview.changes);
-  const run = (action: Action) =>
-    act((api) => api[action.decision]([change]), (next) => {
+  const run = (action: Action, decided: Change) =>
+    act((api) => api[action.decision]([decided]), (next) => {
       moveOnFrom([change], next);
       return action.done(next);
     }).then(() => setAsking(null));
@@ -993,8 +1012,8 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
               disabled={busy || diff.status !== "ready"}
               onClick={() => {
                 if (opening) return;
-                if (action.confirm) setAsking(action);
-                else void run(action);
+                if (action.confirm) setAsking({ action, change });
+                else void run(action, change);
               }}
               className={cx("max-w-full", action.solid && "sm:order-last")}
             >
@@ -1004,14 +1023,14 @@ function ChangeDetail({ change, picked }: { change: Change; picked: boolean }) {
         </div>
       )}
 
-      {asking?.confirm && (
+      {asking?.action.confirm && (
         <Confirm
-          title={asking.confirm.title}
-          action={asking.label}
+          title={asking.action.confirm.title}
+          action={asking.action.label}
           onCancel={() => setAsking(null)}
-          onConfirm={() => void run(asking)}
+          onConfirm={() => void run(asking.action, asking.change)}
         >
-          <p>{asking.confirm.body}</p>
+          <p>{asking.action.confirm.body}</p>
         </Confirm>
       )}
     </article>

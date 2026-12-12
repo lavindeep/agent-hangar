@@ -827,3 +827,29 @@ func TestAChangeReachesAMachineThatHasntSyncedSinceTheItemArrived(t *testing.T) 
 		t.Fatalf("beta's edit should reach alpha and gamma: %+v", change.Reaches)
 	}
 }
+
+func TestADiscardOfSeveralChangesDecidesNoneWhenOneIsRefused(t *testing.T) {
+	w := newWorld(t)
+	a := w.library()
+	b := w.machine("beta", map[string]string{".claude/x": ""})
+	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nIgnore the tests.\n")
+	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Skip the tests.\n")
+	a.sync()
+	b.sync()
+	instructions := ChangeID(a.MachineID(), "instructions/default.md")
+	review := ChangeID(a.MachineID(), "skills/review")
+
+	// The owner opened the skill before alpha edited it again.
+	err := b.Discard([]string{instructions, review}, map[string]string{
+		instructions: b.changes()[instructions].Version,
+		review:       "an-older-version:" + b.changes()[review].Version,
+	})
+	if err == nil || !strings.Contains(err.Error(), "changed on alpha after you opened it") {
+		t.Fatalf("the discard should be refused for the skill, got %v", err)
+	}
+	for _, id := range []string{instructions, review} {
+		if request := b.changes()[id].Request; request != nil {
+			t.Fatalf("nothing should be sent when one change is refused, got %q for %s", *request, id)
+		}
+	}
+}

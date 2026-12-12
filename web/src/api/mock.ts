@@ -1069,6 +1069,10 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
   const acceptChange = (change: Change, by = "you") => {
     if (change.held) throw new Error(`${change.name} was not uploaded, so there is nothing to accept. Remove the secret on ${machineName(change.machine)} first.`);
     drop(change);
+    // Another machine's own copy now differs from the library's, so it waits as a choice between the two.
+    for (const other of state.changes) {
+      if (other.item === change.item && other.origin === "found") other.inLibrary = true;
+    }
     if (change.kind === "skill" && !state.library.skills.some((skill) => skill.name === change.name)) {
       state.library.skills.push({
         name: change.name,

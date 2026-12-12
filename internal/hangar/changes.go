@@ -316,6 +316,7 @@ func (d *Hangar) OfferAgain(machine, item string) error {
 
 // decide runs one decision per change id. A change on this machine is handled now. A
 // change on another machine is sent to it, and that machine carries it out at its next sync.
+// Every change is checked before any is decided, so a refusal leaves them all waiting.
 func (d *Hangar) decide(ids []string, action string, versions map[string]string) error {
 	release, err := d.lock()
 	if err != nil {
@@ -329,6 +330,17 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 	if err != nil {
 		return err
 	}
+	for _, check := range []bool{true, false} {
+		if err := d.decideEach(ids, action, versions, &l, check); err != nil {
+			return err
+		}
+	}
+	_, err = d.sync()
+	return err
+}
+
+// decideEach checks each change, and with check false also decides it.
+func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, check bool) error {
 	for _, id := range ids {
 		machine, item, err := splitChangeID(id)
 		if err != nil {
@@ -358,12 +370,15 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 			if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 				return fmt.Errorf("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
 			}
+			if check {
+				continue
+			}
 			if err := d.sendRequest(machine, request{Action: action, Item: item, Version: p.Version, At: d.env.Now().UTC()}); err != nil {
 				return err
 			}
 			continue
 		}
-		s, err := d.survey(&l)
+		s, err := d.survey(l)
 		if err != nil {
 			return err
 		}
@@ -374,20 +389,24 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 		if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 			return fmt.Errorf("%s changed after you opened it. Look at it again, then decide", item)
 		}
-		if action == "discard" {
-			err = d.discardHere(p, &l)
-		} else {
-			err = d.keepHere(p, &l)
+		switch {
+		case check:
+			err = decidable(p, action)
+		case action == "discard":
+			err = d.discardHere(p, l)
+		default:
+			err = d.keepHere(p, l)
 		}
 		if err != nil {
 			return err
 		}
-		if err := d.saveLocal(l); err != nil {
-			return err
+		if !check {
+			if err := d.saveLocal(*l); err != nil {
+				return err
+			}
 		}
 	}
-	_, err = d.sync()
-	return err
+	return nil
 }
 
 // Discard undoes waiting changes. See discardHere for what that means for each kind.

@@ -285,7 +285,8 @@ const twinNames = (twins: Change[], index: Index) => list(twins.map((twin) => ma
 function twinChip(change: Change, twins: Change[], index: Index) {
   const names = twinNames(twins, index);
   if (change.origin === "edit") return `Also changed on ${names}`;
-  return twins.length === 1 ? `${names} has its own too` : `${names} have their own too`;
+  // The names come last, so a chip cut short still says what it is.
+  return twins.length === 1 ? `Other version on ${names}` : `Other versions on ${names}`;
 }
 
 function twinSentence(change: Change, twins: Change[], index: Index) {

@@ -74,7 +74,7 @@ An edit to a linked file is live at once on the machine where it was made, in ev
 | Offer a kept file again | **Machines**, then **Offer again** | Dashboard only |
 | Add a machine's own instructions as a separate file | **Add as a separate file** | Dashboard only |
 | Undo an accepted change everywhere | **History**, then **Roll back** | `hangar history`, then `hangar rollback <commit>` |
-| Decide several changes at once | Tick them in **Changes**, then choose in the bar above the list | `hangar accept 1 2 3`, and the same for `discard` and `keep` |
+| Decide several changes at once | Tick them in **Changes**, then choose in the bar at the bottom of the list | `hangar accept 1 2 3`, and the same for `discard` and `keep` |
 
 The number is the change's place in the last list that `hangar changes` printed. If that change was edited or stopped waiting since then, the command changes nothing and asks you to list the changes again. You can give the path that `hangar changes` prints instead, such as `skills/review`, when that path appears only once in the list.
 

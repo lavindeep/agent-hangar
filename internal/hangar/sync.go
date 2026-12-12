@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -118,6 +119,9 @@ func (d *Hangar) sync() (Report, error) {
 	}
 	if origin := d.rev(originRef); origin != "" {
 		if err := d.advance(origin, &l); err != nil {
+			if _, pending := os.Stat(d.movePath()); !errors.Is(pending, fs.ErrNotExist) {
+				return Report{}, fmt.Errorf("couldn't finish applying the library. Run hangar sync to retry: %w", err)
+			}
 			problems = append(problems, fmt.Sprintf("couldn't apply the newest accepted changes: %v.", err))
 		}
 	}
@@ -136,7 +140,10 @@ func (d *Hangar) sync() (Report, error) {
 		problems = append(problems, failed...)
 		if s.Library.Manifest.Mode == manifest.ModeAuto {
 			var accepted bool
-			if accepted, recheck = d.autoAccept(s); accepted {
+			if accepted, recheck, err = d.autoAccept(s); err != nil {
+				return Report{}, err
+			}
+			if accepted {
 				if s, err = d.survey(&l); err != nil {
 					return Report{}, err
 				}
@@ -172,18 +179,8 @@ func (d *Hangar) sync() (Report, error) {
 	}, nil
 }
 
-// notice records when each edited item was first seen and what its accepted version was.
-func (d *Hangar) notice(l *local) {
-	edits, err := d.localEdits()
-	if err != nil || len(edits) == 0 {
-		return
-	}
-	head := d.head()
-	for _, entry := range edits {
-		item := itemOf(entry.Path)
-		if seen, known := l.Seen[item]; item == "" || known && seen.Origin != "found" || hasIgnoredPart(entry.Path) {
-			continue
-		}
+func (d *Hangar) noticeItem(l *local, head, item string) {
+	if seen, known := l.Seen[item]; item != "" && (!known || seen.Origin == "found") {
 		l.Seen[item] = noticed{At: d.env.Now(), Base: d.rev(head + ":" + item)}
 	}
 }
@@ -221,6 +218,9 @@ func (d *Hangar) recall(l *local) {
 
 // survey applies the accepted library to this machine and lists what waits.
 func (d *Hangar) survey(l *local) (survey, error) {
+	if err := d.settleCheckout(l, false); err != nil {
+		return survey{}, err
+	}
 	if err := d.addExcludes(); err != nil {
 		return survey{}, err
 	}
@@ -380,7 +380,7 @@ func hasIgnoredPart(path string) bool {
 // pending lists this machine's waiting changes: edits made in place to library files, and
 // real files in the tools' folders that the library didn't put there.
 func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingItem, error) {
-	edits, err := d.localEdits()
+	edits, err := d.pendingEdits(l)
 	if err != nil {
 		return nil, err
 	}

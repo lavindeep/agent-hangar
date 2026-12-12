@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/place"
@@ -126,12 +125,30 @@ type statusEntry struct {
 
 // localEdits lists every path in the working tree that differs from the accepted commit.
 func (d *Hangar) localEdits() ([]statusEntry, error) {
-	out, err := d.repo.Raw(gitx.Cmd{}, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+	cmd := gitx.Cmd{}
+	args := []string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"}
+	out, err := d.repo.Raw(cmd, args...)
 	if err != nil {
 		return nil, err
 	}
+	records := bytes.Split(out, []byte{0})
+	// Status combines staged and working changes. When they differ, compare
+	// the files tools actually read with HEAD, keeping any staged draft private.
+	if slices.ContainsFunc(records, func(r []byte) bool { return len(r) > 1 && (r[0] != ' ' && r[0] != '?' || r[1] == 'D') }) {
+		ix, err := d.newIndex("HEAD")
+		if err != nil {
+			return nil, err
+		}
+		defer ix.close()
+		cmd = ix.cmd(nil)
+		out, err = d.repo.Raw(cmd, args...)
+		if err != nil {
+			return nil, err
+		}
+		records = bytes.Split(out, []byte{0})
+	}
 	var entries []statusEntry
-	for _, record := range bytes.Split(out, []byte{0}) {
+	for _, record := range records {
 		if len(record) < 4 {
 			continue
 		}
@@ -152,7 +169,7 @@ func (d *Hangar) localEdits() ([]statusEntry, error) {
 	// git status leaves out the files an ignore rule hides, such as dist/ in
 	// ~/.config/git/ignore. A tool reads every file in a skill through its folder's link, so
 	// those wait for review too. Other items are linked one accepted file at a time.
-	files, err := d.untracked(gitx.Cmd{}, "skills")
+	files, err := d.untracked(cmd, "skills")
 	if err != nil {
 		return nil, err
 	}
@@ -254,12 +271,21 @@ func (d *Hangar) advance(to string, l *local) error {
 	if from == to {
 		return nil
 	}
-	d.notice(l)
+	if err := d.settleCheckout(l, true); err != nil {
+		return err
+	}
 	edits, err := d.localEdits()
 	if err != nil {
 		return err
 	}
-	superseded := d.superseded(edits, from, to)
+	for _, edit := range edits {
+		if !hasIgnoredPart(edit.Path) {
+			d.noticeItem(l, from, itemOf(edit.Path))
+		}
+	}
+	fileMode, _ := d.repo.Run("config", "--type=bool", "core.fileMode")
+	modes := d.env.OS != "windows" && fileMode != "false"
+	superseded := d.superseded(edits, from, to, modes)
 	// An item this machine added keeps its own files whole when the library gains one by
 	// the same name from elsewhere, until the library takes this machine's. Accepting it
 	// then replaces that one instead of mixing the two.
@@ -273,7 +299,7 @@ func (d *Hangar) advance(to string, l *local) error {
 		if first, known := l.Seen[item]; known && first.Base == "" && !taken[item] {
 			whole[item] = true
 		}
-		if slices.Contains(superseded, entry.Path) {
+		if _, follows := superseded[entry.Path]; follows {
 			continue
 		}
 		// A skill removed here must stay gone until its deletion is decided. A new
@@ -286,17 +312,21 @@ func (d *Hangar) advance(to string, l *local) error {
 			}
 		}
 	}
-	out, err := d.repo.Raw(gitx.Cmd{}, "diff", "--name-status", "-z", "--no-renames", from, to)
+	out, err := d.repo.Raw(gitx.Cmd{}, "diff", "--raw", "--no-abbrev", "-z", "--no-renames", from, to)
 	if err != nil {
 		return err
 	}
 	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
 	var checkout, remove []string
-	for _, path := range superseded {
-		// Keep a local addition or deletion whole.
-		if whole[itemOf(path)] {
+	var submodules [][]byte
+	before := map[string]string{}
+	for _, edit := range edits {
+		path := edit.Path
+		version, follows := superseded[path]
+		if !follows || whole[itemOf(path)] {
 			continue
 		}
+		before[path] = version
 		// A superseded file that is now a folder goes, and the diff brings the folder's files.
 		// A followed deletion that is already gone here needs nothing, and whatever now
 		// sits at that path is a newer edit.
@@ -308,10 +338,36 @@ func (d *Hangar) advance(to string, l *local) error {
 		}
 	}
 	for index := 0; index+1 < len(fields); index += 2 {
-		status, path := string(fields[index]), string(fields[index+1])
+		meta, path := strings.Fields(string(fields[index])), string(fields[index+1])
+		if len(meta) != 5 {
+			return fmt.Errorf("couldn't read Git's change for %s", path)
+		}
+		// A gitlink replaced by a tree has separate deletion and
+		// addition records. Never write those additions into a checkout
+		// that still belongs to the submodule.
+		if meta[0] == ":160000" && meta[4] == "D" && d.rev(to+":"+path) != "" {
+			submodules = append(submodules, []byte(path))
+			entries, err := os.ReadDir(d.libraryPath(path))
+			if len(entries) != 0 || err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("the submodule at %s still has files. Move it aside and run hangar sync again", path)
+			}
+		}
+		if edited[path] || whole[itemOf(path)] {
+			continue
+		}
+		// A gitlink lives in the index. A regular file that it replaces
+		// still needs to go, but never remove a populated submodule.
+		oldLink, newLink := meta[0] == ":160000", meta[1] == "160000"
+		if newLink && (oldLink || meta[4] == "A") || oldLink && meta[4] == "D" {
+			continue
+		}
+		// Use the version we chose to replace, even if an editor saved the
+		// file between checking the working tree and starting the checkout.
+		if meta[4] != "A" {
+			before[path] = gitVersion(strings.TrimPrefix(meta[0], ":"), meta[2], modes || oldLink)
+		}
 		switch {
-		case edited[path] || whole[itemOf(path)]:
-		case status == "D":
+		case meta[4] == "D" || newLink:
 			remove = append(remove, path)
 		default:
 			checkout = append(checkout, path)
@@ -351,7 +407,6 @@ func (d *Hangar) advance(to string, l *local) error {
 	caseTwin := func(waiting, incoming string) error {
 		return fmt.Errorf("%s waits on this machine, and the library now has %s, whose name differs only by case. This computer's disk can't hold both, so this machine takes no library changes until you discard %s or rename %s. Discarding saves a copy to backup.zip", waiting, incoming, itemOf(waiting), d.placer.Show(d.libraryPath(waiting)))
 	}
-	var paths bytes.Buffer
 	for _, path := range checkout {
 		// Two items whose names differ only by case share every file, so the item is named first.
 		item := itemOf(path)
@@ -374,41 +429,8 @@ func (d *Hangar) advance(to string, l *local) error {
 				return caseTwin(edit, path)
 			}
 		}
-		paths.WriteString(path)
-		paths.WriteByte(0)
 	}
-	if _, err := d.repo.Run("read-tree", to); err != nil {
-		return err
-	}
-	// The clone counts as moved only once every file is in place. On a failure the index
-	// goes back, so the next sync starts this move again.
-	undo := func(err error) error {
-		_, _ = d.repo.Run("read-tree", from)
-		return err
-	}
-	// Removals go first, so a file that became a folder is out of the way.
-	for _, path := range remove {
-		full := filepath.Join(d.repo.Dir, filepath.FromSlash(path))
-		// A path under something that is now a file is as gone as one that isn't there.
-		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return undo(err)
-		}
-		for dir := filepath.Dir(full); dir != d.repo.Dir; dir = filepath.Dir(dir) {
-			// Only an empty folder goes. A file here is an edit.
-			if info, err := os.Lstat(dir); err != nil || !info.IsDir() || os.Remove(dir) != nil {
-				break
-			}
-		}
-	}
-	if paths.Len() > 0 {
-		if _, err := d.repo.RunWith(gitx.Cmd{Stdin: paths.Bytes()}, "checkout-index", "-f", "-z", "--stdin"); err != nil {
-			return undo(err)
-		}
-	}
-	if _, err := d.repo.Run("update-ref", mainRef, to); err != nil {
-		return err
-	}
-	return nil
+	return d.moveLibrary(move{From: from, To: to, Modes: modes, Submodules: submodules}, remove, checkout, before, l)
 }
 
 func trailer(key string) string {
@@ -449,16 +471,15 @@ func (d *Hangar) readTaken(machine, from, to string) (commits []string, offers m
 // in a commit after from that changed the path. The library has since moved on from that edit, by a rollback
 // or a newer change. The machine that made it follows the library like the rest, or the
 // rolled back edit would stay live there and wait for acceptance again.
-func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
+func (d *Hangar) superseded(edits []statusEntry, from, to string, modes bool) map[string]string {
 	if len(edits) == 0 {
 		return nil
 	}
 	commits, _ := d.taken(d.id.ID, from, to)
-	// Git ignores the execute bit on Windows, and where the file system doesn't keep it
-	// and git set core.fileMode to false. There only the content counts.
-	fileMode, _ := d.repo.Run("config", "--type=bool", "core.fileMode")
-	modes := d.env.OS != "windows" && fileMode != "false"
-	var out []string
+	if len(commits) == 0 {
+		return nil
+	}
+	out := map[string]string{}
 	for _, entry := range edits {
 		local := ""
 		if entry.Status != "deleted" {
@@ -481,7 +502,7 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string) []string {
 		for _, commit := range commits {
 			// The commit must have changed the path, or the content came from somewhere else.
 			if d.entryAt(commit, entry.Path, modes) == local && d.entryAt(commit+"^", entry.Path, modes) != local {
-				out = append(out, entry.Path)
+				out[entry.Path] = local
 				break
 			}
 		}
@@ -497,10 +518,7 @@ func (d *Hangar) entryAt(commit, path string, modes bool) string {
 	if err != nil || len(fields) < 3 || fields[1] != "blob" {
 		return ""
 	}
-	if !modes {
-		return fields[2]
-	}
-	return fields[0] + " " + fields[2]
+	return gitVersion(fields[0], fields[2], modes)
 }
 
 // index is a temporary git index for building one commit.
@@ -695,6 +713,7 @@ func (d *Hangar) fileCommit(name string, content []byte) (string, error) {
 }
 
 var errMoved = errors.New("the library changed while Agent Hangar was working")
+var errApplying = errors.New("the library took it, but this machine couldn't catch up yet")
 
 // publish builds a commit on top of the newest accepted commit and pushes it to main.
 // When another machine pushed first, it fetches and builds again. build returns "" when
@@ -715,10 +734,10 @@ func (d *Hangar) publish(l *local, build func(base string) (string, error)) erro
 		_, err = d.repo.Run("push", "--quiet", "origin", commit+":"+mainRef)
 		if err == nil {
 			if _, err := d.repo.Run("update-ref", originRef, commit); err != nil {
-				return err
+				return fmt.Errorf("%w: %w", errApplying, err)
 			}
 			if err := d.advance(commit, l); err != nil {
-				return fmt.Errorf("the library took it, but this machine couldn't catch up yet: %w", err)
+				return fmt.Errorf("%w: %w", errApplying, err)
 			}
 			return nil
 		}

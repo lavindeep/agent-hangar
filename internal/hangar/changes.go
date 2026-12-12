@@ -732,7 +732,7 @@ func (d *Hangar) acceptSeparate(base, source, machine, from string, p pendingIte
 }
 
 // autoAccept takes eligible edits after the quiet period and reports the next time to check.
-func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time) {
+func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time, err error) {
 	for _, p := range s.State.Pending {
 		if p.Origin != "edit" || p.Held || p.Item == manifest.File {
 			continue
@@ -754,9 +754,11 @@ func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time) {
 		// Bound to the accepted version the edit was made on, so a newer one is never replaced.
 		if err := d.accept([]pick{{d.id.ID, p.Item, offerVersion(p.Version, p.Base)}}, Auto, false); err == nil {
 			accepted = true
+		} else if errors.Is(err, errApplying) {
+			return accepted, recheck, err
 		}
 	}
-	return accepted, recheck
+	return accepted, recheck, nil
 }
 
 // readState returns another machine's last report.

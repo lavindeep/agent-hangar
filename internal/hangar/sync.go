@@ -2,6 +2,7 @@ package hangar
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -675,41 +676,65 @@ func (d *Hangar) secretIn(head, commit, item string) string {
 	if len(changed) == 0 {
 		return ""
 	}
-	sizes, modes := map[string]int{}, map[string]string{}
+	type entry struct {
+		oid, mode string
+		size      int
+	}
+	files := map[string]entry{}
 	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-l", "-z", commit, "--", item)
 	if err != nil {
 		return item + unreadable
 	}
-	for _, record := range bytes.Split(listing, []byte{0}) {
+	for record := range bytes.SplitSeq(listing, []byte{0}) {
 		meta, path, found := strings.Cut(string(record), "\t")
 		if fields := strings.Fields(meta); found && len(fields) == 4 {
-			sizes[path], _ = strconv.Atoi(fields[3])
-			modes[path] = fields[0]
+			if size, err := strconv.Atoi(fields[3]); err == nil && size >= 0 {
+				files[path] = entry{fields[2], fields[0], size}
+			}
 		}
 	}
+	// Check the same blobs Git listed. Bound each batch by the size we
+	// already allow for one file, even for a skill with many large assets.
+	var paths, ids []string
+	check := func() string {
+		blobs := d.repo.Blobs(ids)
+		for i, path := range paths {
+			content, ok := blobs[ids[i]]
+			if !ok || len(content) != files[path].size {
+				return path + unreadable
+			}
+			if reason := checks.Secret([]checks.File{{Path: path, Content: content}}); reason != "" {
+				return reason
+			}
+		}
+		return ""
+	}
+	total := 0
 	for _, file := range changed {
 		if file.Status == "deleted" {
 			continue
 		}
-		size, listed := sizes[file.Path]
+		e, listed := files[file.Path]
 		if !listed {
-			return file.Path + unreadable
+			return cmp.Or(check(), file.Path+unreadable)
 		}
-		if modes[file.Path] == "120000" {
-			return file.Path + " is a link, so what it shows on each machine can't be checked"
+		if e.mode == "120000" {
+			return cmp.Or(check(), file.Path+" is a link, so what it shows on each machine can't be checked")
 		}
-		if size > scanLimit {
-			return file.Path + " is too large to check for secrets"
+		if e.size > scanLimit {
+			return cmp.Or(check(), file.Path+" is too large to check for secrets")
 		}
-		content, read := d.show(commit, file.Path)
-		if !read {
-			return file.Path + unreadable
+		if total+e.size > scanLimit {
+			if reason := check(); reason != "" {
+				return reason
+			}
+			paths, ids, total = paths[:0], ids[:0], 0
 		}
-		if reason := checks.Secret([]checks.File{{Path: file.Path, Content: content}}); reason != "" {
-			return reason
-		}
+		paths = append(paths, file.Path)
+		ids = append(ids, e.oid)
+		total += e.size
 	}
-	return ""
+	return check()
 }
 
 func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {

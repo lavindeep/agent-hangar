@@ -12,7 +12,6 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -245,12 +244,17 @@ func (s *Server) Handler() http.Handler {
 		if err := r.ParseMultipartForm(32 << 20); err != nil {
 			return errors.New("the dropped files couldn't be read")
 		}
+		headers := r.MultipartForm.File["files"]
+		manifest := r.MultipartForm.Value["paths"]
+		var paths []string
+		if len(manifest) != 1 || json.Unmarshal([]byte(manifest[0]), &paths) != nil || len(paths) != len(headers) {
+			return errors.New("the dropped files couldn't be matched to their names. Reload the dashboard and drop them again")
+		}
 		files := map[string][]byte{}
-		for _, header := range r.MultipartForm.File["files"] {
-			// The browser sends a dropped folder's relative path as the file name.
-			name := header.Filename
-			if _, params, err := mime.ParseMediaType(header.Header.Get("Content-Disposition")); err == nil && params["filename"] != "" {
-				name = params["filename"]
+		for i, header := range headers {
+			name := paths[i]
+			if _, exists := files[name]; exists {
+				return fmt.Errorf("%q was dropped more than once. Rename one copy and drop the files again", name)
 			}
 			file, err := header.Open()
 			if err != nil {

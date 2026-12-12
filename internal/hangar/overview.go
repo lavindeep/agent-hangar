@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,37 +17,6 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/manifest"
 	"github.com/lavindeep/agent-hangar/internal/tools"
 )
-
-// blobs reads the dashboard's files in one Git process. Git echoes a missing name,
-// which can itself contain a newline. Existing blobs are framed by their byte count.
-func (d *Hangar) blobs(names []string) map[string][]byte {
-	files := map[string][]byte{}
-	if len(names) == 0 {
-		return files
-	}
-	input := strings.Join(names, "\x00") + "\x00"
-	out, err := d.repo.Raw(gitx.Cmd{Stdin: []byte(input)}, "cat-file", "--batch=%(objecttype) %(objectsize)", "-z")
-	if err != nil {
-		return nil
-	}
-	for _, name := range names {
-		if rest, missing := bytes.CutPrefix(out, []byte(name+" missing\n")); missing {
-			out = rest
-			continue
-		}
-		header, body, found := bytes.Cut(out, []byte{'\n'})
-		kind, size, _ := strings.Cut(string(header), " ")
-		n, err := strconv.Atoi(size)
-		if !found || err != nil || n < 0 || n >= len(body) || body[n] != '\n' {
-			return nil
-		}
-		if kind == "blob" {
-			files[name] = body[:n]
-		}
-		out = body[n+1:]
-	}
-	return files
-}
 
 // states reads this machine's report from disk, the others and any queued decisions
 // from the refs the last fetch brought in.
@@ -68,7 +36,7 @@ func (d *Hangar) states() ([]machineState, map[string][]request) {
 		}
 	}
 	queue := map[string][]request{}
-	for name, data := range d.blobs(names) {
+	for name, data := range d.repo.Blobs(names) {
 		if ref, ok := strings.CutSuffix(name, ":requests.json"); ok {
 			var list []request
 			if json.Unmarshal(data, &list) == nil {
@@ -301,7 +269,7 @@ func (d *Hangar) library(head string, lib accepted, states []machineState) api.L
 		dir := head + ":skills/" + name + "/"
 		names = append(names, dir+"SKILL.md", dir+sourceFile)
 	}
-	files := d.blobs(names)
+	files := d.repo.Blobs(names)
 	for _, name := range skills {
 		dir := head + ":skills/" + name + "/"
 		skill := api.Skill{

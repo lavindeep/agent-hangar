@@ -20,7 +20,7 @@ export function TwoPane({
   return (
     <div className="flex flex-1 flex-col lg:grid lg:grid-cols-[minmax(18rem,22rem)_minmax(0,1fr)]">
       <section aria-label={label} className={cx("lg:border-r lg:border-line", picked && "max-lg:hidden")}>
-        <div data-list className="lg:sticky lg:top-0 lg:max-h-[100cqh] lg:overflow-y-auto">{list}</div>
+        <div data-list className="overflow-x-clip lg:sticky lg:top-0 lg:max-h-[100cqh] lg:overflow-y-auto">{list}</div>
       </section>
       <div className={cx("flex min-w-0 flex-1 flex-col", !picked && "max-lg:hidden")}>{detail}</div>
     </div>

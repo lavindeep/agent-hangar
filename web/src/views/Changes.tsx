@@ -420,7 +420,7 @@ function ChangeRow({ change, current }: { change: Change; current: boolean }) {
               </Chip>
             )}
             {twins.length > 0 && (
-              <Chip tone="warn" icon={Copy}>
+              <Chip tone="warn" icon={Copy} title={twinChip(change, twins, hangar)}>
                 {twinChip(change, twins, hangar)}
               </Chip>
             )}

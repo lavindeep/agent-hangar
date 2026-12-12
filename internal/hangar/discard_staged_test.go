@@ -169,6 +169,9 @@ func TestDiscardLeavesALaterSaveAndItsStagedDraft(t *testing.T) {
 	write(t, a.libraryPath(draft), skill+"Staged.\n")
 	run(t, a.Folder(), "git", "add", "--", draft)
 	write(t, a.libraryPath(draft), skill+"Earlier.\n")
+	a.sync()
+	ids := []string{ChangeID(a.MachineID(), first), ChangeID(a.MachineID(), second)}
+	before := a.changes()[ids[1]].Version
 	hook := a.libraryPath(".git/hooks/post-checkout")
 	write(t, hook, `#!/bin/sh
 test ! -f .git/first-checkout || exit 0
@@ -177,10 +180,14 @@ printf 'Later.\n' >> skills/review/SKILL.md
 `)
 	a.must(os.Chmod(hook, 0o755))
 
-	err := a.Discard([]string{ChangeID(a.MachineID(), first), ChangeID(a.MachineID(), second)}, nil)
+	err := a.Discard(ids, nil)
 	var stale *StaleChangeError
 	if !errors.As(err, &stale) {
 		t.Fatalf("expected a stale change, got %v", err)
+	}
+	changes := a.changes()
+	if len(changes) != 1 || changes[ids[1]].Version == "" || changes[ids[1]].Version == before {
+		t.Fatalf("only the later save should still wait: %+v", changes)
 	}
 	if got := a.read(".claude/skills/review/SKILL.md"); got != skill+"Earlier.\nLater.\n" {
 		t.Fatalf("working copy after the later save = %q", got)
@@ -311,13 +318,153 @@ func TestQueuedDiscardChecksEachVersionAfterBackup(t *testing.T) {
 	a.sync()
 	b.sync()
 	ids := []string{ChangeID(a.MachineID(), first), ChangeID(a.MachineID(), second)}
+	before := b.changes()[ids[1]].Version
 	b.must(b.Discard(ids, nil))
 
 	hook := a.libraryPath(".git/hooks/post-checkout")
 	write(t, hook, "#!/bin/sh\nprintf 'Later.\\n' >> skills/review/SKILL.md\n")
 	a.must(os.Chmod(hook, 0o755))
-	a.sync()
+	report := a.sync()
+	if report.Waiting != 1 || !strings.Contains(strings.Join(report.Problems, " "), "changed") {
+		t.Fatalf("expected a newer save to wait: %+v", report)
+	}
+	if got := a.changes()[ids[1]].Version; got == "" || got == before {
+		t.Fatalf("the report missed the later save: %q", got)
+	}
 	if got := a.read(".claude/skills/review/SKILL.md"); got != skill+"Earlier.\nLater.\n" {
 		t.Fatalf("the second discard lost a save made during the first checkout: %q", got)
+	}
+}
+
+func TestDiscardLeavesSavesMadeDuringCheckout(t *testing.T) {
+	a := newWorld(t).library()
+	const item = "skills/review"
+	write(t, a.libraryPath(item+"/SKILL.md"), skill+"Draft.\n")
+	write(t, a.libraryPath(item+"/notes.md"), "First save.\n")
+	hook := a.libraryPath(".git/hooks/post-checkout")
+	write(t, hook, `#!/bin/sh
+printf 'Later save.\n' > skills/review/notes.md
+printf 'New file.\n' > skills/review/other.md
+`)
+	a.must(os.Chmod(hook, 0o755))
+
+	var stale *StaleChangeError
+	if err := a.Discard([]string{ChangeID(a.MachineID(), item)}, nil); !errors.As(err, &stale) {
+		t.Fatalf("expected a newer save, got %v", err)
+	}
+	if got := a.read(".claude/skills/review/notes.md"); got != "Later save.\n" {
+		t.Fatalf("edited note = %q", got)
+	}
+	if got := a.read(".claude/skills/review/other.md"); got != "New file.\n" {
+		t.Fatalf("new note = %q", got)
+	}
+	if got := a.backupOf("discarded-edits/" + item + "/notes.md"); got != "First save.\n" {
+		t.Fatalf("backup = %q", got)
+	}
+}
+
+func TestDiscardSavesTrackedFilesAmongInstalledPackages(t *testing.T) {
+	a := newWorld(t).library()
+	const item = "skills/review"
+	const config = item + "/node_modules/config.txt"
+	const packageFile = item + "/node_modules/pkg/index.js"
+	write(t, a.libraryPath(config), "Original.\n")
+	run(t, a.Folder(), "git", "add", "-f", "--", config)
+	run(t, a.Folder(), "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Track the config")
+	write(t, a.libraryPath(config), "Local edits.\n")
+	write(t, a.libraryPath(packageFile), "Installed.\n")
+	write(t, a.libraryPath(item+"/SKILL.md"), skill+"Draft.\n")
+
+	l, err := a.loadLocal()
+	a.must(err)
+	s, err := a.survey(&l)
+	a.must(err)
+	p, ok := findPending(s.State.Pending, item)
+	if !ok {
+		t.Fatal("expected a skill edit")
+	}
+	a.must(a.discardHere([]pendingItem{p}, &l))
+	if got := a.backupOf("discarded-edits/" + config); got != "Local edits.\n" {
+		t.Fatalf("tracked config backup = %q", got)
+	}
+	if a.backedUp()["discarded-edits/"+packageFile] || a.read(".claude/"+packageFile) != "Installed.\n" {
+		t.Fatal("discard included an untracked package")
+	}
+}
+
+func TestDiscardRestoresAFileReplacedByAFolderOnce(t *testing.T) {
+	a := newWorld(t).library()
+	const item = "instructions/default.md"
+	const child = item + "/notes.md"
+	a.must(os.Remove(a.libraryPath(item)))
+	write(t, a.libraryPath(child), "Notes.\n")
+	a.must(a.Discard([]string{ChangeID(a.MachineID(), item), ChangeID(a.MachineID(), child)}, nil))
+	if got := a.backupOf("discarded-edits/" + child); got != "Notes.\n" {
+		t.Fatalf("notes backup = %q", got)
+	}
+	if got := a.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
+		t.Fatalf("restored instructions = %q", got)
+	}
+}
+
+func TestInterruptedDiscardPublishesOnlyTheBackedUpReset(t *testing.T) {
+	for _, name := range []string{"restored", "index changed", "backup missing", "foreign lock"} {
+		t.Run(name, func(t *testing.T) {
+			a := newWorld(t).library()
+			const item = "instructions/default.md"
+			write(t, a.libraryPath(item), "Staged.\n")
+			run(t, a.Folder(), "git", "add", "--", item)
+			write(t, a.libraryPath(item), "Working.\n")
+			p := pendingItem{Item: item, InLibrary: true}
+			live := a.libraryPath(".git/index")
+			owner := a.libraryPath(".git/hangar-discard")
+			write(t, owner, "")
+			a.must(os.Link(owner, live+".lock"))
+			_, err := a.saveEdit(p)
+			a.must(err)
+			files, err := a.stagedFiles(item)
+			a.must(err)
+			a.must(a.placer.SaveFiles("discarded-staged/"+item, files))
+			data, err := os.ReadFile(live)
+			a.must(err)
+			ix := &index{d: a.Hangar, path: live + ".discard-interrupted"}
+			a.must(createFile(ix.path, data, 0600))
+			_, err = ix.run(nil, "reset", "--quiet", "HEAD", "--", item)
+			a.must(err)
+			a.must(ix.restoreEdit(p))
+
+			want := "Staged."
+			switch name {
+			case "restored":
+				want = "Be brief."
+			case "index changed":
+				write(t, a.libraryPath(item), "Newer draft.\n")
+				other := &index{d: a.Hangar, path: live + ".other"}
+				a.must(createFile(other.path, data, 0600))
+				_, err = other.run(nil, "add", "--", item)
+				a.must(err)
+				a.must(os.Rename(other.path, live))
+				write(t, a.libraryPath(item), "Be brief.\n")
+				want = "Newer draft."
+			case "backup missing":
+				a.must(os.Remove(a.placer.Backup))
+			case "foreign lock":
+				a.must(os.Remove(live + ".lock"))
+				write(t, live+".lock", "Git")
+			}
+			if name == "restored" {
+				a.sync()
+			} else if _, err := a.Sync(); err == nil || !strings.Contains(err.Error(), "git diff --cached") {
+				t.Fatalf("expected advice about the staged draft, got %v", err)
+			}
+			if got := run(t, a.Folder(), "git", "show", ":"+item); got != want {
+				t.Fatalf("recovered index = %q, want %q", got, want)
+			}
+			if name == "foreign lock" {
+				if got, err := os.ReadFile(live + ".lock"); err != nil || string(got) != "Git" {
+					t.Fatalf("Git's lock = %q, %v", got, err)
+				}
+			}
+		})
 	}
 }

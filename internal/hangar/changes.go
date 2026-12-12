@@ -2,10 +2,12 @@ package hangar
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,83 +49,86 @@ func (d *Hangar) readRequests(machine string) []request {
 	return list
 }
 
-// errNewer means a machine reported a newer version of a change while its decision was sent.
-var errNewer = errors.New("a newer version was reported")
-
-// sendRequest adds a decision to another machine's list. The push succeeds only when the
-// list is still the one that was read, so two dashboards can't drop each other's entries.
-// A decision on a version the machine no longer reports isn't sent. That machine would skip
-// it, and it could replace a newer decision from another dashboard.
-func (d *Hangar) sendRequest(machine string, add request) error {
+// Send the whole selection for this machine in one push so it can't start
+// discarding before the rest arrive. On each retry, leave any decision on
+// a newer version alone and tell the caller which items we skipped.
+func (d *Hangar) sendRequests(machine string, add ...request) ([]string, error) {
 	ref := requestsRef(machine)
+	at := d.env.Now().UTC()
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := d.fetch(); err != nil {
-			return fmt.Errorf("couldn't reach the repository, so the decision wasn't sent: %w", err)
+			return nil, fmt.Errorf("couldn't reach the repository, so the decision wasn't sent: %w", err)
 		}
-		if add.Version != "" {
-			state, _ := d.readState(machine)
-			if p, waiting := findPending(state.Pending, add.Item); !waiting || p.Version != add.Version {
-				return errNewer
+		state, _ := d.readState(machine)
+		var newer []string
+		var ready []request
+		replaced := make(map[string]bool)
+		for _, req := range add {
+			if req.Version != "" {
+				if p, waiting := findPending(state.Pending, req.Item); !waiting || p.Version != req.Version {
+					newer = append(newer, req.Item+" on "+state.Name)
+					continue
+				}
 			}
+			req.At = at
+			ready = append(ready, req)
+			replaced[req.Item] = true
+		}
+		if len(ready) == 0 {
+			return newer, nil
 		}
 		old := d.rev(ref)
-		var list []request
-		for _, existing := range d.readRequests(machine) {
-			if existing.Item != add.Item {
-				list = append(list, existing)
-			}
-		}
-		list = append(list, add)
-		content, _ := json.MarshalIndent(list, "", "  ")
+		list := slices.DeleteFunc(d.readRequests(machine), func(r request) bool { return replaced[r.Item] })
+		content, _ := json.MarshalIndent(append(list, ready...), "", "  ")
 		commit, err := d.fileCommit("requests.json", content)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err == nil {
 			_, err = d.repo.Run("update-ref", ref, commit)
-			return err
+			return newer, err
 		}
 	}
-	return errors.New("couldn't send the decision because the repository kept changing. Try again")
+	return nil, errors.New("couldn't send the decision because the repository kept changing. Try again")
 }
 
-// runRequests carries out decisions other machines sent to this one. A decision applies
-// only to the exact content it was made on. It reports whether anything changed here, and
-// a sentence for each decision it couldn't carry out. Those stay queued for the next sync.
-func (d *Hangar) runRequests(l *local, s survey) (ran bool, failed []string) {
+// runRequests applies decisions only to the versions they name. A failed
+// discard can leave some files restored and others edited, so survey again.
+func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string) {
 	ref := requestsRef(d.id.ID)
 	old := d.rev(ref)
 	if old == "" {
 		return false, nil
 	}
+	var discards []pendingItem
 	for _, req := range d.readRequests(d.id.ID) {
 		if req.Action == "offer" {
-			ran = d.offerHere(req.Item, l) || ran
+			resurvey = d.offerHere(req.Item, l) || resurvey
 			continue
 		}
-		for _, p := range s.State.Pending {
-			if p.Item != req.Item || p.Version != req.Version {
-				continue
-			}
-			// A decision this machine can never carry out goes with the rest of the list.
-			if decidable(p, req.Action) != nil {
-				continue
-			}
-			var err error
-			switch req.Action {
-			case "discard":
-				err = d.discardHere([]pendingItem{p}, l)
-			case "keep-local":
-				err = d.keepHere(p, l)
-			}
-			if err != nil {
+		p, waiting := findPending(s.State.Pending, req.Item)
+		if !waiting || p.Version != req.Version || decidable(p, req.Action) != nil {
+			continue
+		}
+		switch req.Action {
+		case "discard":
+			discards = append(discards, p)
+		case "keep-local":
+			if err := d.keepHere(p, l); err != nil {
 				failed = append(failed, fmt.Sprintf("couldn't carry out the decision on %s that was made on another machine: %v.", p.Item, err))
+			} else {
+				resurvey = true
 			}
-			ran = ran || err == nil
+		}
+	}
+	if len(discards) > 0 {
+		resurvey = true
+		if err := d.discardHere(discards, l); err != nil {
+			failed = append(failed, fmt.Sprintf("couldn't finish the discard requested by another machine: %v.", err))
 		}
 	}
 	if len(failed) > 0 {
-		return ran, failed
+		return resurvey, failed
 	}
 	// Whatever didn't match was made on content that has since changed, so it is dropped
 	// too. If another machine added a decision meanwhile, the lease fails and the list
@@ -131,7 +136,7 @@ func (d *Hangar) runRequests(l *local, s survey) (ran bool, failed []string) {
 	if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", ":"+ref); err == nil {
 		_, _ = d.repo.Run("update-ref", "-d", ref)
 	}
-	return ran, nil
+	return resurvey, nil
 }
 
 // destinations lists where item sits in this machine's targets.
@@ -171,31 +176,39 @@ func decidable(p pendingItem, action string) error {
 // Check every staged entry and save every edit before resetting the first one.
 func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 	var edits []pendingItem
+	selected := make(map[string]bool)
 	for _, p := range items {
 		if err := decidable(p, "discard"); err != nil {
 			return err
 		}
 		if p.Origin != "found" {
 			edits = append(edits, p)
+			selected[p.Item] = true
 		}
 	}
 	if len(edits) == 0 {
 		return d.checkAndReplaceFound(items, l)
 	}
+	// A folder in place of a library file can be listed with its children.
+	// Check every version, but save and restore that tree only once.
+	parents := make(map[string]string)
+	edits = slices.DeleteFunc(edits, func(p pendingItem) bool {
+		for i := range p.Item {
+			if p.Item[i] == '/' {
+				if selected[p.Item[:i]] {
+					return true
+				}
+				parents[p.Item[:i]] = p.Item
+			}
+		}
+		return false
+	})
 	staged := make(map[string][]place.SavedFile)
 	err := d.withLockedIndex(func(live *index) error {
 		// Resetting a child also evicts a file staged at a parent path.
-		paths, err := live.run(nil, "ls-files", "-z")
+		paths, err := d.stagedDiff("--name-only", "-z", "--no-renames", "--diff-filter=d")
 		if err != nil {
 			return err
-		}
-		parents := make(map[string]string)
-		for _, p := range edits {
-			for i := range p.Item {
-				if p.Item[i] == '/' {
-					parents[p.Item[:i]] = p.Item
-				}
-			}
 		}
 		for path := range strings.SplitSeq(paths, "\x00") {
 			if child, ok := parents[path]; ok {
@@ -209,7 +222,7 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 			}
 			staged[p.Item] = files
 		}
-		unchanged := make([]func() bool, len(edits))
+		unchanged := make([]func(string) bool, len(edits))
 		for i, p := range edits {
 			check, err := d.saveEdit(p)
 			if err != nil {
@@ -241,8 +254,8 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 	}
 	for _, entry := range remaining {
 		// Clutter stayed on purpose and is never a change.
-		if _, discarded := staged[itemOf(entry.Path)]; discarded && !hasIgnoredPart(entry.Path) {
-			return fmt.Errorf("%s still differs from the library after the discard. It is saved in the backup", entry.Path)
+		if selected[itemOf(entry.Path)] && !hasIgnoredPart(entry.Path) {
+			return fmt.Errorf("%s still differs from the library after the discard. Check the file before trying again", entry.Path)
 		}
 	}
 	return nil
@@ -281,7 +294,7 @@ func (d *Hangar) releaseDiscardLock() error {
 	if err != nil {
 		return err
 	}
-	if !ours.Mode().IsRegular() || ours.Size() != 0 {
+	if !ours.Mode().IsRegular() {
 		return fmt.Errorf("check the unexpected file at %s before trying again", owner)
 	}
 	path, err := d.repo.Run("rev-parse", "--path-format=absolute", "--git-path", "index")
@@ -293,12 +306,94 @@ func (d *Hangar) releaseDiscardLock() error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err == nil && os.SameFile(current, ours) {
-		if err := os.Remove(lock); err != nil {
-			return err
+	owned := err == nil && os.SameFile(current, ours)
+	var recovery error
+	if ours.Size() > 0 {
+		var reset discardReset
+		if err := readJSON(owner, &reset); err != nil || len(reset.Item) == 0 ||
+			filepath.Base(reset.Index) != reset.Index || !strings.HasPrefix(reset.Index, filepath.Base(path)+".discard-") {
+			return fmt.Errorf("check the unexpected file at %s before trying again", owner)
+		}
+		if owned {
+			recovery = reset.resume(&index{d: d, path: path})
+		} else {
+			recovery = errors.New("the previous discard lost its lock")
+		}
+		if recovery != nil {
+			recovery = fmt.Errorf("%w. Check git diff --cached in %s for the staged draft of %s", recovery, d.Folder(), reset.Item)
 		}
 	}
-	return os.Remove(owner)
+	if owned {
+		current, err = os.Lstat(lock)
+		if err != nil || !os.SameFile(current, ours) {
+			return errors.Join(recovery, errors.New("the Git index lock changed during the discard"))
+		}
+		if err := os.Remove(lock); err != nil {
+			return errors.Join(recovery, err)
+		}
+	}
+	return errors.Join(recovery, os.Remove(owner))
+}
+
+// Record which reset was ready before checkout. Git can refresh timestamps
+// during checkout, so compare the entries of the prepared index.
+type discardReset struct {
+	Item          []byte
+	Index         string
+	Before, After [sha256.Size]byte
+}
+
+func (ix *index) entriesHash() ([sha256.Size]byte, error) {
+	entries, err := ix.d.repo.Raw(ix.cmd(nil), "ls-files", "--stage", "-z")
+	return sha256.Sum256(entries), err
+}
+
+func (r discardReset) resume(live *index) error {
+	item := string(r.Item)
+	data, err := place.ReadRegularFile(live.path)
+	if err != nil {
+		return err
+	}
+	if sha256.Sum256(data) != r.Before {
+		if current, err := live.entriesHash(); err == nil && current == r.After {
+			return nil // The reset was already published.
+		}
+		return errors.New("the Git index changed during the discard")
+	}
+	ix := &index{d: live.d, path: filepath.Join(filepath.Dir(live.path), r.Index)}
+	ready, err := ix.entriesHash()
+	if err != nil || ready != r.After {
+		return errors.New("the Git index changed during the discard")
+	}
+	files, err := live.d.stagedFiles(item)
+	if err != nil || len(files) > 0 && !live.d.placer.HasFiles("discarded-staged/"+item, files) {
+		return errors.New("couldn't verify the staged copy in backup.zip")
+	}
+	if _, err := ix.run(nil, "diff", "--quiet", "--cached", "HEAD", "--", item); err != nil {
+		return fmt.Errorf("the prepared reset of %s no longer matches the library", item)
+	}
+	if _, err := ix.run(nil, "diff", "--quiet", "--", item); err != nil {
+		return fmt.Errorf("the interrupted checkout of %s didn't finish", item)
+	}
+	if live.d.rev("HEAD:"+item) == "" {
+		if _, err := os.Lstat(live.d.libraryPath(item)); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("the interrupted discard of %s didn't finish", item)
+		}
+	}
+	return live.publishReset(ix, r.Before)
+}
+
+func (live *index) publishReset(ix *index, before [sha256.Size]byte) error {
+	data, err := place.ReadRegularFile(live.path)
+	if err != nil || sha256.Sum256(data) != before {
+		return errors.New("the Git index changed during the discard. Check git diff --cached before trying again")
+	}
+	owner, err := os.Lstat(live.d.libraryPath(".git/hangar-discard"))
+	lock, lockErr := os.Lstat(live.path + ".lock")
+	if err != nil || lockErr != nil || !os.SameFile(owner, lock) {
+		return errors.New("the discard lost its Git index lock. Check git diff --cached before trying again")
+	}
+	return os.Rename(ix.path, live.path)
 }
 
 // An editor can save between the survey and the backup, including while a
@@ -355,18 +450,21 @@ func (d *Hangar) checkAndReplaceFound(items []pendingItem, l *local) error {
 	return nil
 }
 
-func (d *Hangar) saveEdit(p pendingItem) (func() bool, error) {
+func (d *Hangar) saveEdit(p pendingItem) (func(string) bool, error) {
 	path := d.libraryPath(p.Item)
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return func() bool {
+		return func(string) bool {
 			_, err := os.Lstat(path)
 			return errors.Is(err, fs.ErrNotExist)
 		}, nil
 	} else if err != nil {
 		return nil, fmt.Errorf("couldn't check %s, so it was left alone: %w", p.Item, err)
 	}
-	ownFiles := p.InLibrary && !d.foldersOverFiles(p.Item)
-	check, err := d.placer.SaveEdit(path, "discarded-edits/"+p.Item, ownFiles)
+	var skip func(string) bool
+	if p.InLibrary {
+		skip = d.skipClutter(p.Item)
+	}
+	check, err := d.placer.SaveEdit(path, "discarded-edits/"+p.Item, skip)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
 	}
@@ -374,8 +472,8 @@ func (d *Hangar) saveEdit(p pendingItem) (func() bool, error) {
 }
 
 // Publish each reset separately so a later failure leaves earlier resets intact.
-func (live *index) discardEdit(p pendingItem, unchanged func() bool) error {
-	data, err := os.ReadFile(live.path)
+func (live *index) discardEdit(p pendingItem, unchanged func(string) bool) error {
+	data, err := place.ReadRegularFile(live.path)
 	if err != nil {
 		return err
 	}
@@ -387,10 +485,14 @@ func (live *index) discardEdit(p pendingItem, unchanged func() bool) error {
 	if _, err := ix.run(nil, "reset", "--quiet", "HEAD", "--", p.Item); err != nil {
 		return err
 	}
-	if !unchanged() {
+	if !unchanged(live.d.libraryPath(p.Item)) {
 		return staleChange("%s changed after it was backed up. Look at it again, then decide", p.Item)
 	}
+	defer os.Truncate(live.d.libraryPath(".git/hangar-discard"), 0)
 	err = ix.restoreEdit(p)
+	if err == nil {
+		err = ix.cleanEdit(p, unchanged)
+	}
 	if err != nil {
 		// A post-checkout hook can fail after Git restored the files.
 		// Publish the reset only if the tracked files match it.
@@ -401,17 +503,40 @@ func (live *index) discardEdit(p pendingItem, unchanged func() bool) error {
 			return err
 		}
 	}
-	return errors.Join(err, os.Rename(ix.path, live.path))
+	return errors.Join(err, live.publishReset(ix, sha256.Sum256(data)))
 }
 
 func (ix *index) restoreEdit(p pendingItem) error {
+	path, err := ix.d.repo.Run("rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return err
+	}
+	before, err := place.ReadRegularFile(path)
+	if err != nil {
+		return err
+	}
+	after, err := ix.entriesHash()
+	if err != nil {
+		return err
+	}
+	reset := discardReset{Item: []byte(p.Item), Index: filepath.Base(ix.path), Before: sha256.Sum256(before), After: after}
+	data, err := json.Marshal(reset)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(ix.d.libraryPath(".git/hangar-discard"), data, 0600); err != nil {
+		return err
+	}
+	if p.InLibrary {
+		_, err := ix.run(nil, "checkout", "--quiet", "HEAD", "--", p.Item)
+		return err
+	}
+	return nil
+}
+
+func (ix *index) cleanEdit(p pendingItem, unchanged func(string) bool) error {
 	d := ix.d
 	path := d.libraryPath(p.Item)
-	if p.InLibrary {
-		if _, err := ix.run(nil, "checkout", "--quiet", "HEAD", "--", p.Item); err != nil {
-			return err
-		}
-	}
 	// A skill the library doesn't have goes whole, with what git leaves such as a .venv, so
 	// it can be imported again. It is saved above.
 	if strings.HasPrefix(p.Item, "skills/") && !p.InLibrary {
@@ -419,25 +544,18 @@ func (ix *index) restoreEdit(p pendingItem) error {
 			return fmt.Errorf("%s is saved in the backup, but some of its folder is still there (%w). Discard it again, or delete %s, before you import it again", p.Item, err, path)
 		}
 	} else {
-		// git clean leaves the files an ignore rule hides, such as a source record. They go
-		// too, so the item matches the library.
-		ignored, err := d.untracked(ix.cmd(nil), p.Item)
+		files, err := d.untracked(ix.cmd(nil), p.Item)
 		if err != nil {
 			return err
 		}
-		for _, file := range ignored {
-			if err := os.Remove(d.libraryPath(file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("%s was discarded, but %s is still there (%w). Delete it before you import the skill again", p.Item, file, err)
+		for _, file := range files {
+			full := d.libraryPath(file)
+			if !unchanged(full) {
+				return staleChange("%s changed after the backup. Look at it again, then decide", file)
 			}
-		}
-		// Clutter stays even when an owner's ignore rule exposes it, because it isn't in the
-		// backup. Without the trailing slash, a rule also covers a link by that name.
-		args := []string{"clean", "-fdq"}
-		for _, rule := range strings.Fields(excludes) {
-			args = append(args, "-e", strings.TrimSuffix(rule, "/"))
-		}
-		if _, err := ix.run(nil, append(args, "--", p.Item)...); err != nil {
-			return err
+			if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("couldn't remove %s after backing it up: %w", file, err)
+			}
 		}
 		// Git keeps no folders, so the empty ones left in the item go here, deepest first.
 		var folders []string
@@ -507,19 +625,39 @@ func (d *Hangar) stagedFiles(item string) ([]place.SavedFile, error) {
 	return files, nil
 }
 
-// foldersOverFiles reports whether a path the library tracks under item is a folder here.
-// Putting the library's file back removes that folder with its clutter.
-func (d *Hangar) foldersOverFiles(item string) bool {
+// Checkout can overwrite tracked files even inside ignored folders. If
+// a folder replaces a tracked file, checkout removes the whole folder.
+func (d *Hangar) skipClutter(item string) func(string) bool {
 	out, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", item)
 	if err != nil {
-		return true
+		return nil
 	}
-	for _, path := range strings.Split(string(out), "\x00") {
-		if info, err := os.Lstat(d.libraryPath(path)); path != "" && err == nil && info.IsDir() {
-			return true
+	root := d.libraryPath(item)
+	tracked := map[string]bool{}
+	for path := range strings.SplitSeq(string(out), "\x00") {
+		if path == "" {
+			continue
+		}
+		file := d.libraryPath(path)
+		if info, err := os.Lstat(file); err == nil && info.IsDir() {
+			return nil
+		}
+		for file != root && !tracked[file] {
+			tracked[file] = true
+			file = filepath.Dir(file)
 		}
 	}
-	return false
+	return func(file string) bool {
+		if tracked[file] {
+			return false
+		}
+		for dir := file; dir != root; dir = filepath.Dir(dir) {
+			if name := filepath.Base(dir); name != ".git" && place.Ignored(name) {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // keepHere stops offering a file this machine has of its own. It stays where it is.
@@ -554,7 +692,8 @@ func (d *Hangar) OfferAgain(machine, item string) error {
 	}
 	defer release()
 	if machine != d.id.ID {
-		return d.sendRequest(machine, request{Action: "offer", Item: item, At: d.env.Now().UTC()})
+		_, err := d.sendRequests(machine, request{Action: "offer", Item: item})
+		return err
 	}
 	l, err := d.loadLocal()
 	if err != nil {
@@ -597,26 +736,31 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 	}
 	// The command line can name one change twice, by its number and by its path.
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
-	sends := map[string]request{}
+	// Refresh the list without running other queued decisions or auto mode.
+	// Keep the original error even if we can't save the new report.
+	failed := func(err error) error {
+		here := func(id string) bool { return strings.HasPrefix(id, d.id.ID+":") }
+		if action != "discard" || !slices.ContainsFunc(ids, here) {
+			return err
+		}
+		if s, surveyErr := d.survey(&l); surveyErr == nil {
+			_ = d.saveSurvey(&l, s)
+		}
+		return err
+	}
+	sends := map[string][]request{}
 	for _, check := range []bool{true, false} {
 		if err := d.decideEach(ids, action, versions, &l, sends, check); err != nil {
-			return err
+			return failed(err)
 		}
 	}
 	var newer []string
-	for _, id := range ids {
-		send, remote := sends[id]
-		if !remote {
-			continue
+	for _, machine := range slices.Sorted(maps.Keys(sends)) {
+		skipped, err := d.sendRequests(machine, sends[machine]...)
+		if err != nil {
+			return failed(err)
 		}
-		machine, _, _ := splitChangeID(id)
-		send.At = d.env.Now().UTC()
-		if err := d.sendRequest(machine, send); errors.Is(err, errNewer) {
-			state, _ := d.readState(machine)
-			newer = append(newer, send.Item+" on "+state.Name)
-		} else if err != nil {
-			return err
-		}
+		newer = append(newer, skipped...)
 	}
 	if _, err := d.sync(); err != nil {
 		return err
@@ -636,7 +780,7 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 
 // decideEach checks each change, and with check false decides each one on this machine. A
 // change on another machine goes into sends, for decide to send once every change passed.
-func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, sends map[string]request, check bool) error {
+func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, sends map[string][]request, check bool) error {
 	var discards []pendingItem
 	for _, id := range ids {
 		machine, item, err := splitChangeID(id)
@@ -670,7 +814,7 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 			if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 				return staleChange("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
 			}
-			sends[id] = request{Action: action, Item: item, Version: p.Version}
+			sends[machine] = append(sends[machine], request{Action: action, Item: item, Version: p.Version})
 			continue
 		}
 		s, err := d.survey(l)

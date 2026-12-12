@@ -437,17 +437,12 @@ func run(args []string) error {
 		}
 		if command == "discard" {
 			printDecided(overview, ids, "Discarded %s on %s.")
-			saved := func(id string) bool { return !strings.HasPrefix(versions[id], "deleted:") }
 			here := func(id string) bool { return strings.HasPrefix(id, d.MachineID()+":") }
-			if slices.ContainsFunc(ids, func(id string) bool { return here(id) && saved(id) }) {
-				fmt.Printf("This machine saved what it discarded in %s first.\n", filepath.Join(env.Dir, "backup.zip"))
+			if slices.ContainsFunc(ids, here) {
+				fmt.Printf("If this machine discarded files or staged edits, it saved them in %s first.\n", filepath.Join(env.Dir, "backup.zip"))
 			}
 			if slices.ContainsFunc(ids, func(id string) bool { return !here(id) }) {
-				note := "A change on another machine is undone at that machine's next sync."
-				if slices.ContainsFunc(ids, func(id string) bool { return !here(id) && saved(id) }) {
-					note += " That machine saves what it discards in its own backup.zip first."
-				}
-				fmt.Println(note)
+				fmt.Println("Other machines undo changes at their next sync. Each saves any discarded files or staged edits in its own backup.zip first.")
 			}
 		} else {
 			names := machineNames(overview)

@@ -138,9 +138,12 @@ func (d *Hangar) sync() (Report, error) {
 	}
 	var recheck time.Time
 	if online {
-		ran, failed := d.runRequests(&l, s)
-		if ran {
+		resurvey, failed := d.runRequests(&l, s)
+		if resurvey {
 			if s, err = d.survey(&l); err != nil {
+				if len(failed) > 0 {
+					return Report{}, errors.Join(errors.New(strings.Join(failed, " ")), err)
+				}
 				return Report{}, err
 			}
 		}
@@ -158,14 +161,7 @@ func (d *Hangar) sync() (Report, error) {
 		}
 	}
 	s.State.Problems = orEmpty(append(problems, s.State.Problems...))
-	// local.json goes first. Once state.json holds the new head, local.json is all that
-	// remembers which of this machine's own files the library took meanwhile.
-	// Until the report succeeds, the next repository check must retry this sync.
-	l.RemoteDigest = ""
-	if err := d.saveLocal(l); err != nil {
-		return Report{}, err
-	}
-	if err := writeJSON(d.statePath(), s.State); err != nil {
+	if err := d.saveSurvey(&l, s); err != nil {
 		return Report{}, err
 	}
 	uploadFailed := false
@@ -184,6 +180,17 @@ func (d *Hangar) sync() (Report, error) {
 		Targets: len(s.State.Targets), Waiting: len(s.State.Pending),
 		Online: online, UploadFailed: uploadFailed, Recheck: recheck,
 	}, nil
+}
+
+// local.json goes first. Once state.json holds the new head, local.json is all that
+// remembers which of this machine's own files the library took meanwhile.
+// Until the report succeeds, the next repository check must retry this sync.
+func (d *Hangar) saveSurvey(l *local, s survey) error {
+	l.RemoteDigest = ""
+	if err := d.saveLocal(*l); err != nil {
+		return err
+	}
+	return writeJSON(d.statePath(), s.State)
 }
 
 func (d *Hangar) noticeItem(l *local, head, item string) {

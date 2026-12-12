@@ -182,13 +182,13 @@ func (p Placer) prepareLink(dest, source string, state State) (*Replacement, err
 	}
 	r := &Replacement{dest: dest, source: source, next: next, state: state}
 	if state == Differs || state == SameText || state == Same && holdsUncounted(dest) {
-		check, err := p.SaveEdit(dest, p.backupName(dest), false)
+		check, err := p.SaveEdit(dest, p.backupName(dest), nil)
 		if err != nil {
 			r.Close()
 			return nil, fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
 		}
 		if state == Differs {
-			r.unchanged = check
+			r.unchanged = func() bool { return check(dest) }
 		} else {
 			keepInstalled(dest, source)
 		}
@@ -519,7 +519,7 @@ func (p Placer) backupName(path string) string {
 
 // SaveAs is Save with the name the copy gets inside the archive.
 func (p Placer) SaveAs(path, name string) error {
-	_, err := p.SaveEdit(path, name, false)
+	_, err := p.SaveEdit(path, name, nil)
 	return err
 }
 
@@ -537,14 +537,28 @@ type SavedFile struct {
 	Data   []byte
 }
 
+func fileEntries(files []SavedFile) []savedEntry {
+	entries := make([]savedEntry, len(files))
+	for i, file := range files {
+		entries[i] = savedEntry{file.Suffix, file.Mode, sha256.Sum256(file.Data)}
+	}
+	return entries
+}
+
+// HasFiles checks the staged copy again after an interrupted discard.
+func (p Placer) HasFiles(name string, files []SavedFile) bool {
+	archive, err := zip.OpenReader(p.Backup)
+	if err != nil {
+		return false
+	}
+	defer archive.Close()
+	return holdsCopy(archive.File, name, fileEntries(files))
+}
+
 // SaveFiles keeps the files under one numbered name, like SaveAs for a folder.
 func (p Placer) SaveFiles(name string, files []SavedFile) error {
 	return p.saveArchive(name, func(old []*zip.File) bool {
-		entries := make([]savedEntry, len(files))
-		for i, file := range files {
-			entries[i] = savedEntry{file.Suffix, file.Mode, sha256.Sum256(file.Data)}
-		}
-		return holdsCopy(old, name, entries)
+		return holdsCopy(old, name, fileEntries(files))
 	}, func(writer *zip.Writer, name string) error {
 		for _, file := range files {
 			header := &zip.FileHeader{Name: name + file.Suffix, Method: zip.Deflate}
@@ -561,22 +575,39 @@ func (p Placer) SaveFiles(name string, files []SavedFile) error {
 	})
 }
 
-// SaveEdit returns a check against the bytes saved, including link targets.
-// With ownFiles, the caller leaves ignored clutter other than .git in place.
-func (p Placer) SaveEdit(path, name string, ownFiles bool) (func() bool, error) {
+// SaveEdit returns a check against the whole backup or one file in it.
+// After checkout the tracked files have changed, but cleanup still needs
+// to check each untracked file before removing it.
+func (p Placer) SaveEdit(path, name string, skip func(string) bool) (func(string) bool, error) {
 	var saved []savedEntry
 	err := p.saveArchive(name, func(old []*zip.File) bool {
 		var err error
-		saved, err = readTree(path, ownFiles, nil, "")
+		saved, err = readTree(path, skip, nil, "")
 		return err == nil && holdsCopy(old, name, saved)
 	}, func(writer *zip.Writer, name string) error {
 		var err error
-		saved, err = readTree(path, ownFiles, writer, name)
+		saved, err = readTree(path, skip, writer, name)
 		return err
 	})
-	return func() bool {
-		current, err := readTree(path, ownFiles, nil, "")
-		return err == nil && slices.Equal(saved, current)
+	byName := make(map[string]int, len(saved))
+	for i, entry := range saved {
+		byName[entry.suffix] = i
+	}
+	return func(file string) bool {
+		if file == path {
+			current, err := readTree(path, skip, nil, "")
+			return err == nil && slices.Equal(saved, current)
+		}
+		rel, err := filepath.Rel(path, file)
+		if err != nil {
+			return false
+		}
+		i, ok := byName["/"+filepath.ToSlash(rel)]
+		if !ok {
+			return false
+		}
+		current, err := readTree(file, nil, nil, "")
+		return err == nil && len(current) == 1 && current[0].mode == saved[i].mode && current[0].sum == saved[i].sum
 	}, err
 }
 
@@ -637,13 +668,13 @@ func (p Placer) saveArchive(name string, savedAlready func([]*zip.File) bool, ad
 }
 
 // Keep one digest per entry so a batch needn't keep whole skills in memory.
-func readTree(path string, ownFiles bool, writer *zip.Writer, name string) ([]savedEntry, error) {
+func readTree(path string, skip func(string) bool, writer *zip.Writer, name string) ([]savedEntry, error) {
 	var entries []savedEntry
 	err := filepath.Walk(path, func(file string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		if ownFiles && file != path && info.Name() != ".git" && Ignored(info.Name()) {
+		if skip != nil && file != path && skip(file) {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}

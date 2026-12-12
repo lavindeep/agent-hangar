@@ -2,6 +2,7 @@ package hangar
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -187,7 +188,11 @@ func (d *Hangar) show(commit, path string) ([]byte, bool) {
 
 // fetch brings main and every machine's refs up to date.
 func (d *Hangar) fetch() error {
-	_, err := d.repo.Run("fetch", "--prune", "--quiet", "origin",
+	return d.fetchContext(nil)
+}
+
+func (d *Hangar) fetchContext(ctx context.Context) error {
+	_, err := d.repo.RunWith(gitx.Cmd{Context: ctx}, "fetch", "--prune", "--quiet", "origin",
 		"+refs/heads/main:"+originRef, "+refs/hangar/*:refs/hangar/*")
 	return err
 }

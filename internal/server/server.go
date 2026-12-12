@@ -49,9 +49,43 @@ func New(d *hangar.Hangar, assets fs.FS, pairing func() *Pairing, change func(fu
 // ctx ends or this setup goes away. It looks at local files every 2 seconds and asks
 // the repository every 60.
 func (s *Server) Loop(ctx context.Context) {
-	if ctx.Err() != nil || s.d.CheckSetup() != nil {
+	if ctx.Err() != nil || s.d.CheckSetup() != nil || s.d.Updated() {
 		return
 	}
+	ctx, stop := context.WithCancel(ctx)
+	// Keep checking Git while a local sync waits for a push, and keep
+	// watching edits while another machine asks about a program update.
+	remote := make(chan struct{}, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		check := time.NewTicker(2 * time.Second)
+		defer check.Stop()
+		defer s.d.StopUpdates()
+		var next time.Time
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-check.C:
+				if now.Before(next) && !s.d.WaitingForUpdate() {
+					continue
+				}
+				next = now.Add(time.Minute)
+			}
+			changed, err := s.remoteChanged(ctx, check.C)
+			if err != nil {
+				return
+			}
+			if changed {
+				select {
+				case remote <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	defer func() { stop(); <-finished }()
 	// A deferred sync or an edit waiting for auto mode needs another look even
 	// when no files change.
 	var recheck time.Time
@@ -74,7 +108,7 @@ func (s *Server) Loop(ctx context.Context) {
 	synced := s.d.Fingerprint()
 	sync()
 	previous := synced
-	var changedAt, askedAt time.Time
+	var changedAt time.Time
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -90,6 +124,9 @@ func (s *Server) Loop(ctx context.Context) {
 			log.Printf("stopping the dashboard: %v", err)
 			return
 		}
+		if s.d.Updated() {
+			return
+		}
 		now := time.Now()
 		current := s.d.Fingerprint()
 		due := false
@@ -103,13 +140,10 @@ func (s *Server) Loop(ctx context.Context) {
 		}
 		previous = current
 		due = due || (!recheck.IsZero() && now.After(recheck))
-		if !due && now.Sub(askedAt) >= time.Minute {
-			askedAt = now
-			var err error
-			due, err = s.remoteChanged(ctx, ticker.C)
-			if err != nil {
-				return
-			}
+		select {
+		case <-remote:
+			due = true
+		default:
 		}
 		if due {
 			sync()
@@ -118,7 +152,7 @@ func (s *Server) Loop(ctx context.Context) {
 	}
 }
 
-// The read-only probe can outlast a setup. Keep checking its identity while git waits.
+// The remote check can outlast a setup. Keep checking its identity while git waits.
 func (s *Server) remoteChanged(ctx context.Context, ticks <-chan time.Time) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

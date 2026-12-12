@@ -120,7 +120,7 @@ Give your agent this prompt on each machine.
 3. Run `hangar init <address>` with the confirmed private address. Use plain `hangar init` only to start a new library on the owner's GitHub account. If Git can't connect, ask the owner to sign in or add an SSH key. Never create a second library to work around an access problem.
 4. Run `hangar status` and `hangar changes`. Report the library, tools, and pending changes. Flag a [background program that didn't start](./docs/guide.md#set-up-the-first-machine). Ask the owner to run `hangar open`.
 
-Leave the dashboard and all decisions to the owner. Don't accept, keep, discard, roll back, change modes, share the dashboard, pair or unpair devices, or uninstall.
+Leave the dashboard and all decisions to the owner. Don't accept, keep, discard, roll back, change modes, share the dashboard, pair or unpair devices, update Agent Hangar, or uninstall.
 
 </details>
 
@@ -147,7 +147,7 @@ From a [source build](#build-from-source), run `demo=$(mktemp -d) && HANGAR_DEMO
 
 Use `hangar sync` to check now. Run `hangar changes` to list changes from the last sync, then `hangar diff 1` to read the first one. Run `hangar help` for all commands.
 
-- [Update Agent Hangar](./docs/guide.md#update-agent-hangar) on each machine. Run `hangar changes` again before using a saved number.
+- Run `hangar update` on one machine or `hangar update --all` to [update your online machines](./docs/guide.md#update-agent-hangar). If a machine was offline, run the command again when you're ready.
 - [Uninstall](./docs/guide.md#stop-using-agent-hangar) with `hangar uninstall` on each machine. Your tools keep regular copies of their files and your repository stays intact.
 
 Background sync runs on Linux, macOS, and Windows. On macOS and Windows, run `hangar open` after your next sign-in. If the dashboard doesn't open, follow the [startup instructions](./docs/guide.md#set-up-the-first-machine).

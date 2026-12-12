@@ -332,13 +332,23 @@ const unfit = {
 
 /**
  * The decisions a change can take along with others: the ones its own buttons offer. A change
- * whose buttons choose between versions, or a stale edit, is decided on its own.
+ * whose buttons choose between versions, a stale edit, or a change to hangar.toml, which can
+ * assign instructions as an added file does, is decided on its own.
  */
 function bulkFor(change: Change, hangar: Hangar): Decision[] {
   const origin = machineName(change.machine, hangar);
   const actions = actionsFor(change, origin, hangar, hangar.overview.library.assignment.default);
-  return change.stale || actions.some((action) => action.says) ? [] : actions.map((action) => action.decision);
+  const alone = change.kind === "manifest" || change.stale || actions.some((action) => action.says);
+  return alone ? [] : actions.map((action) => action.decision);
 }
+
+/** Why a change is decided on its own, as bulkFor decides. */
+const aloneWhy = (change: Change) =>
+  change.kind === "manifest"
+    ? "sets up the library"
+    : change.stale
+      ? "has a newer version in the library"
+      : "is a choice between versions";
 
 /** A machine that just joined brings many files of its own. This adds them in one decision. */
 function AddAll({ onAsk }: { onAsk: (asked: Asked) => void }) {
@@ -379,9 +389,9 @@ function SelectionBar({ selection, onAsk }: { selection: Change[]; onAsk: (asked
   const why =
     alone.length > 0
       ? [
-          alone.length === 1
-            ? `${alone[0]?.name} is a choice between versions, so it is decided on its own.`
-            : `${alone.length} of these are a choice between versions, so each is decided on its own.`,
+          alone.length === 1 && alone[0]
+            ? `${alone[0].name} ${aloneWhy(alone[0])}, so it is decided on its own.`
+            : `${alone.length} of these are decided on their own. Open each one to decide it.`,
         ]
       : [
           ...bulks

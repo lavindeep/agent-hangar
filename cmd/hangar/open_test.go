@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
 	"github.com/lavindeep/agent-hangar/internal/server"
@@ -19,14 +20,14 @@ import (
 func TestServePublishesTheAssignedPort(t *testing.T) {
 	t.Setenv("SSH_TTY", "/dev/pts/9")
 	for _, blocked := range []bool{false, true} {
-		env := hangar.Env{Dir: t.TempDir()}
+		env, d := configSetup(t)
 		if blocked {
 			if err := os.Mkdir(servePortPath(env), 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}
 		var out, warnings strings.Builder
-		listener, err := listenDashboard(env, []string{"--port", "0"}, &out, &warnings)
+		listener, err := listenDashboard(env, d, []string{"--port", "0"}, &out, &warnings)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -44,6 +45,51 @@ func TestServePublishesTheAssignedPort(t *testing.T) {
 			t.Errorf("saved port %q, error %v, warnings %q", data, err, warnings.String())
 		}
 	}
+}
+
+func TestIdleDashboardReleasesItsPortWhenTheSetupChanges(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	if out, err := exec.Command("git", "init", "--quiet", "--bare", "--initial-branch=main", remote).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	env := hangar.Env{Home: filepath.Join(root, "home"), Dir: filepath.Join(root, "hangar"), Host: "alpha", OS: runtime.GOOS, Now: time.Now}
+	d, err := hangar.Init(env, remote, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- serve(env, d, []string{"--port", "0"}) }()
+	// Wait for the first sync, then replace only the identity. No watched files
+	// change and no browser requests wake the dashboard.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(env.Dir, "state.json")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the dashboard never finished its first scan")
+		}
+	}
+	port := read(t, servePortPath(env))
+	if err := d.WithSetupLock(func() error {
+		write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"replacement"}`)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("the old dashboard kept running")
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatalf("the new dashboard couldn't take the port: %v", err)
+	}
+	listener.Close()
 }
 
 func TestOpenFindsThisMachinesDashboardAndNothingElse(t *testing.T) {

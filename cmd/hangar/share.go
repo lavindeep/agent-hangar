@@ -181,10 +181,25 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 		return errors.New("use: hangar share, hangar share --https <port>, or hangar share --off")
 	}
 	if *off {
-		return stopSharing(env, out)
+		// Shut off browser access before waiting for a sync. Removing the
+		// forward still has to be serialized with sharing and replacement.
+		if err := changePairing(env, d, func(pairing *server.Pairing) error {
+			*pairing = server.Pairing{}
+			return nil
+		}); errors.Is(err, errNotShared) {
+			fmt.Fprintln(out, "The dashboard isn't shared from this machine.")
+			return nil
+		} else if err != nil {
+			return err
+		}
+		return d.WithSetupLock(func() error { return stopSharing(env, out) })
 	}
+	return d.WithSetupLock(func() error { return startSharing(env, d, *https, out) })
+}
+
+func startSharing(env hangar.Env, d *hangar.Hangar, https int, out io.Writer) error {
 	// Tailscale reads port 0 as 443.
-	if *https < 1 || *https > 65535 {
+	if https < 1 || https > 65535 {
 		return errors.New("--https takes a port from 1 to 65535")
 	}
 	port, err := dashboardPort(env, d)
@@ -195,7 +210,7 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 	if err != nil {
 		return err
 	}
-	want := shared{Name: name, HTTPS: *https, Port: port}
+	want := shared{Name: name, HTTPS: https, Port: port}
 	c := loadConfig(env)
 	mine := c.Share != nil && c.Share.address() == want.address() && c.Share.Port == want.Port
 	if c.Share != nil && !mine {
@@ -212,7 +227,7 @@ func share(env hangar.Env, d *hangar.Hangar, args []string, out io.Writer) error
 	if reason := routes.taken(want); reason != "" {
 		free := 8443
 		for ; ; free++ {
-			if _, used := routes.TCP[strconv.Itoa(free)]; !used && free != *https {
+			if _, used := routes.TCP[strconv.Itoa(free)]; !used && free != https {
 				break
 			}
 		}
@@ -328,13 +343,13 @@ func stopSharing(env hangar.Env, out io.Writer) error {
 }
 
 // pair prints a code that pairs one more device. It replaces a code that still waits.
-func pair(env hangar.Env, out io.Writer) error {
+func pair(env hangar.Env, d *hangar.Hangar, out io.Writer) error {
 	c := loadConfig(env)
 	if c.Share == nil {
 		return errNotShared
 	}
 	code, waiting := server.NewCode()
-	if err := changePairing(env, func(pairing *server.Pairing) error { pairing.Code = waiting; return nil }); err != nil {
+	if err := changePairing(env, d, func(pairing *server.Pairing) error { pairing.Code = waiting; return nil }); err != nil {
 		return err
 	}
 	printCode(out, *c.Share, code)
@@ -356,7 +371,7 @@ func devices(env hangar.Env, out io.Writer) error {
 
 // unpair takes one device's access away. The device is the number or the name hangar devices
 // printed.
-func unpair(env hangar.Env, given string, out io.Writer) error {
+func unpair(env hangar.Env, d *hangar.Hangar, given string, out io.Writer) error {
 	c := loadConfig(env)
 	if c.Share == nil {
 		return errNotShared
@@ -372,7 +387,7 @@ func unpair(env hangar.Env, given string, out io.Writer) error {
 	if gone == nil {
 		return fmt.Errorf("no paired device matches %q. Run hangar devices to list them", given)
 	}
-	err = changePairing(env, func(pairing *server.Pairing) error {
+	err = changePairing(env, d, func(pairing *server.Pairing) error {
 		pairing.Devices = slices.DeleteFunc(pairing.Devices, func(device server.Device) bool { return device.Hash == gone.Hash })
 		return nil
 	})

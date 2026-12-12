@@ -21,9 +21,10 @@ type Repo struct {
 
 // Cmd supplies options for a git invocation.
 type Cmd struct {
-	Env    []string
-	Stdin  []byte
-	Stderr *bytes.Buffer
+	Context context.Context
+	Env     []string
+	Stdin   []byte
+	Stderr  *bytes.Buffer
 }
 
 // ExitError carries git's exit code and what it printed to stderr.
@@ -94,7 +95,11 @@ func (r Repo) RunWith(c Cmd, args ...string) (string, error) {
 // Raw runs git and returns stdout untouched, for blobs and NUL-separated lists.
 func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	const timeout = 2 * time.Minute
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	parent := c.Context
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	full := args
 	if r.Dir != "" {
@@ -106,6 +111,10 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	// Every path names a file or folder. A pattern like draft[1].md would also match draft1.md.
 	full = append([]string{"--literal-pathspecs", "-c", "core.autocrlf=false", "-c", "core.quotePath=false"}, full...)
 	cmd := exec.CommandContext(ctx, "git", full...)
+	if c.Context != nil {
+		// An ssh helper can keep the output pipes open after git stops.
+		cmd.WaitDelay = time.Second
+	}
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never",
 		"GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "LC_ALL=C")
 	cmd.Env = append(cmd.Env, c.Env...)
@@ -118,6 +127,9 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	err := cmd.Run()
 	if c.Stderr != nil {
 		c.Stderr.Write(stderr.Bytes())
+	}
+	if err := parent.Err(); err != nil {
+		return nil, err
 	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, &ExitError{Args: args, Code: 124, Stderr: fmt.Sprintf("timed out after %s", timeout)}

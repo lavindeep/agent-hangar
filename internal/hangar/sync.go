@@ -3,6 +3,7 @@ package hangar
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -95,7 +96,13 @@ type Report struct {
 
 // Sync brings this machine in line with the library and reports its state to the others.
 func (d *Hangar) Sync() (Report, error) {
-	release, err := d.lock()
+	return d.SyncContext(context.Background())
+}
+
+// SyncContext lets shutdown cancel the wait for the setup lock. Once a sync has
+// the lock, it runs to completion.
+func (d *Hangar) SyncContext(ctx context.Context) (Report, error) {
+	release, err := d.lockContext(ctx)
 	if err != nil {
 		return Report{}, err
 	}
@@ -863,11 +870,11 @@ func (d *Hangar) Fingerprint() string {
 
 // RemoteChanged asks the repository whether any ref moved since the last sync, without
 // downloading anything. It also retries an unsent report and checks the 5-minute heartbeat.
-func (d *Hangar) RemoteChanged() bool {
+func (d *Hangar) RemoteChanged(ctx context.Context) bool {
 	l := d.readLocal()
 	if l.RemoteDigest == "" || d.env.Now().Sub(l.ReportedAt) >= 5*time.Minute {
 		return true
 	}
-	refs, err := d.repo.Run("ls-remote", "--sort=refname", "origin", mainRef, "refs/hangar/*")
+	refs, err := d.repo.RunWith(gitx.Cmd{Context: ctx}, "ls-remote", "--sort=refname", "origin", mainRef, "refs/hangar/*")
 	return err != nil || refDigest(refs) != l.RemoteDigest
 }

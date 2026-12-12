@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
@@ -197,7 +198,7 @@ func TestShareServesTheDashboardToPairedDevicesAndOffUndoesOnlyThat(t *testing.T
 		t.Errorf("sharing at a second address should say to stop the first: %v", err)
 	}
 	out.Reset()
-	if err := pair(env, &out); err != nil {
+	if err := pair(env, d, &out); err != nil {
 		t.Fatal(err)
 	}
 	laptop := pairs("hangar pair")
@@ -208,10 +209,10 @@ func TestShareServesTheDashboardToPairedDevicesAndOffUndoesOnlyThat(t *testing.T
 	if config := read(t, configPath(env)); strings.Contains(config, phone.Value) || strings.Contains(config, laptop.Value) {
 		t.Error("config.json should keep a hash of each cookie, not the cookie")
 	}
-	if err := unpair(env, "iphone", &out); err != nil || sees(phone) || !sees(laptop) {
+	if err := unpair(env, d, "iphone", &out); err != nil || sees(phone) || !sees(laptop) {
 		t.Errorf("unpair should take away the one device it names: %v", err)
 	}
-	if err := unpair(env, "2", &out); err == nil || !strings.Contains(err.Error(), "hangar devices") {
+	if err := unpair(env, d, "2", &out); err == nil || !strings.Contains(err.Error(), "hangar devices") {
 		t.Errorf("unpairing a device that isn't listed should say so: %v", err)
 	}
 
@@ -239,7 +240,7 @@ func TestShareServesTheDashboardToPairedDevicesAndOffUndoesOnlyThat(t *testing.T
 	if err := share(env, d, []string{"--off"}, &out); err != nil || !strings.Contains(out.String(), "isn't shared") {
 		t.Errorf("a second share --off should say there is nothing to stop: %v\n%s", err, out.String())
 	}
-	if err := pair(env, &out); err == nil || !strings.Contains(err.Error(), "hangar share") {
+	if err := pair(env, d, &out); err == nil || !strings.Contains(err.Error(), "hangar share") {
 		t.Errorf("pair on a dashboard that isn't shared should say to share it first: %v", err)
 	}
 }
@@ -331,10 +332,39 @@ func TestShareChangesNothingWhenTailscaleCannotServe(t *testing.T) {
 	refused("the dashboard isn't running", "hangar service install")
 }
 
+func TestPausedConfigWriterKeepsItsLock(t *testing.T) {
+	env := hangar.Env{Dir: t.TempDir()}
+	synctest.Test(t, func(t *testing.T) {
+		err := updateConfig(env, func(c *config) error {
+			old := time.Now().Add(-time.Minute)
+			if err := os.Chtimes(lockPath(env), old, old); err != nil {
+				return err
+			}
+			start := time.Now()
+			unlock, err := lockConfig(env)
+			if err == nil {
+				unlock()
+				t.Fatal("a second writer took the paused writer's lock")
+			}
+			if elapsed := time.Since(start); elapsed != 5*time.Second {
+				t.Fatalf("the second writer waited %v, want 5s", elapsed)
+			}
+			c.Port = 8080
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := loadConfig(env).Port; got != 8080 {
+		t.Fatalf("the paused writer saved port %d, want 8080", got)
+	}
+}
+
 // A device pairs while hangar unpair runs. The change that waits for config.lock must start from
 // what the other saved, or the unpaired device comes back.
 func TestAChangeToPairingsWaitsForTheOtherAndKeepsIt(t *testing.T) {
-	env, _, _, _ := sharingWorld(t)
+	env, d := configSetup(t)
 	write(t, configPath(env), `{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 1, "devices": [{"name": "iPhone", "hash": "a"}]}}`)
 	unlock, err := lockConfig(env)
 	if err != nil {
@@ -342,7 +372,7 @@ func TestAChangeToPairingsWaitsForTheOtherAndKeepsIt(t *testing.T) {
 	}
 	paired := make(chan error)
 	go func() {
-		paired <- changePairing(env, func(pairing *server.Pairing) error {
+		paired <- changePairing(env, d, func(pairing *server.Pairing) error {
 			pairing.Devices = append(pairing.Devices, server.Device{Name: "Mac", Hash: "b"})
 			return nil
 		})
@@ -369,14 +399,14 @@ func TestNoChangeReplacesAConfigItCannotRead(t *testing.T) {
 		`{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 4747},}`,
 		`{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": "8443", "port": 4747}}`,
 	} {
-		env := hangar.Env{Dir: t.TempDir()}
+		env, d := configSetup(t)
 		if err := os.WriteFile(configPath(env), []byte(broken), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := stopSharing(env, io.Discard); err == nil {
 			t.Error("share --off went ahead with a config.json it couldn't read")
 		}
-		if err := changePairing(env, func(*server.Pairing) error { return nil }); err == nil {
+		if err := changePairing(env, d, func(*server.Pairing) error { return nil }); err == nil {
 			t.Error("a pairing change went ahead with a config.json it couldn't read")
 		}
 		if got := read(t, configPath(env)); got != broken {
@@ -450,4 +480,77 @@ func TestShareNamesOnlyTheOperatorStepWhenTailscaleDeniesAChange(t *testing.T) {
 	if !errors.As(err, new(stillForwarded)) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "sudo tailscale serve") {
 		t.Errorf("share --off should name the operator step and the command to run by hand, %q, got %v", want, err)
 	}
+}
+
+func configSetup(t *testing.T) (hangar.Env, *hangar.Hangar) {
+	t.Helper()
+	env := hangar.Env{Dir: t.TempDir()}
+	write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"old"}`)
+	d, err := hangar.Open(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env, d
+}
+
+func TestOldDashboardCannotWriteTheNewSetupsConfig(t *testing.T) {
+	env, old := configSetup(t)
+	handler := newServer(env, old, nil).Handler()
+	write(t, configPath(env), `{"share":{"code":{"expires":"2099-01-01T00:00:00Z"}}}`)
+	attempt := func() {
+		request := httptest.NewRequest(http.MethodPost, "https://example.test/pair", strings.NewReader(`{"code":"wrong"}`))
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		if err := old.WithSetupLock(func() error {
+			attempt()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if loadConfig(env).Share.Code.Wrong != 1 {
+			t.Fatal("the current dashboard should count one wrong code during a sync")
+		}
+		before := read(t, configPath(env))
+		// Replace the setup after the request starts but before it gets config.lock.
+		unlock, err := lockConfig(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			attempt()
+			close(done)
+		}()
+		synctest.Wait()
+		write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"new"}`)
+		unlock()
+		<-done
+		if read(t, configPath(env)) != before {
+			t.Fatal("the old dashboard spent a pairing attempt on the new setup")
+		}
+	})
+}
+
+func TestBrowserAccessStopsWhileSyncHoldsTheLock(t *testing.T) {
+	env, d := configSetup(t)
+	write(t, configPath(env), `{"share":{"devices":[{"name":"phone"}]}}`)
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan error, 1)
+		if err := d.WithSetupLock(func() error {
+			go func() { done <- share(env, d, []string{"--off"}, io.Discard) }()
+			synctest.Wait()
+			if len(loadConfig(env).Share.Devices) != 0 {
+				t.Fatal("browser access waited for the network sync")
+			}
+			// The replacement must still prevent any change to the forward.
+			write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"new"}`)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "set up again") {
+			t.Fatalf("wanted the replacement check, got %v", err)
+		}
+	})
 }

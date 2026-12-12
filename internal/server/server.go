@@ -45,16 +45,25 @@ func New(d *hangar.Hangar, assets fs.FS, pairing func() *Pairing, change func(fu
 }
 
 // Loop syncs when something on this machine changes and when the repository does, until
-// ctx ends. It looks at local files every 2 seconds and asks the repository every 60.
+// ctx ends or this setup goes away. It looks at local files every 2 seconds and asks
+// the repository every 60.
 func (s *Server) Loop(ctx context.Context) {
-	// recheck is when an edit becomes old enough for auto mode to accept. Nothing else
-	// would wake the loop for it.
+	if ctx.Err() != nil || s.d.CheckSetup() != nil {
+		return
+	}
+	// A deferred sync or an edit waiting for auto mode needs another look even
+	// when no files change.
 	var recheck time.Time
 	sync := func() {
-		s.mu.Lock()
+		// A dashboard action might itself be waiting for the command stopping the
+		// service. Try again on the next tick so shutdown never waits behind it.
+		if !s.mu.TryLock() {
+			recheck = time.Now()
+			return
+		}
 		defer s.mu.Unlock()
-		report, err := s.d.Sync()
-		if err != nil {
+		report, err := s.d.SyncContext(ctx)
+		if err != nil && ctx.Err() == nil {
 			log.Printf("sync failed: %v", err)
 		}
 		recheck = report.Recheck
@@ -73,6 +82,13 @@ func (s *Server) Loop(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err := s.d.CheckSetup(); err != nil {
+			log.Printf("stopping the dashboard: %v", err)
+			return
+		}
 		now := time.Now()
 		current := s.d.Fingerprint()
 		due := false
@@ -88,11 +104,35 @@ func (s *Server) Loop(ctx context.Context) {
 		due = due || (!recheck.IsZero() && now.After(recheck))
 		if !due && now.Sub(askedAt) >= time.Minute {
 			askedAt = now
-			due = s.d.RemoteChanged()
+			var err error
+			due, err = s.remoteChanged(ctx, ticker.C)
+			if err != nil {
+				return
+			}
 		}
 		if due {
 			sync()
 			synced, changedAt = current, time.Time{}
+		}
+	}
+}
+
+// The read-only probe can outlast a setup. Keep checking its identity while git waits.
+func (s *Server) remoteChanged(ctx context.Context, ticks <-chan time.Time) (bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	result := make(chan bool)
+	go func() { result <- s.d.RemoteChanged(ctx) }()
+	for {
+		select {
+		case changed := <-result:
+			return changed, ctx.Err()
+		case <-ticks:
+			if err := s.d.CheckSetup(); err != nil {
+				cancel()
+				<-result
+				return false, err
+			}
 		}
 	}
 }
@@ -138,7 +178,7 @@ func (s *Server) Handler() http.Handler {
 	get := func(pattern string, handle func(r *http.Request) (any, error)) {
 		allows[pattern] = "GET, HEAD"
 		mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
-			respond(w, handle, r)
+			s.respond(w, handle, r)
 		})
 	}
 	// A post changes something, then answers with the dashboard's new state.
@@ -151,7 +191,7 @@ func (s *Server) Handler() http.Handler {
 				writeJSON(w, http.StatusForbidden, api.Error{Error: "This page is out of date. Reload it."})
 				return
 			}
-			respond(w, func(r *http.Request) (any, error) {
+			s.respond(w, func(r *http.Request) (any, error) {
 				s.mu.Lock()
 				defer s.mu.Unlock()
 				if err := handle(r); err != nil {
@@ -305,6 +345,9 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A page on another site could frame the dashboard and trick the owner into clicking.
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		if s.stale(w) {
+			return
+		}
 		// A page on another site can make a browser call 127.0.0.1 under its own name, and a
 		// request through Tailscale comes from another device. Neither is this machine, so
 		// each needs the cookie of a paired device.
@@ -380,8 +423,20 @@ func decode(r *http.Request, into any) error {
 	return nil
 }
 
-func respond(w http.ResponseWriter, handle func(r *http.Request) (any, error), r *http.Request) {
+func (s *Server) stale(w http.ResponseWriter) bool {
+	if s.d == nil || s.d.CheckSetup() == nil {
+		return false
+	}
+	writeJSON(w, http.StatusServiceUnavailable, api.Error{Error: "This dashboard is out of date. Restart Agent Hangar."})
+	return true
+}
+
+func (s *Server) respond(w http.ResponseWriter, handle func(r *http.Request) (any, error), r *http.Request) {
 	value, err := handle(r)
+	// An unlocked read may have seen the clone of a replacement setup.
+	if s.stale(w) {
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, api.Error{Error: sentence(err.Error())})
 		return

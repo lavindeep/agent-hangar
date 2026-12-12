@@ -52,6 +52,9 @@ func (d *Hangar) UninstallWith(unreachable bool, before func() error, cleanup fu
 	}
 	// An editor may have saved through a parked original while the service
 	// stopped. Recheck it and retire the journal before copying any links.
+	if err := d.settleDiscards(); err != nil {
+		return nil, fmt.Errorf("couldn't check the previous discard: %w", err)
+	}
 	if err := d.settleCheckout(&l, true); err != nil {
 		return nil, fmt.Errorf("couldn't finish the previous sync: %w", err)
 	}

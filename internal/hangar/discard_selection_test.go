@@ -47,4 +47,15 @@ func TestDiscardRequiresEveryPendingChild(t *testing.T) {
 	if string(data) != "Keep working.\n" {
 		t.Fatalf("unselected working copy = %q", data)
 	}
+
+	// Once the child exists only in Git's index it has no row to select.
+	a.must(os.Remove(a.libraryPath(child)))
+	a.must(os.Remove(a.libraryPath(parent)))
+	a.sync()
+	if err := a.Discard([]string{id}, nil); err == nil || !strings.Contains(err.Error(), "unstage "+child) {
+		t.Fatalf("expected advice for the staged-only child, got %v", err)
+	}
+	if got := run(t, a.Folder(), "git", "show", ":"+child); got != "Keep staged." {
+		t.Fatalf("staged-only child = %q", got)
+	}
 }

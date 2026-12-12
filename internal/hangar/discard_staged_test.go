@@ -83,14 +83,14 @@ func TestDiscardLocksTheIndexUntilCheckout(t *testing.T) {
 	run(t, a.Folder(), "git", "add", "--", item, other)
 	write(t, a.libraryPath(item), "Working copy.\n")
 
-	// Try a normal git add as soon as reset writes its index. The live index
-	// must still hold the backed up version, and the writer must be locked out.
-	hook := a.libraryPath(".git/hooks/post-index-change")
+	// Try a normal git add after checkout. The live index must still
+	// hold the backed up version, and the writer must be locked out.
+	hook := a.libraryPath(".git/hooks/post-checkout")
 	write(t, hook, `#!/bin/sh
 test -f ../backup.zip && ! test -f .git/attempt || exit 0
 unset GIT_INDEX_FILE
 git show :instructions/default.md >.git/attempt
-git add -- instructions/default.md 2>>.git/attempt
+git add -- instructions/default.md 2>>.git/attempt || exit 0
 `)
 	a.must(os.Chmod(hook, 0o755))
 	a.must(a.Discard([]string{ChangeID(a.MachineID(), item)}, nil))
@@ -208,16 +208,13 @@ func TestDiscardKeepsTheDraftWhenCheckoutCannotStart(t *testing.T) {
 	run(t, a.Folder(), "git", "add", "--", item)
 	write(t, a.libraryPath(item), "Working.\n")
 
-	// Lock the temporary index between reset and checkout.
-	hook := a.libraryPath(".git/hooks/post-index-change")
-	write(t, hook, `#!/bin/sh
-case "$GIT_INDEX_FILE" in
-    *.discard-*) touch "$GIT_INDEX_FILE.lock" ;;
-esac
-`)
-	a.must(os.Chmod(hook, 0o755))
-	if err := a.Discard([]string{ChangeID(a.MachineID(), item)}, nil); err == nil || !strings.Contains(err.Error(), ".lock") {
-		t.Fatalf("expected a checkout lock error, got %v", err)
+	// Fail while Git prepares the replacement, before any file moves.
+	write(t, a.libraryPath(".gitattributes"), item+" filter=stop\n")
+	run(t, a.Folder(), "git", "config", "filter.stop.required", "true")
+	run(t, a.Folder(), "git", "config", "filter.stop.clean", "cat")
+	run(t, a.Folder(), "git", "config", "filter.stop.smudge", "exit 1")
+	if err := a.Discard([]string{ChangeID(a.MachineID(), item)}, nil); err == nil || !strings.Contains(err.Error(), "checkout-index") {
+		t.Fatalf("expected a checkout filter error, got %v", err)
 	}
 	if got := a.read(".claude/CLAUDE.md"); got != "Working.\n" {
 		t.Fatalf("working copy = %q", got)
@@ -409,7 +406,7 @@ func TestDiscardRestoresAFileReplacedByAFolderOnce(t *testing.T) {
 }
 
 func TestInterruptedDiscardPublishesOnlyTheBackedUpReset(t *testing.T) {
-	for _, name := range []string{"restored", "index changed", "backup missing", "foreign lock"} {
+	for _, name := range []string{"restored", "verification failed", "index changed", "backup missing", "foreign lock"} {
 		t.Run(name, func(t *testing.T) {
 			a := newWorld(t).library()
 			const item = "instructions/default.md"
@@ -436,8 +433,20 @@ func TestInterruptedDiscardPublishesOnlyTheBackedUpReset(t *testing.T) {
 
 			want := "Staged."
 			switch name {
-			case "restored":
+			case "restored", "verification failed":
 				want = "Be brief."
+				if name == "verification failed" {
+					ready, err := os.ReadFile(ix.path)
+					a.must(err)
+					write(t, ix.path, "Unreadable index")
+					if _, err := a.Sync(); err == nil || !strings.Contains(err.Error(), "retry") {
+						t.Fatalf("expected a retryable Git read failure, got %v", err)
+					}
+					if _, err := os.Stat(owner + ".json"); err != nil {
+						t.Fatalf("lost the unfinished reset: %v", err)
+					}
+					a.must(os.WriteFile(ix.path, ready, 0600))
+				}
 			case "index changed":
 				write(t, a.libraryPath(item), "Newer draft.\n")
 				other := &index{d: a.Hangar, path: live + ".other"}
@@ -453,7 +462,7 @@ func TestInterruptedDiscardPublishesOnlyTheBackedUpReset(t *testing.T) {
 				a.must(os.Remove(live + ".lock"))
 				write(t, live+".lock", "Git")
 			}
-			if name == "restored" {
+			if name == "restored" || name == "verification failed" {
 				a.sync()
 			} else if _, err := a.Sync(); err == nil || !strings.Contains(err.Error(), "git diff --cached") {
 				t.Fatalf("expected advice about the staged draft, got %v", err)
@@ -504,6 +513,13 @@ func TestDiscardIsolatesCheckoutFiltersAndHooks(t *testing.T) {
 		write(t, a.libraryPath(other), skill+"Staged.\n")
 		run(t, a.Folder(), "git", "add", "--", other)
 		write(t, a.libraryPath(other), skill+"Working.\n")
+		reset := a.libraryPath(".git/hooks/post-index-change")
+		write(t, reset, `#!/bin/sh
+case "$GIT_INDEX_FILE" in
+    *.discard-*) test -f .git/reset-ran || { touch .git/reset-ran && git add -- `+other+`; } ;;
+esac
+`)
+		a.must(os.Chmod(reset, 0755))
 		hook := a.libraryPath(".git/hooks/post-checkout")
 		write(t, hook, "#!/bin/sh\ngit add -- "+other+"\n")
 		a.must(os.Chmod(hook, 0755))
@@ -560,5 +576,34 @@ func TestInterruptedDiscardRemembersUntrackedFiles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDiscardChecksTheOriginalAfterTheBatch(t *testing.T) {
+	a := newWorld(t).library()
+	const item = "skills/review"
+	const file = item + "/SKILL.md"
+	const draft = skill + "Draft.\n"
+	write(t, a.libraryPath(file), draft)
+	root, err := os.OpenRoot(a.Folder())
+	a.must(err)
+	defer root.Close()
+	old, err := root.OpenFile(filepath.FromSlash(file), os.O_WRONLY|os.O_APPEND, 0)
+	a.must(err)
+	defer old.Close()
+	id := ChangeID(a.MachineID(), item)
+	a.must(a.Discard([]string{id}, nil))
+	_, err = old.WriteString("New save.\n")
+	a.must(err)
+	a.must(old.Close())
+	a.sync()
+	if got := a.read(".claude/" + file); got != draft+"New save.\n" {
+		t.Fatalf("late save = %q", got)
+	}
+	if _, waiting := a.changes()[id]; !waiting {
+		t.Fatal("the late save should wait for review")
+	}
+	if got := a.backupOf("discarded-edits/" + file); got != draft {
+		t.Fatalf("earlier draft in backup = %q", got)
 	}
 }

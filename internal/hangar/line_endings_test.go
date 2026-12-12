@@ -27,3 +27,18 @@ func TestJoiningLinksMatchingTextAndSavesTheOriginalLineEndings(t *testing.T) {
 		t.Fatalf("only the different instructions should wait: %+v", changes)
 	}
 }
+
+func TestQueuedKeepWinsWhenTheLibraryGetsTheSameText(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("alpha", map[string]string{".claude/skills/review/SKILL.md": skill})
+	crlf := strings.ReplaceAll(skill, "\n", "\r\n")
+	b := w.machine("beta", map[string]string{".claude/skills/review/SKILL.md": crlf})
+	a.sync()
+	a.must(a.KeepLocal([]string{ChangeID(b.MachineID(), "skills/review")}, nil))
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+	b.sync()
+	b.sync()
+	if b.isLink(".claude/skills/review") || b.read(".claude/skills/review/SKILL.md") != crlf || len(b.changes()) != 0 {
+		t.Fatal("the queued Keep should leave beta's original copy in place")
+	}
+}

@@ -320,16 +320,38 @@ func TestLinkOnlyTreatsLFAndCRLFAsEqualInText(t *testing.T) {
 		{"\x00\r\n", "\x00\n"}, {"\xff\r\n", "\xff\n"},
 		{"line\r", "line\n"}, {"line \r\n", "line\n"}, {"line\r\n", "line"},
 	} {
-		write(t, filepath.Join(source, "data"), pair[0])
-		write(t, filepath.Join(dest, "data"), pair[1])
+		write(t, filepath.Join(source, "data.txt"), pair[0])
+		write(t, filepath.Join(dest, "data.txt"), pair[1])
 		if p.Inspect(dest, source) != Differs {
 			t.Errorf("a real difference in data should keep the skill separate: %q", pair)
 		}
 	}
-	write(t, filepath.Join(source, "data"), "line\r\n")
-	write(t, filepath.Join(dest, "data"), "line\n")
+	write(t, filepath.Join(source, "data.txt"), "line\r\n")
+	write(t, filepath.Join(dest, "data.txt"), "line\n")
 	write(t, p.Backup, "unreadable backup")
-	if err := p.Link(dest, source); err == nil || IsLink(dest) || read(t, filepath.Join(dest, "data")) != "line\n" {
+	if err := p.Link(dest, source); err == nil || IsLink(dest) || read(t, filepath.Join(dest, "data.txt")) != "line\n" {
 		t.Fatal("the original skill must stay in place if it can't be backed up")
+	}
+}
+
+func TestLineEndingsCountInBinaryAssetsAndExecutableSkills(t *testing.T) {
+	p := placer(t)
+	src, dst := filepath.Join(p.Library, "skill"), filepath.Join(p.Home, "skill")
+	const pgm = "P5\n3 1\n255\n"
+	write(t, filepath.Join(src, "grid.pgm"), pgm+"\n\r\n")
+	write(t, filepath.Join(dst, "grid.pgm"), pgm+"\r\n\n")
+	if SameContent(src, dst) {
+		t.Error("different pixels should never count as a text match")
+	}
+	if runtime.GOOS != "windows" {
+		for dir, ending := range map[string]string{src: "\r\n", dst: "\n"} {
+			script := write(t, filepath.Join(dir, "scripts", "run.sh"), "#!/bin/sh"+ending)
+			if err := os.Chmod(script, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if SameContent(filepath.Join(src, "scripts"), filepath.Join(dst, "scripts")) {
+			t.Error("a carriage return changes the interpreter a script needs")
+		}
 	}
 }

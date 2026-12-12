@@ -583,6 +583,12 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 		return "", err
 	}
 	if tree == d.rev(head+"^{tree}") {
+		// A queued Keep still needs to match the machine's exact copy.
+		for i, p := range pending {
+			if !p.Held && p.Origin == "found" {
+				pending[i].Version = d.rev(head + ":" + p.Item)
+			}
+		}
 		return "", nil
 	}
 	commit, err := d.commitTree(tree, []string{head}, "waiting changes", machineSignature)

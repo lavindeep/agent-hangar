@@ -291,7 +291,7 @@ func compareEntry(a, b string, inFolder bool) State {
 			return Differs
 		case bytes.Equal(dataA, dataB):
 			return Same
-		case sameText(dataA, dataB):
+		case textFile(infoA) && textFile(infoB) && sameText(dataA, dataB):
 			return SameText
 		}
 		return Differs
@@ -313,6 +313,21 @@ func compareEntry(a, b string, inFolder bool) State {
 		}
 	}
 	return match
+}
+
+// Unknown assets can contain valid UTF-8 bytes. A carriage return in an
+// executable's first line can change the interpreter the system looks for.
+func textFile(info fs.FileInfo) bool {
+	if runtime.GOOS != "windows" && info.Mode()&0o111 != 0 {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(info.Name())) {
+	case ".md", ".mdx", ".rst", ".txt", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".ini",
+		".sh", ".bash", ".zsh", ".ps1", ".cmd", ".bat", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx",
+		".go", ".rs", ".rb", ".sql", ".html", ".css", ".xml", ".svg":
+		return true
+	}
+	return false
 }
 
 func sameText(a, b []byte) bool {

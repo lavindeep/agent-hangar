@@ -1,0 +1,43 @@
+name: Platform tests
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        type: string
+        required: true
+      parts:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ inputs.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.parts) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Git Bash on Windows includes the native Git executable. Put it
+      # before cmd/git.exe, which starts another process on every call.
+      - name: Use Git directly
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cygpath -w /mingw64/bin >> "$GITHUB_PATH"
+      - name: Test the sync engine
+        if: matrix.part != 'other'
+        shell: bash
+        run: scripts/test-part.sh $(( ${{ matrix.part }} - 1 )) $(( ${{ strategy.job-total }} - 1 ))
+      - name: Vet and test the other packages
+        if: matrix.part == 'other'
+        shell: bash
+        run: |
+          go vet ./...
+          go list ./... | grep -v '/internal/hangar$' | xargs go test -count=1 -timeout 30m

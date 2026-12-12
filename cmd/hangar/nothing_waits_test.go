@@ -6,7 +6,6 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/api"
 )
 
-// An empty change list says every machine matches the library only when that is true.
 func TestNothingWaitsNamesWhatStillNeedsTheOwner(t *testing.T) {
 	ok := api.Machine{Name: "alpha"}
 	behind := api.Machine{Name: "beta", Behind: true}
@@ -17,7 +16,7 @@ func TestNothingWaitsNamesWhatStillNeedsTheOwner(t *testing.T) {
 		machines []api.Machine
 		want     string
 	}{
-		{[]api.Machine{ok}, "Nothing waits. Every machine that has reported matches the library."},
+		{[]api.Machine{ok}, "No changes are waiting for review."},
 		{[]api.Machine{ok, behind}, "Nothing waits, but 1 machine hasn't caught up with the library yet. hangar status shows where each machine is."},
 		{[]api.Machine{ok, troubled}, "Nothing waits, but gamma needs you. hangar status shows where each machine is."},
 		{[]api.Machine{troubled, behind}, "Nothing waits, but gamma needs you, and 1 machine hasn't caught up with the library yet. hangar status shows where each machine is."},

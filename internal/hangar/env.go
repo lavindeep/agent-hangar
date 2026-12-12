@@ -274,6 +274,12 @@ func (d *Hangar) lock() (func(), error) {
 				os.Remove(path)
 				return nil, ErrNotSetUp
 			}
+			// Accept and discard also survey the clone. Finish an interrupted
+			// move before any of them can mistake part of it for a local edit.
+			if err := d.resumeMove(); err != nil {
+				file.Close()
+				return nil, fmt.Errorf("couldn't finish the previous sync: %w", err)
+			}
 			return func() { file.Close() }, nil
 		}
 		file.Close()

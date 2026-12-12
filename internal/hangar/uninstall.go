@@ -165,7 +165,12 @@ func (d *Hangar) KeptFolder() string { return filepath.Join(d.env.Dir, "library-
 // CheckUninstall returns the error that would stop Uninstall before it changes anything,
 // so the command line can check before it stops the background program.
 func (d *Hangar) CheckUninstall() error {
-	_, err := d.checkedLocal()
+	unlock, err := d.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = d.checkedLocal()
 	return err
 }
 
@@ -225,7 +230,7 @@ func (d *Hangar) removeIdentity(problems []string) error {
 	if len(problems) > 0 {
 		return nil
 	}
-	for _, name := range []string{"state.json", "local.json", "machine.json"} {
+	for _, name := range []string{"state.json", "local.json", "move.json", "machine.json"} {
 		if err := os.Remove(filepath.Join(d.env.Dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

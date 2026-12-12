@@ -55,3 +55,29 @@ func TestADroppedFileOverTheLimitIsRefusedWhole(t *testing.T) {
 		t.Fatalf("part of the drop reached the library clone: %v", err)
 	}
 }
+
+type checkingWriter struct {
+	*httptest.ResponseRecorder
+	check func()
+}
+
+func (w checkingWriter) Write(p []byte) (int, error) {
+	w.check()
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestSyncCanRunWhileSendingAnUploadReply(t *testing.T) {
+	s := New(nil, nil, nil, nil)
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/import/files", nil)
+	request.Header.Set("X-Hangar-Token", s.token)
+	reply := checkingWriter{httptest.NewRecorder(), func() {
+		if !s.mu.TryLock() {
+			t.Fatal("sending an upload reply still holds up sync")
+		}
+		s.mu.Unlock()
+	}}
+	s.Handler().ServeHTTP(reply, request)
+	if reply.Code != http.StatusBadRequest || reply.Body.Len() == 0 {
+		t.Fatal("expected a reply refusing the empty upload")
+	}
+}

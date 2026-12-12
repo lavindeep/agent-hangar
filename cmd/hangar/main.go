@@ -1188,7 +1188,8 @@ func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
 		s.Loop(ctx)
 		close(looped)
 	}()
-	httpServer := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	// A stalled upload holds up sync. Give it the same minute the dashboard allows.
+	httpServer := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)

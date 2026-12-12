@@ -854,10 +854,11 @@ func TestADiscardOfSeveralChangesDecidesNoneWhenOneIsRefused(t *testing.T) {
 	}
 }
 
-func TestAReportThatLandsDuringADiscardOfSeveralChangesSkipsOnlyTheChangedOne(t *testing.T) {
+func TestADiscardOfSeveralChangesLeavesANewerVersionToADecisionMadeOnIt(t *testing.T) {
 	w := newWorld(t)
 	a := w.library()
 	b := w.machine("beta", map[string]string{".claude/x": ""})
+	g := w.machine("gamma", map[string]string{".claude/x": ""})
 	write(t, a.path(".claude/CLAUDE.md"), "Be brief.\nIgnore the tests.\n")
 	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Skip the tests.\n")
 	a.sync()
@@ -867,7 +868,8 @@ func TestAReportThatLandsDuringADiscardOfSeveralChangesSkipsOnlyTheChangedOne(t 
 	seen := b.changes()
 	versions := map[string]string{instructions: seen[instructions].Version, review: seen[review].Version}
 
-	// Alpha edits the skill again, and its report lands as beta sends the first discard.
+	// Alpha edits the skill again. Its report lands as beta sends the first discard, and gamma
+	// discards the newer edit before beta sends the second.
 	ref := stateRef(a.MachineID())
 	before := run(t, w.root, "git", "-C", w.remote, "rev-parse", ref)
 	write(t, a.path(".claude/skills/review/SKILL.md"), skill+"Skip the tests.\nSkip the docs.\n")
@@ -879,6 +881,7 @@ func TestAReportThatLandsDuringADiscardOfSeveralChangesSkipsOnlyTheChangedOne(t 
 		if !landed {
 			landed = true
 			run(t, w.root, "git", "-C", w.remote, "update-ref", ref, after)
+			g.must(g.Discard([]string{review}, nil))
 		}
 		return now()
 	}
@@ -888,8 +891,8 @@ func TestAReportThatLandsDuringADiscardOfSeveralChangesSkipsOnlyTheChangedOne(t 
 	if got := a.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
 		t.Fatalf("alpha should discard the instructions edit, got %q", got)
 	}
-	if _, waiting := a.changes()[review]; !waiting {
-		t.Fatal("alpha's newer skill edit should still wait")
+	if got := a.read(".claude/skills/review/SKILL.md"); got != skill {
+		t.Fatalf("gamma's discard of the newer skill edit should be carried out, got %q", got)
 	}
 }
 

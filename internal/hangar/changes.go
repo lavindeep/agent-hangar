@@ -48,11 +48,19 @@ func (d *Hangar) readRequests(machine string) []request {
 
 // sendRequest adds a decision to another machine's list. The push succeeds only when the
 // list is still the one that was read, so two dashboards can't drop each other's entries.
+// A decision on a version the machine no longer reports is left out. That machine would skip
+// it, and it could replace a newer decision from another dashboard.
 func (d *Hangar) sendRequest(machine string, add request) error {
 	ref := requestsRef(machine)
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := d.fetch(); err != nil {
 			return fmt.Errorf("couldn't reach the repository, so the decision wasn't sent: %w", err)
+		}
+		if add.Version != "" {
+			state, _ := d.readState(machine)
+			if p, waiting := findPending(state.Pending, add.Item); !waiting || p.Version != add.Version {
+				return nil
+			}
 		}
 		old := d.rev(ref)
 		var list []request
@@ -317,8 +325,8 @@ func (d *Hangar) OfferAgain(machine, item string) error {
 // decide runs one decision per change id. A change on this machine is handled now. A
 // change on another machine is sent to it, and that machine carries it out at its next sync.
 // Every change is checked before any is decided, so a refusal leaves them all waiting.
-// Sending fetches newer reports, so a request carries the version that was checked. Its
-// machine skips it if that version changed meanwhile.
+// Sending fetches newer reports, so a request carries the version that was checked, and
+// isn't sent once its machine reports a newer one.
 func (d *Hangar) decide(ids []string, action string, versions map[string]string) error {
 	release, err := d.lock()
 	if err != nil {

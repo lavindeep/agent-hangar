@@ -111,7 +111,7 @@ func (d *Hangar) runRequests(l *local, s survey) (ran bool, failed []string) {
 			var err error
 			switch req.Action {
 			case "discard":
-				err = d.discardHere(p, l)
+				err = d.discardHere([]pendingItem{p}, l)
 			case "keep-local":
 				err = d.keepHere(p, l)
 			}
@@ -167,14 +167,107 @@ func decidable(p pendingItem, action string) error {
 	return nil
 }
 
-// discardHere undoes a waiting change on this machine. An edit goes back to the accepted
-// version. A file the machine had of its own gives way to the library's. Either way the
-// content that is removed is saved to the backup first.
-func (d *Hangar) discardHere(p pendingItem, l *local) error {
-	if err := decidable(p, "discard"); err != nil {
+// Check every staged entry and save every edit before resetting the first one.
+func (d *Hangar) discardHere(items []pendingItem, l *local) error {
+	var edits, found []pendingItem
+	for _, p := range items {
+		if err := decidable(p, "discard"); err != nil {
+			return err
+		}
+		if p.Origin == "found" {
+			found = append(found, p)
+		} else {
+			edits = append(edits, p)
+		}
+	}
+	if len(edits) == 0 {
+		return d.discardFound(found, l)
+	}
+	staged := make(map[string][]place.SavedFile)
+	err := d.withLockedIndex(func(ix *index) error {
+		for _, p := range edits {
+			files, err := d.stagedFiles(p.Item)
+			if err != nil {
+				return fmt.Errorf("couldn't back up the staged version of %s, so it was left alone: %w", p.Item, err)
+			}
+			staged[p.Item] = files
+		}
+		for _, p := range edits {
+			if err := d.saveEdit(p); err != nil {
+				return err
+			}
+			if files := staged[p.Item]; len(files) > 0 {
+				if err := d.placer.SaveFiles("discarded-staged/"+p.Item, files); err != nil {
+					return fmt.Errorf("couldn't back up the staged version of %s, so it was left alone: %w", p.Item, err)
+				}
+			}
+		}
+		if err := d.discardFound(found, l); err != nil {
+			return err
+		}
+		for _, p := range edits {
+			if err := ix.discardEdit(p); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	if p.Origin == "found" {
+	remaining, err := d.localEdits()
+	if err != nil {
+		return err
+	}
+	for _, entry := range remaining {
+		// Clutter stayed on purpose and is never a change.
+		if _, discarded := staged[itemOf(entry.Path)]; discarded && !hasIgnoredPart(entry.Path) {
+			return fmt.Errorf("%s still differs from the library after the discard. It is saved in the backup", entry.Path)
+		}
+	}
+	return nil
+}
+
+// Git writers reserve index.lock and rename it over the index to publish their changes.
+// Use that lock as our temporary index so git add can't slip between backup and checkout.
+func (d *Hangar) withLockedIndex(edit func(*index) error) error {
+	path, err := d.repo.Run("rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return err
+	}
+	lock := path + ".lock"
+	file, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("couldn't lock the library's Git index. Wait for Git to finish and try again: %w", err)
+	}
+	published := false
+	defer func() {
+		if !published {
+			os.Remove(lock)
+		}
+	}()
+	data, err := os.ReadFile(path)
+	if err == nil {
+		_, err = file.Write(data)
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := edit(&index{d: d, path: lock}); err != nil {
+		return err
+	}
+	if err := os.Rename(lock, path); err != nil {
+		return err
+	}
+	published = true
+	return nil
+}
+
+func (d *Hangar) discardFound(items []pendingItem, l *local) error {
+	for _, p := range items {
 		dests := d.destinations(p.Item, *l)
 		for _, id := range p.LiveOn {
 			if dest, known := dests[id]; known {
@@ -183,40 +276,50 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 				}
 			}
 		}
-		return nil
 	}
+	return nil
+}
+
+func (d *Hangar) saveEdit(p pendingItem) error {
 	path := d.libraryPath(p.Item)
-	inLibrary := d.rev(d.head()+":"+p.Item) != ""
 	// A link whose target is gone is still there to back up. An item the library keeps
 	// leaves its clutter, such as a skill's node_modules, on disk, so the backup skips it.
 	if _, err := os.Lstat(path); err == nil {
 		save := d.placer.SaveAs
-		if inLibrary && !d.foldersOverFiles(p.Item) {
+		if p.InLibrary && !d.foldersOverFiles(p.Item) {
 			save = d.placer.SaveOwnFiles
 		}
 		if err := save(path, "discarded-edits/"+p.Item); err != nil {
 			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Item, err)
 		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("couldn't check %s, so it was left alone: %w", p.Item, err)
 	}
+	return nil
+}
+
+func (ix *index) discardEdit(p pendingItem) error {
+	d := ix.d
+	path := d.libraryPath(p.Item)
 	// The index goes back too, so a file staged with git add doesn't stay behind.
-	if _, err := d.repo.Run("reset", "--quiet", "HEAD", "--", p.Item); err != nil {
+	if _, err := ix.run(nil, "reset", "--quiet", "HEAD", "--", p.Item); err != nil {
 		return err
 	}
-	if inLibrary {
-		if _, err := d.repo.Run("checkout", "--quiet", "HEAD", "--", p.Item); err != nil {
+	if p.InLibrary {
+		if _, err := ix.run(nil, "checkout", "--quiet", "HEAD", "--", p.Item); err != nil {
 			return err
 		}
 	}
 	// A skill the library doesn't have goes whole, with what git leaves such as a .venv, so
 	// it can be imported again. It is saved above.
-	if strings.HasPrefix(p.Item, "skills/") && !inLibrary {
+	if strings.HasPrefix(p.Item, "skills/") && !p.InLibrary {
 		if err := d.removeSkill(p.Item); err != nil {
 			return fmt.Errorf("%s is saved in the backup, but some of its folder is still there (%w). Discard it again, or delete %s, before you import it again", p.Item, err, path)
 		}
 	} else {
 		// git clean leaves the files an ignore rule hides, such as a source record. They go
 		// too, so the item matches the library.
-		ignored, err := d.untracked(gitx.Cmd{}, p.Item)
+		ignored, err := d.untracked(ix.cmd(nil), p.Item)
 		if err != nil {
 			return err
 		}
@@ -231,7 +334,7 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 		for _, rule := range strings.Fields(excludes) {
 			args = append(args, "-e", strings.TrimSuffix(rule, "/"))
 		}
-		if _, err := d.repo.Run(append(args, "--", p.Item)...); err != nil {
+		if _, err := ix.run(nil, append(args, "--", p.Item)...); err != nil {
 			return err
 		}
 		// Git keeps no folders, so the empty ones left in the item go here, deepest first.
@@ -249,17 +352,57 @@ func (d *Hangar) discardHere(p pendingItem, l *local) error {
 			os.Remove(folders[i]) // only when empty
 		}
 	}
-	edits, err := d.localEdits()
-	if err != nil {
-		return err
-	}
-	for _, entry := range edits {
-		// Clutter stayed on purpose and is never a change.
-		if itemOf(entry.Path) == p.Item && !hasIgnoredPart(entry.Path) {
-			return fmt.Errorf("%s still differs from the library after the discard. It is saved in the backup", entry.Path)
-		}
-	}
 	return nil
+}
+
+func (d *Hangar) stagedDiff(args ...string) (string, error) {
+	diff := []string{"diff", "--cached", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"}
+	return d.repo.Run(append(diff, args...)...)
+}
+
+// A file can change or disappear after git add. Read the staged blobs directly so
+// checkout filters and line ending conversions can't change what goes in the backup.
+func (d *Hangar) stagedFiles(item string) ([]place.SavedFile, error) {
+	out, err := d.stagedDiff("--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=d", "--", item)
+	if err != nil || out == "" {
+		return nil, err
+	}
+	var files []place.SavedFile
+	var ids []string
+	for out != "" {
+		header, rest, _ := strings.Cut(out, "\x00")
+		path, rest, ok := strings.Cut(rest, "\x00")
+		out = rest
+		fields := strings.Fields(header)
+		if !ok || len(fields) != 5 || path != item && !strings.HasPrefix(path, item+"/") {
+			return nil, fmt.Errorf("couldn't read the staged files for %s", item)
+		}
+		file := place.SavedFile{Suffix: strings.TrimPrefix(path, item)}
+		switch fields[1] {
+		case "100644":
+			file.Mode = 0o644
+		case "100755":
+			file.Mode = 0o755
+		case "120000":
+			file.Mode = fs.ModeSymlink | 0o777
+		default:
+			return nil, fmt.Errorf("save and unstage %s before you discard this change", path)
+		}
+		files = append(files, file)
+		ids = append(ids, fields[3])
+	}
+	blobs, err := d.repo.Blobs(ids)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't read the staged copy of %s: %w", item, err)
+	}
+	for i, id := range ids {
+		data, ok := blobs[id]
+		if !ok {
+			return nil, fmt.Errorf("couldn't read the staged copy of %s", item+files[i].Suffix)
+		}
+		files[i].Data = data
+	}
+	return files, nil
 }
 
 // foldersOverFiles reports whether a path the library tracks under item is a folder here.
@@ -392,6 +535,7 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 // decideEach checks each change, and with check false decides each one on this machine. A
 // change on another machine goes into sends, for decide to send once every change passed.
 func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, sends map[string]request, check bool) error {
+	var discards []pendingItem
 	for _, id := range ids {
 		machine, item, err := splitChangeID(id)
 		if err != nil {
@@ -442,7 +586,8 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 		case check:
 			err = decidable(p, action)
 		case action == "discard":
-			err = d.discardHere(p, l)
+			discards = append(discards, p)
+			continue
 		default:
 			err = d.keepHere(p, l)
 		}
@@ -455,10 +600,16 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 			}
 		}
 	}
+	if len(discards) > 0 {
+		if err := d.discardHere(discards, l); err != nil {
+			return err
+		}
+		return d.saveLocal(*l)
+	}
 	return nil
 }
 
-// Discard undoes waiting changes. See discardHere for what that means for each kind.
+// Discard restores library edits and replaces a machine's own copies with the library's.
 func (d *Hangar) Discard(ids []string, versions map[string]string) error {
 	return d.decide(ids, "discard", versions)
 }

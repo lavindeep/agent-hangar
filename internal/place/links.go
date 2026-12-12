@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 )
 
@@ -364,34 +365,35 @@ func freeName(name string, saved []string) string {
 	}
 }
 
-// holdsCopy reports whether files already hold the bytes of the file at source under name or
-// one of the numbered names freeName gives. A failed write saves the same file before every
-// try, and one copy is enough. Folders and links are always saved again.
-func holdsCopy(files []*zip.File, source, name string) bool {
-	info, err := os.Lstat(source)
-	if err != nil || !info.Mode().IsRegular() {
-		return false
-	}
-	data, err := os.ReadFile(source)
-	if err != nil {
-		return false
-	}
-	byName := map[string]*zip.File{}
-	for _, item := range files {
-		byName[item.Name] = item
+// A retry needs no new copy when a numbered backup already holds the same files.
+// SaveFiles writes each staged group in Git's path order, including the file modes.
+func holdsCopy(files []*zip.File, name string, want []SavedFile) bool {
+	dir, _ := path.Split(name)
+	groups := map[string][]*zip.File{}
+	for _, file := range files {
+		if rel, ok := strings.CutPrefix(file.Name, dir); ok {
+			base, _, _ := strings.Cut(rel, "/")
+			groups[dir+base] = append(groups[dir+base], file)
+		}
 	}
 	for number := 1; ; number++ {
-		item, found := byName[numbered(name, number)]
+		base := numbered(name, number)
+		group, found := groups[base]
 		if !found {
 			return false
 		}
-		reader, err := item.Open()
-		if err != nil {
-			continue
-		}
-		saved, err := io.ReadAll(reader)
-		reader.Close()
-		if err == nil && bytes.Equal(saved, data) {
+		if slices.EqualFunc(group, want, func(item *zip.File, file SavedFile) bool {
+			if item.Name != base+file.Suffix || file.Mode != 0 && item.Mode() != file.Mode {
+				return false
+			}
+			reader, err := item.Open()
+			if err != nil {
+				return false
+			}
+			defer reader.Close()
+			saved, err := io.ReadAll(reader)
+			return err == nil && bytes.Equal(saved, file.Data)
+		}) {
 			return true
 		}
 	}
@@ -478,7 +480,48 @@ func (p Placer) SaveAs(path, name string) error { return p.saveAs(path, name, fa
 // node_modules, apart from .git. The caller must leave that clutter where it is.
 func (p Placer) SaveOwnFiles(path, name string) error { return p.saveAs(path, name, true) }
 
+// SavedFile holds a copy from memory. Suffix is empty for a single file or starts
+// with a slash for a file inside a folder.
+type SavedFile struct {
+	Suffix string
+	Mode   fs.FileMode
+	Data   []byte
+}
+
+// SaveFiles keeps the files under one numbered name, like SaveAs for a folder.
+func (p Placer) SaveFiles(name string, files []SavedFile) error {
+	return p.saveArchive(name, func(old []*zip.File) bool {
+		return holdsCopy(old, name, files)
+	}, func(writer *zip.Writer, name string) error {
+		for _, file := range files {
+			header := &zip.FileHeader{Name: name + file.Suffix, Method: zip.Deflate}
+			header.SetMode(file.Mode)
+			entry, err := writer.CreateHeader(header)
+			if err != nil {
+				return err
+			}
+			if _, err := entry.Write(file.Data); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (p Placer) saveAs(path, name string, ownFiles bool) error {
+	return p.saveArchive(name, func(old []*zip.File) bool {
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		data, err := readRegularFile(path, info)
+		return err == nil && holdsCopy(old, name, []SavedFile{{Data: data}})
+	}, func(writer *zip.Writer, name string) error {
+		return addTree(writer, path, name, ownFiles)
+	})
+}
+
+func (p Placer) saveArchive(name string, savedAlready func([]*zip.File) bool, add func(*zip.Writer, string) error) error {
 	old, err := zip.OpenReader(p.Backup)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("the existing backup at %s can't be read: %w", p.Show(p.Backup), err)
@@ -490,7 +533,7 @@ func (p Placer) saveAs(path, name string, ownFiles bool) error {
 		}
 	}
 	defer closeOld()
-	if old != nil && holdsCopy(old.File, path, name) {
+	if old != nil && savedAlready(old.File) {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(p.Backup), 0o700); err != nil {
@@ -518,7 +561,21 @@ func (p Placer) saveAs(path, name string, ownFiles bool) error {
 		}
 	}
 	closeOld()
-	name = freeName(name, saved)
+	err = add(writer, freeName(name, saved))
+	if err != nil {
+		return fail(err)
+	}
+	if err := writer.Close(); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(partial, p.Backup)
+}
+
+func addTree(writer *zip.Writer, path, name string, ownFiles bool) error {
 	add := func(file, inside string, info fs.FileInfo) error {
 		header, err := zip.FileInfoHeader(info)
 		if err != nil {
@@ -537,14 +594,14 @@ func (p Placer) saveAs(path, name string, ownFiles bool) error {
 			_, err = io.WriteString(entry, target)
 			return err
 		}
-		data, err := os.ReadFile(file)
+		data, err := readRegularFile(file, info)
 		if err != nil {
 			return err
 		}
 		_, err = entry.Write(data)
 		return err
 	}
-	err = filepath.Walk(path, func(file string, info fs.FileInfo, err error) error {
+	return filepath.Walk(path, func(file string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -564,17 +621,31 @@ func (p Placer) saveAs(path, name string, ownFiles bool) error {
 		}
 		return add(file, inside, info)
 	})
+}
+
+func readRegularFile(file string, info fs.FileInfo) ([]byte, error) {
+	if !info.Mode().IsRegular() {
+		kind := "special file"
+		if info.Mode()&fs.ModeNamedPipe != 0 {
+			kind = "named pipe"
+		}
+		return nil, fmt.Errorf("%s is a %s. Move it out of the folder and try again", file, kind)
+	}
+	// A pipe can replace the file after Lstat. Open without waiting for a writer,
+	// then check the open file before reading any bytes.
+	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return fail(err)
+		return nil, err
 	}
-	if err := writer.Close(); err != nil {
-		out.Close()
-		return err
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
 	}
-	if err := out.Close(); err != nil {
-		return err
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, fmt.Errorf("%s changed while it was being opened. Try again", file)
 	}
-	return os.Rename(partial, p.Backup)
+	return io.ReadAll(f)
 }
 
 // Unlink turns a link into a real copy of what it points at, so the path keeps working once
@@ -618,7 +689,7 @@ func copyTree(from, to string) error {
 			}
 			return os.Symlink(link, dest)
 		}
-		data, err := os.ReadFile(file)
+		data, err := readRegularFile(file, info)
 		if err != nil {
 			return err
 		}

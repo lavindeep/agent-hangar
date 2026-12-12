@@ -170,6 +170,9 @@ func hangarDecision(args []string) bool {
 // before it routes a request, so /api/%6dode reads as /api/mode. An escaped / stays escaped,
 // because the server doesn't route it as a separator.
 func unescaped(word string) string {
+	if !strings.Contains(word, "%") {
+		return word
+	}
 	return percentEscape.ReplaceAllStringFunc(word, func(escape string) string {
 		value, _ := strconv.ParseUint(escape[1:], 16, 8)
 		if c := byte(value); c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-._~", c) >= 0 {

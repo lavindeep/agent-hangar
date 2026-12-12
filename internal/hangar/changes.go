@@ -46,9 +46,12 @@ func (d *Hangar) readRequests(machine string) []request {
 	return list
 }
 
+// errNewer means a machine reported a newer version of a change while its decision was sent.
+var errNewer = errors.New("a newer version was reported")
+
 // sendRequest adds a decision to another machine's list. The push succeeds only when the
 // list is still the one that was read, so two dashboards can't drop each other's entries.
-// A decision on a version the machine no longer reports is left out. That machine would skip
+// A decision on a version the machine no longer reports isn't sent. That machine would skip
 // it, and it could replace a newer decision from another dashboard.
 func (d *Hangar) sendRequest(machine string, add request) error {
 	ref := requestsRef(machine)
@@ -59,7 +62,7 @@ func (d *Hangar) sendRequest(machine string, add request) error {
 		if add.Version != "" {
 			state, _ := d.readState(machine)
 			if p, waiting := findPending(state.Pending, add.Item); !waiting || p.Version != add.Version {
-				return nil
+				return errNewer
 			}
 		}
 		old := d.rev(ref)
@@ -325,8 +328,8 @@ func (d *Hangar) OfferAgain(machine, item string) error {
 // decide runs one decision per change id. A change on this machine is handled now. A
 // change on another machine is sent to it, and that machine carries it out at its next sync.
 // Every change is checked before any is decided, so a refusal leaves them all waiting.
-// Sending fetches newer reports, so a request carries the version that was checked, and
-// isn't sent once its machine reports a newer one.
+// Sending fetches newer reports, so a request carries the version that was checked. One
+// whose machine reported a newer version meanwhile isn't sent, and the error names it.
 func (d *Hangar) decide(ids []string, action string, versions map[string]string) error {
 	release, err := d.lock()
 	if err != nil {
@@ -342,19 +345,46 @@ func (d *Hangar) decide(ids []string, action string, versions map[string]string)
 	}
 	// The command line can name one change twice, by its number and by its path.
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
-	checked := map[string]string{}
+	sends := map[string]request{}
 	for _, check := range []bool{true, false} {
-		if err := d.decideEach(ids, action, versions, &l, checked, check); err != nil {
+		if err := d.decideEach(ids, action, versions, &l, sends, check); err != nil {
 			return err
 		}
 	}
-	_, err = d.sync()
-	return err
+	var newer []string
+	for _, id := range ids {
+		send, remote := sends[id]
+		if !remote {
+			continue
+		}
+		machine, _, _ := splitChangeID(id)
+		send.At = d.env.Now().UTC()
+		if err := d.sendRequest(machine, send); errors.Is(err, errNewer) {
+			state, _ := d.readState(machine)
+			newer = append(newer, send.Item+" on "+state.Name)
+		} else if err != nil {
+			return err
+		}
+	}
+	if _, err := d.sync(); err != nil {
+		return err
+	}
+	if len(newer) == 0 {
+		return nil
+	}
+	names, them := strings.Join(newer, ", "), "it"
+	if len(newer) > 1 {
+		them = "them"
+	}
+	if len(newer) == len(ids) {
+		return fmt.Errorf("%s changed after you opened %s, so nothing was decided", names, them)
+	}
+	return fmt.Errorf("%s changed after you opened %s, so this decision wasn't sent for %s. The rest were decided", names, them, them)
 }
 
-// decideEach checks each change and notes the version of one on another machine in checked.
-// With check false it decides each one instead.
-func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, checked map[string]string, check bool) error {
+// decideEach checks each change, and with check false decides each one on this machine. A
+// change on another machine goes into sends, for decide to send once every change passed.
+func (d *Hangar) decideEach(ids []string, action string, versions map[string]string, l *local, sends map[string]request, check bool) error {
 	for _, id := range ids {
 		machine, item, err := splitChangeID(id)
 		if err != nil {
@@ -362,9 +392,6 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 		}
 		if machine != d.id.ID {
 			if !check {
-				if err := d.sendRequest(machine, request{Action: action, Item: item, Version: checked[id], At: d.env.Now().UTC()}); err != nil {
-					return err
-				}
 				continue
 			}
 			state, known := d.readState(machine)
@@ -390,7 +417,7 @@ func (d *Hangar) decideEach(ids []string, action string, versions map[string]str
 			if seen, _, _ := strings.Cut(versions[id], ":"); versions[id] != "" && seen != p.Version {
 				return fmt.Errorf("%s changed on %s after you opened it. Look at it again, then decide", item, state.Name)
 			}
-			checked[id] = p.Version
+			sends[id] = request{Action: action, Item: item, Version: p.Version}
 			continue
 		}
 		s, err := d.survey(l)

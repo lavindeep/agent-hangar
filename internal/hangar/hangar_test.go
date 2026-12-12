@@ -886,7 +886,10 @@ func TestADiscardOfSeveralChangesLeavesANewerVersionToADecisionMadeOnIt(t *testi
 		return now()
 	}
 
-	b.must(b.Discard([]string{instructions, review}, versions))
+	err := b.Discard([]string{instructions, review}, versions)
+	if err == nil || err.Error() != "skills/review on alpha changed after you opened it, so this decision wasn't sent for it. The rest were decided" {
+		t.Fatalf("beta should say the skill's discard wasn't sent, got %v", err)
+	}
 	a.sync()
 	if got := a.read(".claude/CLAUDE.md"); got != "Be brief.\n" {
 		t.Fatalf("alpha should discard the instructions edit, got %q", got)

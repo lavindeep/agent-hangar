@@ -530,7 +530,7 @@ func initMachine(env hangar.Env, args []string) error {
 	fmt.Printf("This machine is %s (%s).\n", d.Name(), d.MachineID())
 	printReport(report)
 	if report.Waiting > 0 {
-		fmt.Println("Instructions files, skills and subagents this machine already had stay as they are, except copies the same as the library's, which became links. The ones that stay wait for you to add them to the library or keep them here.")
+		fmt.Println("Your existing files stay in place. Identical copies become links. Choose which remaining files to share or keep on this machine.")
 	}
 	warnIfNotOnPath(env.Exe)
 	if *noService {
@@ -645,7 +645,11 @@ func printReport(report hangar.Report) {
 			them = "it"
 		}
 		fmt.Printf("%s on this machine. See %s with: hangar changes\n", plural(report.Waiting, "1 change waits", "%d changes wait"), them)
-	case len(report.Problems) == 0:
+	case len(report.Problems) > 0:
+		return
+	case report.Targets == 0:
+		fmt.Println("No agent tools found. Open Claude Code, Codex, or Antigravity once, then run hangar sync.")
+	default:
 		fmt.Println("This machine matches the library.")
 	}
 }
@@ -691,6 +695,8 @@ func status(d *hangar.Hangar) error {
 			state = plural(waiting[machine.ID], "1 change waits", "%d changes wait")
 		case machine.Behind:
 			state = "behind"
+		case len(machine.Targets) == 0:
+			state = "no tools found"
 		}
 		name := machine.Name
 		if machine.Self {
@@ -868,8 +874,6 @@ func leavingNote(entry api.HistoryEntry, diff api.Diff, names map[string]string)
 	return note
 }
 
-// nothingWaits says so, and names what still needs the owner, so an empty list never
-// says every machine matches the library while one doesn't.
 func nothingWaits(machines []api.Machine) string {
 	var troubled []string
 	behind := 0
@@ -893,7 +897,7 @@ func nothingWaits(machines []api.Machine) string {
 		notes = append(notes, plural(behind, "1 machine hasn't", "%d machines haven't")+" caught up with the library yet")
 	}
 	if len(notes) == 0 {
-		return "Nothing waits. Every machine that has reported matches the library."
+		return "No changes are waiting for review."
 	}
 	return "Nothing waits, but " + strings.Join(notes, ", and ") + ". hangar status shows where each machine is."
 }

@@ -517,7 +517,7 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 // report, so it shows the address without a login, a query, or anything secret-like.
 func importNote(path string) string {
 	var source struct{ URL, Commit string }
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := place.ReadRegularFile(path); err == nil {
 		_ = json.Unmarshal(data, &source)
 	}
 	const waits = "Someone else wrote it, so it waits for you in auto mode too."

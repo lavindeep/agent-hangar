@@ -149,20 +149,63 @@ func (p Placer) link(dest, source string, replace bool) error {
 		return symlink(source, dest)
 	}
 
-	// The disk or the account may not allow links. Make the link before moving
-	// anything the tool reads, on the same disk as the copy it will replace.
-	next := filepath.Join(dir, ".hangar-"+rand.Text())
-	if err := symlink(source, next); err != nil {
+	r, err := p.prepareLink(dest, source, state)
+	if err != nil {
 		return err
 	}
-	defer os.Remove(next)
+	defer r.Close()
+	return r.Apply()
+}
+
+// Replacement holds a temporary link until every copy in a discard has a backup.
+type Replacement struct {
+	dest, source, next string
+	state              State
+	unchanged          func() bool
+}
+
+// PrepareReplace prepares a differing copy without moving it. The caller must
+// close the replacement even if another copy can't be backed up.
+func (p Placer) PrepareReplace(dest, source string) (*Replacement, error) {
+	if p.Inspect(dest, source) != Differs {
+		return nil, fmt.Errorf("%s changed. Look at it again, then decide", p.Show(dest))
+	}
+	return p.prepareLink(dest, source, Differs)
+}
+
+func (p Placer) prepareLink(dest, source string, state State) (*Replacement, error) {
+	// The disk or the account may not allow links. Make the link before moving
+	// anything the tool reads, on the same disk as the copy it will replace.
+	next := filepath.Join(filepath.Dir(dest), ".hangar-"+rand.Text())
+	if err := symlink(source, next); err != nil {
+		return nil, err
+	}
+	r := &Replacement{dest: dest, source: source, next: next, state: state}
 	if state == Differs || state == SameText || state == Same && holdsUncounted(dest) {
-		if err := p.Save(dest); err != nil {
-			return fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
+		check, err := p.SaveEdit(dest, p.backupName(dest), false)
+		if err != nil {
+			r.Close()
+			return nil, fmt.Errorf("couldn't back up %s, so it was left alone: %w", p.Show(dest), err)
 		}
-		if state != Differs {
+		if state == Differs {
+			r.unchanged = check
+		} else {
 			keepInstalled(dest, source)
 		}
+	}
+	return r, nil
+}
+
+func (r *Replacement) Close() { os.Remove(r.next) }
+
+func (r *Replacement) Apply() error {
+	dest, state := r.dest, r.state
+	if r.unchanged != nil && !r.unchanged() {
+		// Two tools can share the same physical folder.
+		if LinkTarget(dest) == r.source {
+			return nil
+		}
+		return fmt.Errorf("%s changed after it was backed up. Look at it again, then decide", dest)
 	}
 	// Rename replaces a file directly. A folder must be out of the way first.
 	info, err := os.Lstat(dest)
@@ -179,7 +222,7 @@ func (p Placer) link(dest, source string, replace bool) error {
 			return err
 		}
 	}
-	return os.Rename(next, dest)
+	return os.Rename(r.next, dest)
 }
 
 func symlink(source, dest string) error {
@@ -641,6 +684,15 @@ func readTree(path string, ownFiles bool, writer *zip.Writer, name string) ([]sa
 		return err
 	})
 	return entries, err
+}
+
+// ReadRegularFile rejects links and special files without waiting on a pipe.
+func ReadRegularFile(file string) ([]byte, error) {
+	info, err := os.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	return readRegularFile(file, info)
 }
 
 func readRegularFile(file string, info fs.FileInfo) ([]byte, error) {

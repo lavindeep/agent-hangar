@@ -19,7 +19,7 @@ func TestDiscardWaitsForAllBackupsAndReusesSavedCopies(t *testing.T) {
 	write(t, a.libraryPath(first), "Working copy.\n")
 	write(t, a.libraryPath(second+"/SKILL.md"), skill+"Later.\n")
 	write(t, a.libraryPath(third+"/SKILL.md"), skill+"Unfinished.\n")
-	pipe := a.libraryPath(third + "/events")
+	pipe := a.libraryPath(third + "/" + sourceFile)
 	a.must(syscall.Mkfifo(pipe, 0o600))
 
 	ids := []string{ChangeID(a.MachineID(), first), ChangeID(a.MachineID(), second), ChangeID(a.MachineID(), third)}
@@ -46,5 +46,22 @@ func TestDiscardWaitsForAllBackupsAndReusesSavedCopies(t *testing.T) {
 	}
 	if got := run(t, a.Folder(), "git", "status", "--porcelain"); got != "" {
 		t.Fatalf("edits left after retry: %s", got)
+	}
+}
+
+func TestDiscardBacksUpAllFoundCopiesBeforeLinking(t *testing.T) {
+	w := newWorld(t)
+	w.library()
+	b := w.machine("beta", map[string]string{
+		".claude/CLAUDE.md":              "Mine.\n",
+		".claude/skills/review/SKILL.md": skill + "Mine.\n",
+	})
+	b.must(syscall.Mkfifo(b.path(".claude/skills/review/events"), 0o600))
+	ids := []string{ChangeID(b.MachineID(), "instructions/default.md"), ChangeID(b.MachineID(), "skills/review")}
+	if err := b.Discard(ids, nil); err == nil || !strings.Contains(err.Error(), "named pipe") {
+		t.Fatalf("expected a backup error for the pipe, got %v", err)
+	}
+	if got := b.read(".claude/CLAUDE.md"); got != "Mine.\n" {
+		t.Fatalf("the failed backup replaced the first copy with %q", got)
 	}
 }

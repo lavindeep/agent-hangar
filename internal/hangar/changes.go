@@ -170,22 +170,38 @@ func decidable(p pendingItem, action string) error {
 
 // Check every staged entry and save every edit before resetting the first one.
 func (d *Hangar) discardHere(items []pendingItem, l *local) error {
-	var edits, found []pendingItem
+	var edits []pendingItem
 	for _, p := range items {
 		if err := decidable(p, "discard"); err != nil {
 			return err
 		}
-		if p.Origin == "found" {
-			found = append(found, p)
-		} else {
+		if p.Origin != "found" {
 			edits = append(edits, p)
 		}
 	}
 	if len(edits) == 0 {
-		return d.discardFound(found, l)
+		return d.checkAndReplaceFound(items, l)
 	}
 	staged := make(map[string][]place.SavedFile)
 	err := d.withLockedIndex(func(live *index) error {
+		// Resetting a child also evicts a file staged at a parent path.
+		paths, err := live.run(nil, "ls-files", "-z")
+		if err != nil {
+			return err
+		}
+		parents := make(map[string]string)
+		for _, p := range edits {
+			for i := range p.Item {
+				if p.Item[i] == '/' {
+					parents[p.Item[:i]] = p.Item
+				}
+			}
+		}
+		for path := range strings.SplitSeq(paths, "\x00") {
+			if child, ok := parents[path]; ok {
+				return fmt.Errorf("save and unstage %s before you discard %s", path, child)
+			}
+		}
 		for _, p := range edits {
 			files, err := d.stagedFiles(p.Item)
 			if err != nil {
@@ -206,7 +222,7 @@ func (d *Hangar) discardHere(items []pendingItem, l *local) error {
 				}
 			}
 		}
-		if err := d.discardFound(found, l); err != nil {
+		if err := d.checkAndReplaceFound(items, l); err != nil {
 			return err
 		}
 		for i, p := range edits {
@@ -285,15 +301,55 @@ func (d *Hangar) releaseDiscardLock() error {
 	return os.Remove(owner)
 }
 
-func (d *Hangar) discardFound(items []pendingItem, l *local) error {
+// An editor can save between the survey and the backup, including while a
+// previous queued discard runs. Check the version again after saving, then
+// check each copy against its backup just before replacing it.
+func (d *Hangar) checkDiscardVersions(items []pendingItem) error {
+	current := make([]pendingItem, len(items))
+	for i, p := range items {
+		current[i] = pendingItem{Item: p.Item, Origin: p.Origin, Held: p.Held, source: p.source}
+	}
+	if _, err := d.snapshot("HEAD", current); err != nil {
+		return err
+	}
+	for i, p := range items {
+		if current[i].Version != p.Version {
+			return staleChange("%s changed. Look at it again, then decide", p.Item)
+		}
+	}
+	return nil
+}
+
+// Prepare all found copies and check the whole selection before changing any file.
+func (d *Hangar) checkAndReplaceFound(items []pendingItem, l *local) error {
+	var copies []*place.Replacement
 	for _, p := range items {
+		if p.Origin != "found" {
+			continue
+		}
 		dests := d.destinations(p.Item, *l)
 		for _, id := range p.LiveOn {
-			if dest, known := dests[id]; known {
-				if err := d.placer.Replace(dest, d.libraryPath(p.Item)); err != nil {
-					return err
-				}
+			dest, known := dests[id]
+			if !known {
+				continue
 			}
+			r, err := d.placer.PrepareReplace(dest, d.libraryPath(p.Item))
+			if err != nil {
+				return err
+			}
+			defer r.Close()
+			copies = append(copies, r)
+			if dest != p.source && !place.SameContent(dest, p.source) {
+				return staleChange("%s changed. Look at it again, then decide", p.Item)
+			}
+		}
+	}
+	if err := d.checkDiscardVersions(items); err != nil {
+		return err
+	}
+	for _, r := range copies {
+		if err := r.Apply(); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -317,8 +373,7 @@ func (d *Hangar) saveEdit(p pendingItem) (func() bool, error) {
 	return check, nil
 }
 
-// Only publish this item's reset after its checkout succeeds. A later
-// failure must leave both earlier resets and any remaining drafts intact.
+// Publish each reset separately so a later failure leaves earlier resets intact.
 func (live *index) discardEdit(p pendingItem, unchanged func() bool) error {
 	data, err := os.ReadFile(live.path)
 	if err != nil {
@@ -335,10 +390,18 @@ func (live *index) discardEdit(p pendingItem, unchanged func() bool) error {
 	if !unchanged() {
 		return staleChange("%s changed after it was backed up. Look at it again, then decide", p.Item)
 	}
-	if err := ix.restoreEdit(p); err != nil {
-		return err
+	err = ix.restoreEdit(p)
+	if err != nil {
+		// A post-checkout hook can fail after Git restored the files.
+		// Publish the reset only if the tracked files match it.
+		if !p.InLibrary {
+			return err
+		}
+		if _, diff := ix.run(nil, "diff", "--quiet", "--", p.Item); diff != nil {
+			return err
+		}
 	}
-	return os.Rename(ix.path, live.path)
+	return errors.Join(err, os.Rename(ix.path, live.path))
 }
 
 func (ix *index) restoreEdit(p pendingItem) error {

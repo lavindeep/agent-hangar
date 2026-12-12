@@ -84,7 +84,7 @@ func (paths importPaths) add(rel string) (bool, error) {
 }
 
 var lfsHash = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-var lfsExtension = regexp.MustCompile(`^ext-[0-9]-\w[^ \t\r\n]*$`)
+var lfsExtension = regexp.MustCompile(`^ext-[0-9]-\w`)
 
 // Git LFS ignores blank lines and accepts extensions between the required
 // fields. Require the whole file to be a pointer so examples in prose survive.
@@ -93,7 +93,7 @@ func checkLFS(rel string, content []byte) error {
 	if !bytes.HasPrefix(content, []byte("version ")) && !bytes.HasPrefix(content, []byte("ext-")) {
 		return nil
 	}
-	var seen [10]bool
+	var extensions [10]struct{ name, hash []byte }
 	want := "version"
 	for line := range bytes.SplitSeq(content, []byte{'\n'}) {
 		line = bytes.TrimSuffix(line, []byte{'\r'})
@@ -104,12 +104,14 @@ func checkLFS(rel string, content []byte) error {
 		if !ok || want == "" {
 			return nil
 		}
-		if lfsExtension.Match(name) && lfsHash.Match(value) {
-			priority := name[4] - '0'
-			if seen[priority] {
+		if lfsExtension.Match(name) {
+			// A repeated key uses its last value. Two distinct keys can't
+			// use the same priority.
+			ext := &extensions[name[4]-'0']
+			if ext.name != nil && !bytes.Equal(ext.name, name) {
 				return nil
 			}
-			seen[priority] = true
+			ext.name, ext.hash = name, value
 			continue
 		}
 		if string(name) != want {
@@ -117,7 +119,9 @@ func checkLFS(rel string, content []byte) error {
 		}
 		switch want {
 		case "version":
-			if string(value) != "https://git-lfs.github.com/spec/v1" && string(value) != "https://hawser.github.com/spec/v1" {
+			switch string(value) {
+			case "https://git-lfs.github.com/spec/v1", "https://hawser.github.com/spec/v1", "http://git-media.io/v/2":
+			default:
 				return nil
 			}
 			want = "oid"
@@ -134,6 +138,11 @@ func checkLFS(rel string, content []byte) error {
 		}
 	}
 	if want == "" {
+		for _, ext := range extensions {
+			if ext.name != nil && !lfsHash.Match(ext.hash) {
+				return nil
+			}
+		}
 		return fmt.Errorf("%q is a Git LFS pointer. Drop a copy of the skill folder with the actual file in it", rel)
 	}
 	return nil

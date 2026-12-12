@@ -115,6 +115,8 @@ func TestImportRecognizesLFSPointersWithoutRejectingExamples(t *testing.T) {
 		"\n" + header + oid + "size +42\n",
 		header + "\n" + oid + ext + "size 42\n",
 		ext + header + oid + "size 42\n",
+		"version http://git-media.io/v/2\n" + oid + "size 42\n",
+		header + ext + ext + oid + "size 42\n",
 		header + ext + oid + "size 0\n",
 	} {
 		if checkLFS("asset", []byte(data)) == nil {
@@ -123,7 +125,7 @@ func TestImportRecognizesLFSPointersWithoutRejectingExamples(t *testing.T) {
 	}
 	for _, data := range []string{
 		header + "ext-invalid\n" + oid + "size 1\n",
-		header + ext + ext + oid + "size 1\n",
+		header + ext + "ext-0-other " + hash + oid + "size 1\n",
 		header + oid + "size 9999999999999999999999\n",
 	} {
 		if err := checkLFS("notes", []byte(data)); err != nil {

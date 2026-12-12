@@ -530,7 +530,7 @@ func initMachine(env hangar.Env, args []string) error {
 	fmt.Printf("This machine is %s (%s).\n", d.Name(), d.MachineID())
 	printReport(report)
 	if report.Waiting > 0 {
-		fmt.Println("Your existing files stay in place. Identical copies become links. Choose which remaining files to share or keep on this machine.")
+		fmt.Println("Your existing files stay in place. Identical copies become links. Choose which remaining files to add to the library or keep on this machine.")
 	}
 	warnIfNotOnPath(env.Exe)
 	if *noService {

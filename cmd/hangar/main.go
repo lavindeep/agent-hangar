@@ -1240,8 +1240,10 @@ func dashboardPort(env hangar.Env, d *hangar.Hangar) (int, error) {
 			ports = append([]int{served}, ports...)
 		}
 	}
+	// The overview runs a git command per item, which takes seconds on Windows. The dashboard
+	// gives it 10 seconds too.
 	client := http.Client{
-		Timeout:       2 * time.Second,
+		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	for _, port := range ports {
@@ -1258,10 +1260,10 @@ func dashboardPort(env hangar.Env, d *hangar.Hangar) (int, error) {
 	return 0, fmt.Errorf("Agent Hangar isn't running on this machine at 127.0.0.1:%d. Start it with hangar serve in a terminal, or in the background with hangar service install", ports[len(ports)-1])
 }
 
-// awaitDashboard waits up to 10 seconds for the background program to answer, so setup says
+// awaitDashboard waits up to 20 seconds for the background program to answer, so setup says
 // it runs only when it does.
 func awaitDashboard(env hangar.Env, d *hangar.Hangar) error {
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		if _, err := dashboardPort(env, d); err == nil {
 			return nil

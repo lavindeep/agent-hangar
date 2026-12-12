@@ -1432,10 +1432,14 @@ export function createMockApi({ down = false, paired = true } = {}): Api {
       const additions = await Promise.all(files.map(async ({ path, file }) =>
         addition(kind === "skill" ? path : fileName, await file.text())));
       return respond(() => {
-        if (kind === "skill" && !files.some(({ path }) => path === "SKILL.md")) {
-          throw new Error("A skill needs a SKILL.md at the top of its folder. Drop the folder that holds it.");
+        if (kind === "skill") {
+          const invalid = files.find(({ path }) => /[. ](?:\/|$)/.test(path));
+          if (invalid) throw new Error(`"${invalid.path}" contains a name Windows can't use. Rename it and import the skill again.`);
+          if (!files.some(({ path }) => path === "SKILL.md")) {
+            throw new Error("A skill needs a SKILL.md at the top of its folder. Drop the folder that holds it.");
+          }
+          return waitHere({ kind, item: `skills/${base}`, name: base, files: additions });
         }
-        if (kind === "skill") return waitHere({ kind, item: `skills/${base}`, name: base, files: additions });
         const folder = kind === "agent" ? "agents" : "instructions";
         return waitHere({ kind, item: `${folder}/${fileName}`, name: kind === "agent" ? base : fileName, files: additions, bytes: files[0]?.file.size ?? 0 });
       });

@@ -43,5 +43,7 @@ If an AI agent writes your change, it reads [AGENTS.md](./AGENTS.md). That file 
 - `internal/manifest`: the `hangar.toml` file.
 - `internal/tools`: where each agent tool keeps its files.
 - `internal/service`: running in the background on Linux, macOS, and Windows.
+- `internal/update`: downloading, checking, and installing a release.
 - `internal/gitx`: running git.
+- `internal/testutil`: short checks the tests share.
 - `web/`: the React dashboard. `internal/web` embeds the built dashboard in the binary.

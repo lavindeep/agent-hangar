@@ -270,11 +270,11 @@ Run `hangar update` in your own terminal to install the latest stable release on
 hangar update --all
 ```
 
-Leave the command open for up to 70 seconds while Hangar checks which dashboards can answer. Review the list and type `yes` within a minute. If no other machine needs an update or answers, only this machine updates.
+Leave the command open for up to 70 seconds while Agent Hangar checks which dashboards can answer. Review the list and type `yes` within a minute. If no other machine needs an update or answers, only this machine updates.
 
-Each machine downloads its own copy from GitHub, verifies it and restarts its dashboard on the same port. You don't need SSH. Hangar waits up to two minutes for the other dashboards to report their new versions.
+Each machine downloads its own copy from GitHub, verifies it and restarts its dashboard on the same port. You don't need SSH. Agent Hangar waits up to two minutes for the other dashboards to report their new versions.
 
-A machine can join the list while Hangar is checking. Once you see the list, a machine that missed the check won't update when it comes back online. Run `hangar update --all` again when you want to include it, even if this machine is up to date. If a dashboard didn't confirm, check `hangar version` there and run `hangar update` if needed.
+A machine can join the list while Agent Hangar is checking. Once you see the list, a machine that missed the check won't update when it comes back online. Run `hangar update --all` again when you want to include it, even if this machine is up to date. If a dashboard didn't confirm, check `hangar version` there and run `hangar update` if needed.
 
 ### Update by hand
 

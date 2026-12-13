@@ -100,8 +100,10 @@ Other
                               keeps its files.
                               Needs a person at a terminal.
   hangar update [--all]       Install the latest release on this machine.
-                              --all asks you to confirm the other online machines.
-                              Run it again to include machines that were offline.
+                              --all asks you to confirm the other online
+                              machines.
+                              Run it again to include machines that were
+                              offline.
                               Needs a person at a terminal.
   hangar version              Print the version.
   hangar help [command]       Show all commands or help for one.

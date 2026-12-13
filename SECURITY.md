@@ -30,6 +30,7 @@ Report anything that lets:
 - Agent Hangar write outside the library and the tool folders it manages.
 - A web page reach the local dashboard.
 - A device that isn't paired read or change anything through a shared dashboard.
+- A machine install anything other than the latest stable release from Agent Hangar's releases on GitHub.
 
 ## Out of scope
 

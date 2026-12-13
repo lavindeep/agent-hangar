@@ -75,3 +75,11 @@ When a machine has no more drafts to send, it removes its pending ref. A draft t
 Accepting an edit writes a commit to `main`. Agent Hangar builds that commit separately from your working files so unrelated edits stay out of it. **Undo** and **Redo** add commits to the same history.
 
 Keeping or discarding another machine's file sends a request to that machine. The file stays in use until the machine syncs. It checks the request against the current copy before it acts. [Review changes](./guide.md#review-changes) explains what to do if the copy or its destination changed.
+
+## How program updates work
+
+A dashboard reports its running version and a fresh session ID when it starts. `hangar update --all` uses temporary Git refs under `refs/hangar-live/` to check which sessions are online. These refs point to the accepted library commit. Each answer includes a random ID that only that running dashboard will use. When you confirm the list, the command authorizes those answers and waits for a new session to report the installed version.
+
+The command and the dashboards remove their refs when they finish. If a connection fails, leftover refs can't authorize a new session or a later attempt. A regular sync never installs an update.
+
+The updater stages the verified download next to the executable. A hidden folder there (`.hangar.updates` or `.hangar.exe.updates`) holds the installation lock and a version record for each verified checksum. On Windows, it also keeps the replaced program until the next update, because Windows can't delete a program while it runs. The dashboard uses these records to recognize a replacement and restart on the same port.

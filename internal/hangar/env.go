@@ -109,8 +109,9 @@ type local struct {
 	RemoteDigest string `json:"remoteDigest,omitempty"`
 	// ReportedAt is the seenAt of the last state this machine pushed, and ReportDigest
 	// identifies what that state said.
-	ReportedAt   time.Time `json:"reportedAt,omitempty"`
-	ReportDigest string    `json:"reportDigest,omitempty"`
+	ReportedAt   time.Time         `json:"reportedAt,omitempty"`
+	ReportDigest string            `json:"reportDigest,omitempty"`
+	Session      *dashboardSession `json:"session,omitempty"`
 }
 
 type Hangar struct {
@@ -118,6 +119,7 @@ type Hangar struct {
 	id     identity
 	repo   gitx.Repo
 	placer place.Placer
+	live   *liveUpdate
 }
 
 var ErrNotSetUp = errors.New("Agent Hangar isn't set up on this machine. Run: hangar init <address>, with your library's address. To start a new library, run hangar init alone with the GitHub CLI signed in")

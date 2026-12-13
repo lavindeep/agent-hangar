@@ -129,7 +129,7 @@ These changes still need your review.
 
 ## Agents cannot accept
 
-Open a terminal yourself for `hangar accept`, `hangar rollback`, mode changes, `hangar share`, `hangar pair`, `hangar unpair`, and `hangar uninstall`. A shell or tmux session an agent started can still count as the agent's terminal.
+Open a terminal yourself for `hangar accept`, `hangar rollback`, mode changes, `hangar share`, `hangar pair`, `hangar unpair`, `hangar update`, and `hangar uninstall`. A shell or tmux session an agent started can still count as the agent's terminal.
 
 The hooks tell agents which decisions are yours and block these commands. The terminal check also refuses them in an agent's shell. Neither can tell who clicks a dashboard button. Keep the dashboard under your control. See [what the guard covers](../SECURITY.md#what-each-protection-covers).
 
@@ -264,9 +264,23 @@ If another program uses port 4747, pick a free port for the dashboard.
 
 ## Update Agent Hangar
 
-Replace the binary at the same path on each machine. The hooks and background program use that path. Keep your library and setup in place.
+Run `hangar update` in your own terminal to install the latest stable release on this machine. To update this machine and the others running Agent Hangar in the same library, run
 
-If you run `hangar serve` in a terminal, stop it before the update and start it again afterward. Skip the service commands below for a manual setup.
+```sh
+hangar update --all
+```
+
+Leave the command open for up to 70 seconds while Hangar checks which dashboards can answer. Review the list and type `yes` within a minute. If no other machine needs an update or answers, only this machine updates.
+
+Each machine downloads its own copy from GitHub, verifies it and restarts its dashboard on the same port. You don't need SSH. Hangar waits up to two minutes for the other dashboards to report their new versions.
+
+A machine can join the list while Hangar is checking. Once you see the list, a machine that missed the check won't update when it comes back online. Run `hangar update --all` again when you want to include it, even if this machine is up to date. If a dashboard didn't confirm, check `hangar version` there and run `hangar update` if needed.
+
+### Update by hand
+
+Use these steps for older versions without the update command, development builds or a folder the updater can't write to. Replace the executable at the same path so the hooks and background program find it. Keep your library and setup in place.
+
+If you run `hangar serve` in a terminal, stop it first and start it again afterward. Skip the service commands below for a manual setup.
 
 - **Linux and macOS.** Rerun the [installer](../README.md#install). It uses `~/.local/bin` by default. If you set `HANGAR_INSTALL_DIR`, use the same directory again. If the installer asks you to restart the background program, run `hangar service install`.
 - **Windows.** Run `hangar service uninstall`. Replace `hangar.exe` with the [new download](../README.md#install), then run `hangar service install`.

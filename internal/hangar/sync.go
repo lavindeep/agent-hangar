@@ -59,19 +59,20 @@ const reportVersion = 2
 
 // machineState is state.json, one machine's report to the others.
 type machineState struct {
-	Version   int           `json:"version"`
-	ID        string        `json:"id"`
-	Name      string        `json:"name"`
-	OS        string        `json:"os"`
-	Hangar    string        `json:"hangar"`
-	CreatedAt time.Time     `json:"createdAt"`
-	SeenAt    time.Time     `json:"seenAt"`
-	Head      string        `json:"head"`
-	Targets   []api.Target  `json:"targets"`
-	Problems  []string      `json:"problems"`
-	Pending   []pendingItem `json:"pending"`
-	Kept      []string      `json:"kept,omitempty"`
-	LeftAlone []string      `json:"leftAlone,omitempty"`
+	Version   int               `json:"version"`
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	OS        string            `json:"os"`
+	Hangar    string            `json:"hangar"`
+	Session   *dashboardSession `json:"session,omitempty"`
+	CreatedAt time.Time         `json:"createdAt"`
+	SeenAt    time.Time         `json:"seenAt"`
+	Head      string            `json:"head"`
+	Targets   []api.Target      `json:"targets"`
+	Problems  []string          `json:"problems"`
+	Pending   []pendingItem     `json:"pending"`
+	Kept      []string          `json:"kept,omitempty"`
+	LeftAlone []string          `json:"leftAlone,omitempty"`
 	// Snapshot is the survey's commit of the waiting changes. Only this machine's state.json
 	// keeps it, beside the list it belongs to, so a diff can be read without a new survey.
 	Snapshot string `json:"snapshot,omitempty"`
@@ -827,6 +828,12 @@ func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {
 func (d *Hangar) report(s survey, l *local) error {
 	state := s.State
 	state.SeenAt, state.Snapshot = time.Time{}, ""
+	// CLI syncs keep the running dashboard's address. Only that process
+	// listens for it. Starting a dashboard always creates a fresh address.
+	if d.live != nil {
+		l.Session = &dashboardSession{d.live.id, d.env.Version}
+	}
+	state.Session = l.Session
 	body, _ := json.Marshal(state)
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:8])
@@ -922,9 +929,23 @@ func (d *Hangar) Fingerprint() string {
 // downloading anything. It also retries an unsent report and checks the 5-minute heartbeat.
 func (d *Hangar) RemoteChanged(ctx context.Context) bool {
 	l := d.readLocal()
-	if l.RemoteDigest == "" || d.env.Now().Sub(l.ReportedAt) >= 5*time.Minute {
+	due := l.RemoteDigest == "" || d.env.Now().Sub(l.ReportedAt) >= 5*time.Minute
+	args := []string{"ls-remote", "--sort=refname", "origin", mainRef, "refs/hangar/*"}
+	if d.live != nil {
+		args = append(args, updateRef(d.MachineID())+"*")
+		for _, reply := range d.live.waiting {
+			args = append(args, reply.grant)
+		}
+	} else if due {
 		return true
 	}
-	refs, err := d.repo.RunWith(gitx.Cmd{Context: ctx}, "ls-remote", "--sort=refname", "origin", mainRef, "refs/hangar/*")
-	return err != nil || refDigest(refs) != l.RemoteDigest
+	refs, err := d.repo.RunWith(gitx.Cmd{Context: ctx}, args...)
+	if err != nil {
+		d.StopUpdates()
+		return true
+	}
+	if d.live != nil {
+		refs = d.checkUpdate(ctx, refs)
+	}
+	return due || refDigest(refs) != l.RemoteDigest
 }

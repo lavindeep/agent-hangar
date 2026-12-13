@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/lavindeep/agent-hangar/internal/server"
 	"github.com/lavindeep/agent-hangar/internal/service"
 	"github.com/lavindeep/agent-hangar/internal/tools"
+	"github.com/lavindeep/agent-hangar/internal/update"
 	"github.com/lavindeep/agent-hangar/internal/web"
 )
 
@@ -96,6 +98,10 @@ Other
                               hangar service install starts it again.
   hangar uninstall            Take Agent Hangar off this machine. Each tool
                               keeps its files.
+                              Needs a person at a terminal.
+  hangar update [--all]       Install the latest release on this machine.
+                              --all asks you to confirm the other online machines.
+                              Run it again to include machines that were offline.
                               Needs a person at a terminal.
   hangar version              Print the version.
   hangar help [command]       Show all commands or help for one.
@@ -317,6 +323,18 @@ func run(args []string) error {
 	case "version", "--version":
 		fmt.Println("hangar " + version)
 		return nil
+	case "update":
+		if len(rest) > 1 || len(rest) == 1 && rest[0] != "--all" {
+			return errors.New("use: hangar update [--all]")
+		}
+		if err := ownerOnly("updating Agent Hangar"); err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return hangar.Update(ctx, env, len(rest) == 1, os.Stdout, func(question string) error {
+			return confirm("update", question)
+		})
 	case "init", "join":
 		return initMachine(env, rest)
 	case "hook":
@@ -1490,33 +1508,63 @@ func listenDashboard(env hangar.Env, d *hangar.Hangar, args []string, out, warni
 }
 
 func serve(env hangar.Env, d *hangar.Hangar, args []string) error {
+	d.ListenForUpdates()
 	listener, err := listenDashboard(env, d, args, os.Stdout, os.Stderr)
 	if err != nil {
 		return err
 	}
+	return serveOn(context.Background(), env, d, listener)
+}
+
+func serveOn(parent context.Context, env hangar.Env, d *hangar.Hangar, listener net.Listener) error {
 	s := newServer(env, d, web.Assets())
 	// systemd and launchd stop the program with SIGTERM. The loop also stops on its
 	// own when this setup goes away. In either case, give up the dashboard port.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	looped := make(chan struct{})
+	looped := make(chan bool, 1)
 	go func() {
 		s.Loop(ctx)
+		looped <- ctx.Err() == nil && d.Updated()
 		stop()
-		close(looped)
 	}()
-	// A stalled upload holds up sync. Give it the same minute the dashboard allows.
-	httpServer := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute}
+	var writes sync.RWMutex
+	handler := s.Handler()
+	httpServer := &http.Server{ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute}
+	httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			writes.RLock()
+			defer writes.RUnlock()
+			if ctx.Err() != nil {
+				http.Error(w, "Agent Hangar is restarting. Reload the dashboard.", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		handler.ServeHTTP(w, r)
+	})
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
 		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// Give responses a few seconds, then release stalled connections.
+		deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = httpServer.Shutdown(shutdown)
+		if httpServer.Shutdown(deadline) != nil {
+			_ = httpServer.Close()
+		}
 	}()
 	if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	<-looped
+	if <-looped {
+		<-drained
+		// A disconnected client can still have a write in progress.
+		writes.Lock()
+		defer writes.Unlock()
+		if d.CheckSetup() == nil && d.Updated() {
+			return update.Restart(env.Exe, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+		}
+	}
 	return nil
 }
 

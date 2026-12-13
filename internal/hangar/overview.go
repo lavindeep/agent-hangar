@@ -2,6 +2,7 @@ package hangar
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -25,9 +26,13 @@ import (
 // states reads this machine's report from disk, the others and any queued decisions
 // from the refs the last fetch brought in.
 func (d *Hangar) states() ([]machineState, map[string][]request, error) {
+	return d.statesContext(nil)
+}
+
+func (d *Hangar) statesContext(ctx context.Context) ([]machineState, map[string][]request, error) {
 	var out []machineState
 	var warnings bytes.Buffer
-	refs, err := d.repo.RunWith(gitx.Cmd{Stderr: &warnings}, "for-each-ref", "--format=%(refname)", stateRef(""), requestsRef(""))
+	refs, err := d.repo.RunWith(gitx.Cmd{Context: ctx, Stderr: &warnings}, "for-each-ref", "--format=%(refname)", stateRef(""), requestsRef(""))
 	// Git skips broken refs with a warning and still exits successfully.
 	for line := range strings.SplitSeq(warnings.String(), "\n") {
 		if err == nil && strings.Contains(line, "ignoring broken ref refs/hangar/") {
@@ -67,7 +72,7 @@ func (d *Hangar) states() ([]machineState, map[string][]request, error) {
 	queue := map[string][]request{}
 	// A missing object is a successful cat-file response. Don't silently
 	// replace the numbered changes with a partial list when this happens.
-	reports, blobErr := d.repo.Blobs(names)
+	reports, blobErr := d.repo.BlobsContext(ctx, names)
 	for _, name := range names {
 		data := reports[name]
 		if ref, ok := strings.CutSuffix(name, ":requests.json"); ok {

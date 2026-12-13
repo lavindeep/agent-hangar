@@ -175,12 +175,16 @@ func CheckVersion() error {
 // Blobs reads named files in one Git process. Git echoes a missing name,
 // which can itself contain a newline. Existing blobs are framed by their byte count.
 func (r Repo) Blobs(names []string) (map[string][]byte, error) {
+	return r.BlobsContext(nil, names)
+}
+
+func (r Repo) BlobsContext(ctx context.Context, names []string) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	if len(names) == 0 {
 		return files, nil
 	}
 	input := strings.Join(names, "\x00") + "\x00"
-	out, err := r.Raw(Cmd{Stdin: []byte(input)}, "cat-file", "--batch=%(objecttype) %(objectsize)", "-z")
+	out, err := r.Raw(Cmd{Context: ctx, Stdin: []byte(input)}, "cat-file", "--batch=%(objecttype) %(objectsize)", "-z")
 	if err != nil {
 		return nil, err
 	}

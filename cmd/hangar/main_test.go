@@ -15,7 +15,7 @@ func TestHelpChangesNothingAndAnUnknownCommandSaysSo(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for _, args := range [][]string{
 		{"help", "--help"}, {"help", "-h"}, {"init", "--help"}, {"share", "--help"},
-		{"unpair", "--help"}, {"uninstall", "-h"}, {"target", "add", "--help"},
+		{"unpair", "--help"}, {"uninstall", "-h"}, {"update", "--help"}, {"target", "add", "--help"},
 	} {
 		if err := run(args); err != nil {
 			t.Errorf("hangar %s: %v", strings.Join(args, " "), err)

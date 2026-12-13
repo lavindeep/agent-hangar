@@ -82,4 +82,4 @@ A dashboard reports its running version and a fresh session ID when it starts. `
 
 The command and the dashboards remove their refs when they finish. If a connection fails, leftover refs can't authorize a new session or a later attempt. A regular sync never installs an update.
 
-The updater stages the verified download next to the executable. A hidden folder there (`.hangar.updates` or `.hangar.exe.updates`) holds the installation lock and a version record for each verified checksum. The dashboard uses these records to recognize a replacement and restart on the same port.
+The updater stages the verified download next to the executable. A hidden folder there (`.hangar.updates` or `.hangar.exe.updates`) holds the installation lock and a version record for each verified checksum. On Windows, it also keeps the replaced program until the next update, because Windows can't delete a program while it runs. The dashboard uses these records to recognize a replacement and restart on the same port.

@@ -5,11 +5,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestSkillImportsRejectNamesWindowsCannotKeep(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	w, a := testLibrary(t)
 	cases := []struct {
 		name  string
 		paths []string
@@ -37,7 +38,7 @@ func TestSkillImportsRejectNamesWindowsCannotKeep(t *testing.T) {
 			run(t, repo, "git", "-c", "core.ignoreCase=false", "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+tc.name+"/"+file)
 		}
 	}
-	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Add files")
+	sourceCommit(t, repo, "Add files")
 
 	for _, tc := range cases {
 		drop := "drop-" + tc.name
@@ -69,8 +70,7 @@ func checkRejectedSkill(t *testing.T, a *machine, name string, err error, reason
 }
 
 func TestSkillImportsNeedTheActualFiles(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	w, a := testLibrary(t)
 	pointer := "version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat("a", 64) + "\nsize 42\n"
 	repo := w.sourceRepo(map[string]string{
 		"module/SKILL.md":       skill,
@@ -83,7 +83,7 @@ func TestSkillImportsNeedTheActualFiles(t *testing.T) {
 	})
 	commit := run(t, repo, "git", "rev-parse", "HEAD")
 	run(t, repo, "git", "update-index", "--add", "--cacheinfo", "160000,"+commit+",module/lib/code")
-	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Add submodule")
+	sourceCommit(t, repo, "Add submodule")
 
 	_, err := a.ImportLink(repo + "#module")
 	checkRejectedSkill(t, a, "module", err, "submodule", "lib/code")
@@ -119,9 +119,7 @@ func TestImportRecognizesLFSPointersWithoutRejectingExamples(t *testing.T) {
 		header + ext + ext + oid + "size 42\n",
 		header + ext + oid + "size 0\n",
 	} {
-		if checkLFS("asset", []byte(data)) == nil {
-			t.Fatalf("missed Git LFS pointer %q", data)
-		}
+		testutil.Require(t, checkLFS("asset", []byte(data)) != nil, "missed Git LFS pointer %q", data)
 	}
 	for _, data := range []string{
 		header + "ext-invalid\n" + oid + "size 1\n",
@@ -160,7 +158,24 @@ func TestSecretBeforeLinkIsReportedFirst(t *testing.T) {
 		return err
 	})
 	a.must(err)
-	if reason := a.secretIn(head, commit, "skills/review"); !strings.Contains(reason, "skills/review/key line 1") {
-		t.Fatalf("expected the first file's secret, got %q", reason)
+	testutil.Contains(t, a.secretIn(head, commit, reviewDir), "skills/review/key line 1")
+}
+
+func TestAnImportRefusesNamesWindowsOrMacOSCantHold(t *testing.T) {
+	a := newWorld(t).library()
+	skillFile := []byte("---\nname: x\ndescription: X.\n---\n")
+	for name, want := range map[string]string{
+		"notes.": "ends with a dot",
+		"aux":    "reserved",
+		"Con":    "reserved",
+		"COM1":   "reserved",
+		"REVIEW": "letter case", // the library has skills/review
+	} {
+		err := a.ImportFiles("skill", name, map[string][]byte{"SKILL.md": skillFile})
+		testutil.Check(t, err != nil && strings.Contains(err.Error(), want), "importing %q: got %v, want an error that says %q", name, err, want)
 	}
+
+	// A skill that waits on this machine is only on disk, not yet in the library.
+	a.must(a.ImportFiles("skill", "notes", map[string][]byte{"SKILL.md": skillFile}))
+	testutil.CheckError(t, a.ImportFiles("skill", "Notes", map[string][]byte{"SKILL.md": skillFile}), "letter case")
 }

@@ -52,12 +52,9 @@ func DefaultEnv(version string) (Env, error) {
 	}
 	host, _ := os.Hostname()
 	exe, _ := os.Executable()
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
-	}
 	return Env{
 		Home: home, Dir: dir, Host: host, OS: runtime.GOOS, Version: version,
-		Exe: exe, Now: time.Now, Quiet: 30 * time.Second,
+		Exe: resolvedPath(exe), Now: time.Now, Quiet: 30 * time.Second,
 	}, nil
 }
 
@@ -151,11 +148,15 @@ func (e Env) readIdentity() (identity, error) {
 	return id, nil
 }
 
-func newHangar(env Env, id identity) *Hangar {
-	library := env.libraryDir()
-	if resolved, err := filepath.EvalSymlinks(library); err == nil {
-		library = resolved
+func resolvedPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
 	}
+	return path
+}
+
+func newHangar(env Env, id identity) *Hangar {
+	library := resolvedPath(env.libraryDir())
 	return &Hangar{
 		env:    env,
 		id:     id,
@@ -179,11 +180,17 @@ func readJSON(path string, into any) error {
 }
 
 func writeJSON(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	return ReplaceJSON(path, value)
+}
+
+// ReplaceJSON publishes a complete state or config file to concurrent readers.
+// The caller holds the writer lock and supplies an existing directory.
+func ReplaceJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
 		return err
 	}
 	temporary := path + ".tmp"
@@ -269,8 +276,8 @@ func shortHost(host string) string {
 
 var errLockHeld = errors.New("another run holds the lock")
 
-// WithSetupLock lets the command line change its own files only while this setup is current.
-// The callback must not call another method that takes the lock.
+// WithSetupLock holds the same lock as sync without running checkout recovery.
+// Tests use it to exercise the CLI and dashboard during a stalled sync.
 func (d *Hangar) WithSetupLock(change func() error) error {
 	release, err := waitForLock(context.Background(), d.env.lockPath(), d.CheckSetup)
 	if err != nil {

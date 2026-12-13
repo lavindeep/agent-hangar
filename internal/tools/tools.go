@@ -21,11 +21,13 @@ type Layout struct {
 	Skills       string
 	// Empty when the tool has no subagent files.
 	Agents string
+	// The tool file and its counterpart in the library. Both are empty without shared settings.
+	Settings, SharedSettings string
 }
 
 var layouts = []Layout{
-	{Tool: Claude, Label: "Claude Code", HomeDir: ".claude", Instructions: "CLAUDE.md", Skills: "skills", Agents: "agents"},
-	{Tool: Codex, Label: "Codex", HomeDir: ".codex", Instructions: "AGENTS.md", Skills: "skills"},
+	{Tool: Claude, Label: "Claude Code", HomeDir: ".claude", Instructions: "CLAUDE.md", Skills: "skills", Agents: "agents", Settings: "settings.json", SharedSettings: "claude.json"},
+	{Tool: Codex, Label: "Codex", HomeDir: ".codex", Instructions: "AGENTS.md", Skills: "skills", Settings: "config.toml", SharedSettings: "codex.toml"},
 	{Tool: Antigravity, Label: "Antigravity", HomeDir: ".gemini", Instructions: "GEMINI.md", Skills: "config/skills"},
 }
 
@@ -38,6 +40,15 @@ func For(tool Tool) (Layout, bool) {
 		}
 	}
 	return Layout{}, false
+}
+
+func SettingsTool(file string) Tool {
+	for _, layout := range layouts {
+		if layout.SharedSettings != "" && layout.SharedSettings == file {
+			return layout.Tool
+		}
+	}
+	return ""
 }
 
 func (l Layout) InstructionsPath(dir string) string {

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 // ignoreOutside gives the clone the three kinds of ignore rule an owner can have outside an
@@ -29,8 +31,7 @@ func (m *machine) filesIn(rev, item string) []string {
 }
 
 func TestNoIgnoreRuleOutsideASkillHidesItsFiles(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	w, a := testLibrary(t)
 	b := w.machine("beta", nil)
 	a.ignoreOutside()
 	repo := w.sourceRepo(map[string]string{
@@ -41,35 +42,27 @@ func TestNoIgnoreRuleOutsideASkillHidesItsFiles(t *testing.T) {
 		"skills/tool/lib/cached.pyc": "compiled\n",
 	})
 	want := []string{"skills/tool/.hangar-source.json", "skills/tool/SKILL.md", "skills/tool/build/out.js", "skills/tool/dist/cli.js", "skills/tool/lib/cached.pyc", "skills/tool/scripts/run.sh"}
-	id := ChangeID(a.MachineID(), "skills/tool")
+	id := a.changeID("skills/tool")
 
 	// A discard removes every file the import wrote, so it can be imported again.
-	if _, err := a.ImportLink(repo + "#skills/tool"); err != nil {
-		t.Fatal(err)
-	}
+	a.importLink(repo + "#skills/tool")
 	// An ignored folder the owner emptied goes too.
-	a.must(os.Remove(filepath.Join(a.Folder(), "skills", "tool", "dist", "cli.js")))
-	a.must(a.Discard([]string{id}, nil))
-	if _, err := os.Stat(filepath.Join(a.Folder(), "skills", "tool")); !os.IsNotExist(err) {
+	a.must(os.Remove(a.libraryPath("skills/tool/dist/cli.js")))
+	a.discard(id)
+	if _, err := os.Stat(a.libraryPath("skills/tool")); !os.IsNotExist(err) {
 		t.Fatalf("the discarded skill's folder is still there: %v", err)
 	}
-	if _, err := a.ImportLink(repo + "#skills/tool"); err != nil {
-		t.Fatalf("importing again after a discard: %v", err)
-	}
+	a.importLink(repo + "#skills/tool")
 
 	// Every file waits for review, and reaches the other machine once accepted.
 	a.sync()
-	if got := a.filesIn(pendingRef(a.MachineID()), "skills/tool"); !slices.Equal(got, want) {
-		t.Fatalf("the waiting skill holds %q, want %q", got, want)
-	}
+	testutil.Slice(t, a.filesIn(pendingRef(a.MachineID()), "skills/tool"), want)
 	var shown []string
 	for _, file := range a.changes()[id].Files {
 		shown = append(shown, file.Path)
 	}
-	if len(shown) != len(want) {
-		t.Errorf("the change shows %q, want all of %q", shown, want)
-	}
-	a.must(a.Accept([]string{id}, nil))
+	testutil.Check(t, len(shown) == len(want), "the change shows %q, want all of %q", shown, want)
+	a.accept(id)
 	b.sync()
 	if got := b.filesIn("HEAD", "skills/tool"); !slices.Equal(got, want) {
 		t.Errorf("beta's library holds %q, want %q", got, want)
@@ -80,25 +73,22 @@ func TestNoIgnoreRuleOutsideASkillHidesItsFiles(t *testing.T) {
 		"SKILL.md":   "---\nname: leaky\ndescription: Leaks.\n---\n",
 		"dist/is.js": "const token = 'sk-ant-" + strings.Repeat("a1B2", 10) + "'\n",
 	})
-	if _, err := a.ImportLink(leaky); err != nil {
-		t.Fatal(err)
-	}
+	a.importLink(leaky)
 	a.sync()
-	if change := a.changes()[ChangeID(a.MachineID(), "skills/leaky")]; !change.Held {
+	if change := a.changes()[a.changeID("skills/leaky")]; !change.Held {
 		t.Errorf("a secret in an ignored file should hold the import, got %+v", change.Checks)
 	}
 }
 
 func TestNoIgnoreRuleHidesAFoundSkillsFiles(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	a := newWorld(t).library()
 	a.ignoreOutside()
-	write(t, a.path(".claude/skills/own/SKILL.md"), "---\nname: own\ndescription: Mine.\n---\n")
-	write(t, a.path(".claude/skills/own/dist/cli.js"), "console.log('dist')\n")
-	write(t, a.path(".claude/skills/own/build/out.js"), "console.log('build')\n")
+	a.write(".claude/skills/own/SKILL.md", "---\nname: own\ndescription: Mine.\n---\n")
+	a.write(".claude/skills/own/dist/cli.js", "console.log('dist')\n")
+	a.write(".claude/skills/own/build/out.js", "console.log('build')\n")
 	a.sync()
 
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/own")}, nil))
+	a.accept(a.changeID("skills/own"))
 	want := []string{"skills/own/SKILL.md", "skills/own/build/out.js", "skills/own/dist/cli.js"}
 	if got := a.filesIn("origin/main", "skills/own"); !slices.Equal(got, want) {
 		t.Errorf("the library holds %q, want %q", got, want)
@@ -106,17 +96,16 @@ func TestNoIgnoreRuleHidesAFoundSkillsFiles(t *testing.T) {
 }
 
 func TestNoIgnoreRuleHidesAnEditToASkill(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	write(t, filepath.Join(a.Folder(), ".gitignore"), "skills/new/\ndist/\n*.bak\n")
-	write(t, filepath.Join(a.Folder(), "skills", "new", "SKILL.md"), "---\nname: new\ndescription: A rule hides it whole.\n---\n")
+	a := newWorld(t).library()
+	a.edit(".gitignore", "skills/new/\ndist/\n*.bak\n")
+	a.edit("skills/new/SKILL.md", "---\nname: new\ndescription: A rule hides it whole.\n---\n")
 	// A file the owner staged with git add -f is still part of the edit.
-	write(t, filepath.Join(a.Folder(), "skills", "review", "dist", "staged.js"), "console.log('staged')\n")
-	run(t, a.Folder(), "git", "add", "-f", "skills/review/dist/staged.js")
+	a.edit("skills/review/dist/staged.js", "console.log('staged')\n")
+	a.git("add", "-f", "skills/review/dist/staged.js")
 	// A tool reads an agent only once it is accepted, so the owner's rule keeps this local.
-	write(t, filepath.Join(a.Folder(), "agents", "reviewer.md.bak"), "An old copy.\n")
+	a.edit("agents/reviewer.md.bak", "An old copy.\n")
 	// A repository inside a skill is the owner's own, and git can't add it file by file.
-	vendor := filepath.Join(a.Folder(), "skills", "review", "vendor")
+	vendor := a.libraryPath("skills/review/vendor")
 	write(t, filepath.Join(vendor, "cli.js"), "console.log('vendor')\n")
 	run(t, vendor, "git", "init", "--quiet")
 	a.sync()
@@ -128,30 +117,28 @@ func TestNoIgnoreRuleHidesAnEditToASkill(t *testing.T) {
 		}
 	}
 	// As on main, git clean leaves that repository, so the discard reports it still there.
-	a.Discard([]string{ChangeID(a.MachineID(), "skills/review")}, nil)
+	a.Discard([]string{a.changeID(reviewDir)}, nil)
 	if _, err := os.Stat(filepath.Join(vendor, "cli.js")); err != nil {
 		t.Errorf("a discard removed a file in the repository inside the skill: %v", err)
 	}
 }
 
 func TestARepositoryInsideASkillKeepsItsFiles(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	vendor := filepath.Join(a.Folder(), "skills", "review", "vendor")
+	a := newWorld(t).library()
+	vendor := a.libraryPath("skills/review/vendor")
 	write(t, filepath.Join(vendor, "README"), "Vendored.\n")
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/review")}, nil))
+	a.syncAndAccept(reviewDir)
 
 	// The folder becomes a repository of its own, with a file the owner's rule ignores.
 	run(t, vendor, "git", "init", "--quiet")
-	write(t, filepath.Join(a.Folder(), ".gitignore"), "*.bak\n")
+	a.edit(".gitignore", "*.bak\n")
 	write(t, filepath.Join(vendor, "draft.bak"), "A draft.\n")
-	write(t, filepath.Join(a.Folder(), "skills", "review", "SKILL.md"), skill+"An edit.\n")
+	a.edit(reviewEntry, skill+"An edit.\n")
 	a.sync()
-	if slices.Contains(a.filesIn(pendingRef(a.MachineID()), "skills/review"), "skills/review/vendor/draft.bak") {
+	if slices.Contains(a.filesIn(pendingRef(a.MachineID()), reviewDir), "skills/review/vendor/draft.bak") {
 		t.Error("a file in the repository inside the skill was uploaded")
 	}
-	a.Discard([]string{ChangeID(a.MachineID(), "skills/review")}, nil)
+	a.Discard([]string{a.changeID(reviewDir)}, nil)
 	if _, err := os.Stat(filepath.Join(vendor, "draft.bak")); err != nil {
 		t.Errorf("a discard removed a file in the repository inside the skill: %v", err)
 	}
@@ -161,11 +148,10 @@ func TestARepositoryInsideASkillKeepsItsFiles(t *testing.T) {
 // rules keep a file out of what is recorded, as they keep it out of review.
 func TestOutsideSkillsTheOwnersRulesKeepAFileLocal(t *testing.T) {
 	a := newWorld(t).library()
-	agent := filepath.Join(a.Folder(), "agents", "reviewer.md")
+	agent := a.libraryPath("agents/reviewer.md")
 	write(t, agent, "---\nname: reviewer\ndescription: Reviews.\n---\n")
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "agents/reviewer.md")}, nil))
-	write(t, filepath.Join(a.Folder(), ".gitignore"), "*.bak\n")
+	a.syncAndAccept("agents/reviewer.md")
+	a.edit(".gitignore", "*.bak\n")
 	a.must(os.Remove(agent))
 	write(t, filepath.Join(agent, "notes.bak"), "An old copy.\n")
 	a.sync()
@@ -177,7 +163,7 @@ func TestOutsideSkillsTheOwnersRulesKeepAFileLocal(t *testing.T) {
 // main's clutter names leave a tool's usual output out of a skill.
 func TestAToolsNamedOutputDoesntWait(t *testing.T) {
 	a := newWorld(t).library()
-	review := filepath.Join(a.Folder(), "skills", "review")
+	review := a.libraryPath(reviewDir)
 	write(t, filepath.Join(review, ".venv", ".gitignore"), "*\n")
 	write(t, filepath.Join(review, ".venv", "pyvenv.cfg"), "home = /usr/bin\n")
 	write(t, filepath.Join(review, ".ruff_cache", ".gitignore"), "*\n")
@@ -192,16 +178,14 @@ func TestAToolsNamedOutputDoesntWait(t *testing.T) {
 // guide says. On purpose: this is no bug.
 func TestASelfIgnoringFolderUnderAnotherNameWaits(t *testing.T) {
 	a := newWorld(t).library()
-	review := filepath.Join(a.Folder(), "skills", "review")
+	review := a.libraryPath(reviewDir)
 	write(t, filepath.Join(review, "venv", ".gitignore"), "*\n")
 	write(t, filepath.Join(review, "venv", "pyvenv.cfg"), "home = /usr/bin\n")
 	write(t, filepath.Join(review, "htmlcov", ".gitignore"), "# Created by coverage.py\n*\n")
 	write(t, filepath.Join(review, "htmlcov", "index.html"), "<html></html>\n")
 	a.sync()
-	waiting := a.filesIn(pendingRef(a.MachineID()), "skills/review")
+	waiting := a.filesIn(pendingRef(a.MachineID()), reviewDir)
 	for _, file := range []string{"skills/review/venv/pyvenv.cfg", "skills/review/htmlcov/index.html"} {
-		if !slices.Contains(waiting, file) {
-			t.Errorf("%s should wait as part of the skill, got %q", file, waiting)
-		}
+		testutil.Check(t, slices.Contains(waiting, file), "%s should wait as part of the skill, got %q", file, waiting)
 	}
 }

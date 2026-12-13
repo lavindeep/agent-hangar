@@ -176,19 +176,10 @@ func CheckInit(env Env) error {
 }
 
 func (d *Hangar) firstCommit() (string, error) {
-	ix, err := d.newIndex("")
-	if err != nil {
-		return "", err
-	}
-	defer ix.close()
-	if err := ix.put(manifest.File, manifest.New().Encode(), false); err != nil {
-		return "", err
-	}
-	tree, err := ix.tree()
-	if err != nil {
-		return "", err
-	}
-	return d.commitTree(tree, nil, message("Start the library", map[string]string{"Kind": "other"}), d.owner())
+	subject := message("Start the library", map[string]string{"Kind": "other"})
+	return d.commitOn("", subject, d.owner(), func(ix *index) error {
+		return ix.put(manifest.File, manifest.New().Encode(), false)
+	})
 }
 
 // withAccessHint adds the usual fix when git couldn't reach repoURL. It reads all of git's

@@ -2,19 +2,17 @@ package hangar
 
 import (
 	"os"
-	"runtime"
+	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestSingleFileReviewIncludesTheExecutableBit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no executable bit")
-	}
-	w := newWorld(t)
-	a := w.library()
-	const item = "instructions/default.md"
-	path := a.libraryPath(item)
-	id := ChangeID(a.MachineID(), item)
+	requireExecBit(t)
+	a := newWorld(t).library()
+	path := a.libraryPath(defaultRules)
+	id := a.changeID(defaultRules)
 	a.must(os.Chmod(path, 0o755))
 	a.sync()
 	version := a.changes()[id].Version
@@ -24,24 +22,20 @@ func TestSingleFileReviewIncludesTheExecutableBit(t *testing.T) {
 		t.Fatalf("expected only the executable bit to change: %+v", diff.Files)
 	}
 	a.must(a.AcceptAt(a.head(), []string{id}, map[string]string{id: version}, false))
-	if len(a.changes()) != 0 {
-		t.Fatal("the accepted executable file is still waiting")
-	}
+	testutil.Require(t, len(a.changes()) == 0, "the accepted executable file is still waiting")
 	write(t, path, "Edited.\n")
 	a.sync()
 	// The previous report still names the executable base if the
 	// machine's local record has only the blob.
 	l, err := a.loadLocal()
 	a.must(err)
-	seen := l.Seen[item]
-	seen.Base = a.rev(a.head() + ":" + item)
-	l.Seen[item] = seen
+	seen := l.Seen[defaultRules]
+	seen.Base = a.rev(a.head() + ":" + defaultRules)
+	l.Seen[defaultRules] = seen
 	a.must(a.saveLocal(l))
 	a.sync()
 	change := a.changes()[id]
-	if change.Stale || change.Version == "" {
-		t.Fatalf("the executable base has not changed: %+v", change)
-	}
+	testutil.Require(t, !change.Stale && change.Version != "", "the executable base has not changed: %+v", change)
 	a.must(os.Chmod(path, 0o644))
 	if err := a.AcceptAt(a.head(), []string{id}, map[string]string{id: change.Version}, false); err == nil {
 		t.Fatal("accepted a mode change that was missing from the reviewed edit")
@@ -49,33 +43,28 @@ func TestSingleFileReviewIncludesTheExecutableBit(t *testing.T) {
 }
 
 func TestBlobOnlyBaseNeedsAnUnambiguousMode(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no executable bit")
-	}
-	w := newWorld(t)
-	a := w.library()
-	const item = "instructions/default.md"
-	path := a.libraryPath(item)
+	requireExecBit(t)
+	w, a := testLibrary(t)
+	path := a.libraryPath(defaultRules)
 	write(t, path, "Executable instructions.\n")
 	a.must(os.Chmod(path, 0o755))
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
-	b := w.machine("beta", map[string]string{".claude/x": ""})
-	id := ChangeID(b.MachineID(), item)
-	write(t, b.libraryPath(item), "Beta's draft.\n")
+	a.syncAndAccept(defaultRules)
+	b := w.claude("beta")
+	id := b.changeID(defaultRules)
+	b.edit(defaultRules, "Beta's draft.\n")
 	b.sync()
-	blob := b.rev(b.head() + ":" + item)
+	blob := b.rev(b.head() + ":" + defaultRules)
 	oldReport := func() {
 		var state machineState
 		b.must(readJSON(b.statePath(), &state))
 		state.Version = 1
 		state.Pending[0].Base = blob
-		state.Pending[0].Version = b.rev(state.Snapshot + ":" + item)
+		state.Pending[0].Version = b.rev(state.Snapshot + ":" + defaultRules)
 		b.must(writeJSON(b.statePath(), state))
 		l := b.readLocal()
-		seen := l.Seen[item]
+		seen := l.Seen[defaultRules]
 		seen.Base, seen.Version = blob, state.Pending[0].Version
-		l.Seen[item] = seen
+		l.Seen[defaultRules] = seen
 		b.must(b.saveLocal(l))
 	}
 	oldReport()
@@ -90,15 +79,12 @@ func TestBlobOnlyBaseNeedsAnUnambiguousMode(t *testing.T) {
 	}
 
 	a.must(os.Chmod(path, 0o644))
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), item)}, nil))
+	a.syncAndAccept(defaultRules)
 	b.sync()
 	// A previous release could have reported the edit again after
 	// the library changed mode, with the same blob in both reports.
 	oldReport()
-	if !b.changes()[id].Stale {
-		t.Fatal("the blob alone cannot show whether the edit predates the chmod")
-	}
+	testutil.Require(t, b.changes()[id].Stale, "the blob alone cannot show whether the edit predates the chmod")
 	a.must(a.SetMode("auto"))
 	b.sync()
 	if c := b.changes()[id]; !c.Stale || b.head() != a.head() {
@@ -107,13 +93,11 @@ func TestBlobOnlyBaseNeedsAnUnambiguousMode(t *testing.T) {
 }
 
 func TestFoundAgentNeedsReviewAgainAfterChmod(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no executable bit")
-	}
+	requireExecBit(t)
 	w := newWorld(t)
 	const file = ".claude/agents/reviewer.md"
 	a := w.machine("alpha", map[string]string{file: "Review the diff.\n"})
-	id := ChangeID(a.MachineID(), "agents/reviewer.md")
+	id := a.changeID("agents/reviewer.md")
 	before := a.changes()[id]
 	a.must(os.Chmod(a.path(file), 0o755))
 	if err := a.AcceptAt(a.head(), []string{id}, map[string]string{id: before.Version}, false); err == nil {
@@ -127,35 +111,39 @@ func TestFoundAgentNeedsReviewAgainAfterChmod(t *testing.T) {
 	a.must(a.AcceptAt(a.head(), []string{id}, map[string]string{id: after.Version}, false))
 	info, err := os.Stat(a.path(file))
 	a.must(err)
-	if !a.isLink(file) || info.Mode()&0o100 == 0 {
-		t.Fatal("the accepted agent should link to an executable file")
-	}
+	testutil.Require(t, a.isLink(file) && info.Mode()&0o100 != 0, "the accepted agent should link to an executable file")
 }
 
 func TestTheDiffShowsExecutableFiles(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no executable bit")
-	}
-	w := newWorld(t)
-	a := w.library()
+	requireExecBit(t)
+	a := newWorld(t).library()
 	script := a.path(".claude/skills/review/run.sh")
 	write(t, script, "#!/bin/sh\nexit 0\n")
-	if err := os.Chmod(script, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Chmod(script, 0o755))
 	a.sync()
-	id := ChangeID(a.MachineID(), "skills/review")
+	id := a.changeID(reviewDir)
 	diff, err := a.ChangeDiff(id, "")
 	if err != nil || len(diff.Files) != 1 || diff.Files[0].Status != "added" || diff.Files[0].Mode != "+x" {
 		t.Fatalf("the diff should show that the new script is executable: %+v %v", diff, err)
 	}
-	a.must(a.Accept([]string{id}, nil))
-	if err := os.Chmod(script, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	a.accept(id)
+	testutil.NoError(t, os.Chmod(script, 0o644))
 	a.sync()
 	diff, err = a.ChangeDiff(id, "")
 	if err != nil || len(diff.Files) != 1 || diff.Files[0].Mode != "-x" || diff.Files[0].Patch != "" {
 		t.Fatalf("the diff should show only that run.sh stops being executable: %+v %v", diff, err)
 	}
+}
+
+func TestReadingThisMachinesDiffChangesNothingOnDisk(t *testing.T) {
+	a := newWorld(t).library()
+	a.write(claudeEntry, skill+"Then run the tests.\n")
+	a.sync()
+	a.must(os.Remove(a.path(codexRules)))
+
+	diff, err := a.ChangeDiff(a.changeID(reviewDir), "")
+	if err != nil || len(diff.Files) != 1 || !strings.Contains(diff.Files[0].Patch, "+Then run the tests.") {
+		t.Fatalf("alpha should see its own edit: %v %+v", err, diff)
+	}
+	testutil.Missing(t, a.path(codexRules))
 }

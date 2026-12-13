@@ -42,9 +42,7 @@ export function useOverview(api: Api) {
     overview: null,
     error: null,
   });
-  // A poll that started before a POST finished would put the old state back.
-  const generation = useRef(0);
-  // Polls can overlap on a flaky network, so an answer counts only if no later one has landed.
+  // Each response supersedes older requests, including polls still in flight.
   const asked = useRef(0);
   const answered = useRef(0);
 
@@ -56,10 +54,9 @@ export function useOverview(api: Api) {
 
   const refresh = useCallback(async () => {
     if (acting.current > 0) return;
-    const started = generation.current;
     const turn = ++asked.current;
     const isLatest = () => {
-      if (acting.current > 0 || started !== generation.current || turn <= answered.current) return false;
+      if (acting.current > 0 || turn <= answered.current) return false;
       answered.current = turn;
       return true;
     };
@@ -89,42 +86,38 @@ export function useOverview(api: Api) {
   }, []);
 
   const apply = useCallback((overview: Overview) => {
-    generation.current += 1;
+    answered.current = ++asked.current;
     previous.current = "";
     setState({ overview, error: null });
   }, []);
 
-  useEffect(() => {
-    let timer: number | undefined;
-    const sync = () => {
-      window.clearInterval(timer);
-      if (document.hidden) return;
-      void refresh();
-      timer = window.setInterval(refresh, pollMs);
-    };
-    sync();
-    document.addEventListener("visibilitychange", sync);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", sync);
-    };
-  }, [refresh]);
+  useVisibleInterval(refresh, pollMs);
 
   return { ...state, apply, refresh, during };
 }
 
-/** The current time, moved on often enough for "3 minutes ago" to stay true. */
-export function useNow(): number {
-  const [now, setNow] = useState(Date.now);
+/** Pause while hidden and refresh as soon as the page becomes visible. */
+function useVisibleInterval(update: () => void, interval: number) {
   useEffect(() => {
-    const update = () => { if (!document.hidden) setNow(Date.now()); };
-    const timer = window.setInterval(update, 30_000);
-    document.addEventListener("visibilitychange", update);
+    let timer: number | undefined;
+    const start = () => {
+      window.clearInterval(timer);
+      if (document.hidden) return;
+      update();
+      timer = window.setInterval(update, interval);
+    };
+    start();
+    document.addEventListener("visibilitychange", start);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", update);
+      document.removeEventListener("visibilitychange", start);
     };
-  }, []);
+  }, [update, interval]);
+}
+
+export function useNow(): number {
+  const [now, setNow] = useState(Date.now);
+  useVisibleInterval(useCallback(() => setNow(Date.now()), []), 30_000);
   return now;
 }
 

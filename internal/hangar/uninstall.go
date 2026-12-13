@@ -102,9 +102,9 @@ func (d *Hangar) uninstall(l local, unreachable bool) ([]string, error) {
 		}
 		switch t.Layout.Tool {
 		case tools.Claude:
-			settings.RemoveHooks(filepath.Join(t.Dir, "settings.json"))
+			settings.RemoveHooks(filepath.Join(t.Dir, t.Layout.Settings))
 		case tools.Codex:
-			settings.RemoveCodexHooks(filepath.Join(t.Dir, "hooks.json"), filepath.Join(t.Dir, "config.toml"))
+			settings.RemoveCodexHooks(filepath.Join(t.Dir, "hooks.json"), filepath.Join(t.Dir, t.Layout.Settings))
 		case tools.Antigravity:
 			// Sync doesn't write through a linked config folder, so uninstall has nothing there to take back.
 			if path := filepath.Join(t.Dir, "config", "hooks.json"); d.placer.ForeignParent(t.Dir, path) == "" {

@@ -3,19 +3,20 @@ package hangar
 import (
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestInstructionRuleAndAllItsChoicesPublishTogether(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	w, a := testLibrary(t)
 	seed, err := a.commitOn(a.head(), "Add another file", a.owner(), func(ix *index) error {
 		return ix.put("instructions/work.md", []byte("At work.\n"), false)
 	})
 	a.must(err)
-	run(t, a.Folder(), "git", "push", "origin", seed+":main")
-	b := w.machine("beta", map[string]string{".claude/x": ""})
+	a.git("push", "origin", seed+":main")
+	b := w.claude("beta")
 	alpha, beta := a.MachineID()+"/claude", b.MachineID()+"/claude"
-	write(t, a.path(".claude-extra/x"), "")
+	a.write(".claude-extra/x", "")
 	extra, err := a.AddTarget("claude", a.path(".claude-extra"), "Extra")
 	a.must(err)
 	a.must(a.AssignInstructions("target", extra, "default.md"))
@@ -36,9 +37,7 @@ func TestInstructionRuleAndAllItsChoicesPublishTogether(t *testing.T) {
 		if err := save(choices); err == nil {
 			t.Fatalf("saved invalid choices %v", choices)
 		}
-		if a.head() != head || run(t, w.remote, "git", "rev-parse", "main") != head {
-			t.Fatal("a failed save published part of the rule")
-		}
+		testutil.Require(t, a.head() == head && w.git("rev-parse", "main") == head, "a failed save published part of the rule")
 	}
 
 	a.must(save(map[string]string{alpha: "work.md", beta: "default.md"}))
@@ -52,23 +51,18 @@ func TestInstructionRuleAndAllItsChoicesPublishTogether(t *testing.T) {
 		t.Fatalf("wrong combined assignment: %+v", rules)
 	}
 	b.sync()
-	if a.read(".claude/CLAUDE.md") != "At work.\n" || b.read(".claude/CLAUDE.md") != "Be brief.\n" {
+	if a.read(claudeRules) != "At work.\n" || b.read(claudeRules) != "Be brief.\n" {
 		t.Fatal("the machines did not apply their own choices")
 	}
-	if err := a.AssignInstructionsAt(a.head(), "target", alpha, "", nil); err == nil {
-		t.Fatal("removing the target rule would leave a conflict")
-	}
+	testutil.Require(t, a.AssignInstructionsAt(a.head(), "target", alpha, "", nil) != nil, "removing the target rule would leave a conflict")
 	a.must(a.AssignInstructionsAt(a.head(), "tool", "claude", "", nil))
 	a.must(a.AssignInstructionsAt(a.head(), "target", alpha, "", nil))
-	if a.read(".claude/CLAUDE.md") != "Be brief.\n" {
-		t.Fatal("removing the rules should restore the machine file")
-	}
+	testutil.Require(t, a.read(claudeRules) == "Be brief.\n", "removing the rules should restore the machine file")
 }
 
 func TestDashboardChecksTheReviewedCommitAfterFetch(t *testing.T) {
 	w := newWorld(t)
-	a := w.library()
-	b := w.machine("beta", map[string]string{".claude/x": ""})
+	a, b := w.pair()
 	head := a.Overview().History[0].Commit
 	target := a.MachineID() + "/claude"
 	b.must(b.AssignInstructions("target", target, "default.md"))
@@ -79,11 +73,7 @@ func TestDashboardChecksTheReviewedCommitAfterFetch(t *testing.T) {
 		a.AssignInstructionsAt(head, "tool", "claude", "default.md", nil),
 		a.AssignInstructionsAt(head, "machine", a.MachineID(), "default.md", map[string]string{target: "default.md"}),
 	} {
-		if err == nil || !strings.Contains(err.Error(), "library changed") {
-			t.Fatalf("expected a stale edit error, got %v", err)
-		}
+		testutil.ErrorContains(t, err, "library changed")
 	}
-	if run(t, w.remote, "git", "rev-parse", "main") != b.head() {
-		t.Fatal("a stale edit replaced the newer rule")
-	}
+	testutil.Require(t, w.git("rev-parse", "main") == b.head(), "a stale edit replaced the newer rule")
 }

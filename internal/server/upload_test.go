@@ -17,6 +17,7 @@ import (
 
 	"github.com/lavindeep/agent-hangar/internal/api"
 	"github.com/lavindeep/agent-hangar/internal/hangar"
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func uploadServer(t *testing.T) *Server {
@@ -25,15 +26,11 @@ func uploadServer(t *testing.T) *Server {
 	t.Setenv("HOME", root)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	remote := filepath.Join(root, "remote.git")
-	if out, err := exec.Command("git", "init", "--quiet", "--bare", "--initial-branch=main", remote).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
+	testutil.InitRemote(t, remote)
 	env := hangar.Env{Home: filepath.Join(root, "home"), Dir: filepath.Join(root, "hangar"), Host: "alpha.example.net",
 		OS: runtime.GOOS, Version: "test", Now: time.Now}
 	d, err := hangar.Init(env, remote, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return New(d, fstest.MapFS{}, nil, nil)
 }
 
@@ -52,9 +49,7 @@ func TestADroppedFileOverTheLimitIsRefusedWhole(t *testing.T) {
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "big/data.txt is larger than 8 MiB") {
 		t.Fatalf("a file over the limit should be refused, got %d %s", response.Code, response.Body)
 	}
-	if _, err := os.Lstat(filepath.Join(s.d.Folder(), "skills", "big")); !os.IsNotExist(err) {
-		t.Fatalf("part of the drop reached the library clone: %v", err)
-	}
+	testutil.Missing(t, filepath.Join(s.d.Folder(), "skills", "big"))
 }
 
 func postUpload(s *Server, form *multipart.Writer, body *bytes.Buffer) *httptest.ResponseRecorder {
@@ -82,15 +77,11 @@ func TestSyncCanRunWhileSendingAnUploadReply(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/import/files", nil)
 	request.Header.Set("X-Hangar-Token", s.token)
 	reply := checkingWriter{httptest.NewRecorder(), func() {
-		if !s.mu.TryLock() {
-			t.Fatal("sending an upload reply still holds up sync")
-		}
+		testutil.Require(t, s.mu.TryLock(), "sending an upload reply still holds up sync")
 		s.mu.Unlock()
 	}}
 	s.Handler().ServeHTTP(reply, request)
-	if reply.Code != http.StatusBadRequest || reply.Body.Len() == 0 {
-		t.Fatal("expected a reply refusing the empty upload")
-	}
+	testutil.Require(t, reply.Code == http.StatusBadRequest && reply.Body.Len() != 0, "expected a reply refusing the empty upload")
 }
 
 func TestDroppedPathsSurviveBrowserEscaping(t *testing.T) {
@@ -129,9 +120,7 @@ func TestDroppedPathsSurviveBrowserEscaping(t *testing.T) {
 		}
 		for path, want := range map[string]string{"has%22quote.txt": "percent", "docs/note.txt": "note"} {
 			data, err := os.ReadFile(filepath.Join(s.d.Folder(), "skills", "tool", path))
-			if err != nil || string(data) != want {
-				t.Errorf("%s: got %q, %v", path, data, err)
-			}
+			testutil.Check(t, err == nil && string(data) == want, "%s: got %q, %v", path, data, err)
 		}
 	}
 }
@@ -141,9 +130,7 @@ func TestLinkImportNamesTheSkillWhenAnotherEditArrives(t *testing.T) {
 	d, _, _ := testLibrary(t)
 	repo := t.TempDir()
 	skill := []byte("---\nname: notes\ndescription: Take notes.\n---\n")
-	if err := os.WriteFile(filepath.Join(repo, "SKILL.md"), skill, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(repo, "SKILL.md"), skill, 0o600))
 	for _, args := range [][]string{
 		{"init", "--quiet", "--initial-branch=main"},
 		{"add", "SKILL.md"},
@@ -156,12 +143,8 @@ func TestLinkImportNamesTheSkillWhenAnotherEditArrives(t *testing.T) {
 		}
 	}
 	other := filepath.Join(d.Folder(), "skills", "review")
-	if err := os.MkdirAll(other, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(other, "SKILL.md"), []byte("# Review\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(other, 0o755))
+	testutil.NoError(t, os.WriteFile(filepath.Join(other, "SKILL.md"), []byte("# Review\n"), 0o600))
 	server := New(d, nil, nil, nil)
 	body, _ := json.Marshal(map[string]string{"url": filepath.ToSlash(repo)})
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/import/link", bytes.NewReader(body))

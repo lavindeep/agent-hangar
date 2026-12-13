@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // Object is a JSON object that keeps its keys in the order they were read, so rewriting
@@ -31,20 +32,21 @@ func (o *Object) Set(key string, value any) {
 }
 
 func (o *Object) Delete(key string) {
-	if _, found := o.values[key]; !found {
-		return
-	}
-	delete(o.values, key)
-	for index, existing := range o.keys {
-		if existing == key {
-			o.keys = append(o.keys[:index], o.keys[index+1:]...)
-			return
-		}
+	if i := slices.Index(o.keys, key); i >= 0 {
+		o.keys = slices.Delete(o.keys, i, i+1)
+		delete(o.values, key)
 	}
 }
 
-func (o *Object) Keys() []string {
-	return append([]string(nil), o.keys...)
+func (o *Object) Keys() []string { return slices.Clone(o.keys) }
+
+// field reads an optional field in a setting. A missing or differently typed
+// value has the zero value of T.
+func field[T any](obj any, key string) (value T) {
+	if o, ok := obj.(*Object); ok && o != nil {
+		value, _ = o.values[key].(T)
+	}
+	return value
 }
 
 func (o *Object) MarshalJSON() ([]byte, error) {

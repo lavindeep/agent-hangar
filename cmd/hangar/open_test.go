@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
 	"github.com/lavindeep/agent-hangar/internal/server"
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestServePublishesTheAssignedPort(t *testing.T) {
@@ -22,15 +22,11 @@ func TestServePublishesTheAssignedPort(t *testing.T) {
 	for _, blocked := range []string{"", "serve.port", "config.guard"} {
 		env, d := configSetup(t)
 		if blocked != "" {
-			if err := os.Mkdir(filepath.Join(env.Dir, blocked), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.Mkdir(filepath.Join(env.Dir, blocked), 0o700))
 		}
 		var out, warnings strings.Builder
 		listener, err := listenDashboard(env, d, []string{"--port", "0"}, &out, &warnings)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		addr := listener.Addr().(*net.TCPAddr)
 		listener.Close()
 		url := "http://" + addr.String()
@@ -54,9 +50,7 @@ func TestServePublishesTheAssignedPort(t *testing.T) {
 
 func TestServeRefusesAStaleSetupWithoutTheConfigGuard(t *testing.T) {
 	env, d := configSetup(t)
-	if err := os.Mkdir(filepath.Join(env.Dir, "config.guard"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(filepath.Join(env.Dir, "config.guard"), 0o700))
 	write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"new"}`)
 	var out, warnings strings.Builder
 	listener, err := listenDashboard(env, d, []string{"--port", "0"}, &out, &warnings)
@@ -71,14 +65,10 @@ func TestServeRefusesAStaleSetupWithoutTheConfigGuard(t *testing.T) {
 func TestIdleDashboardReleasesItsPortWhenTheSetupChanges(t *testing.T) {
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote.git")
-	if out, err := exec.Command("git", "init", "--quiet", "--bare", "--initial-branch=main", remote).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	testutil.InitRemote(t, remote)
 	env := hangar.Env{Home: filepath.Join(root, "home"), Dir: filepath.Join(root, "hangar"), Host: "alpha", OS: runtime.GOOS, Now: time.Now}
 	d, err := hangar.Init(env, remote, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	done := make(chan error, 1)
 	go func() { done <- serve(env, d, []string{"--port", "0"}) }()
 	// Wait for the first sync, then replace only the identity. No watched files
@@ -87,64 +77,41 @@ func TestIdleDashboardReleasesItsPortWhenTheSetupChanges(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(env.Dir, "state.json")); err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the dashboard never finished its first scan")
-		}
+		testutil.Require(t, !time.Now().After(deadline), "the dashboard never finished its first scan")
 	}
 	port := read(t, servePortPath(env))
-	if err := d.WithSetupLock(func() error {
+	testutil.NoError(t, d.WithSetupLock(func() error {
 		write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"replacement"}`)
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 	case <-time.After(6 * time.Second):
 		t.Fatal("the old dashboard kept running")
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:"+port)
-	if err != nil {
-		t.Fatalf("the new dashboard couldn't take the port: %v", err)
-	}
+	testutil.NoError(t, err)
 	listener.Close()
 }
 
 func TestOpenFindsThisMachinesDashboardAndNothingElse(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("USERPROFILE", filepath.Join(root, "home"))
-	t.Setenv("HANGAR_DIR", filepath.Join(root, "hangar"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
-	remote := filepath.Join(root, "remote.git")
-	if out, err := exec.Command("git", "init", "--quiet", "--bare", "--initial-branch=main", remote).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
-	if err := run([]string{"init", remote, "--no-service"}); err != nil {
-		t.Fatal(err)
-	}
+	_, status := pretendMachine(t)
+	status("init", "--no-service")
 	env, err := hangar.DefaultEnv(version)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d, err := hangar.Open(env)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, value := range []string{"-1", "65536", "abc"} {
-		if err := run([]string{"serve", "--port", value}); err == nil || !strings.Contains(err.Error(), "0 to 65535") {
-			t.Errorf("serve --port %s: %v", value, err)
-		}
+		testutil.CheckError(t, run([]string{"serve", "--port", value}), "0 to 65535")
 	}
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "{}") }))
 	defer other.Close()
 	ours := httptest.NewServer(server.New(d, nil, nil, nil).Handler())
 	defer ours.Close()
-	closed, _ := net.Listen("tcp", "127.0.0.1:0")
-	closed.Close()
+	// Break the connection while retaining the port so another process can't answer.
+	missing := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	defer missing.Close()
 	port := func(address string) string { return address[strings.LastIndex(address, ":")+1:] }
 	// SSH can have a display, even when the browser belongs on another computer.
 	t.Setenv("PATH", t.TempDir())
@@ -152,31 +119,22 @@ func TestOpenFindsThisMachinesDashboardAndNothingElse(t *testing.T) {
 	t.Setenv("DISPLAY", ":1")
 
 	write(t, configPath(env), `{"port": `+port(other.URL)+`}`)
-	write(t, servePortPath(env), port(closed.Addr().String()))
+	write(t, servePortPath(env), port(missing.URL))
 	if err := run([]string{"open"}); err == nil || !strings.Contains(err.Error(), port(other.URL)) ||
-		!strings.Contains(err.Error(), port(closed.Addr().String())) || !strings.Contains(err.Error(), "hangar serve") {
+		!strings.Contains(err.Error(), port(missing.URL)) || !strings.Contains(err.Error(), "hangar serve") {
 		t.Errorf("open should name both failed ports and how to start the dashboard: %v", err)
 	}
 	write(t, configPath(env), `{"port": `+port(ours.URL)+`}`)
 	if got, err := dashboardPort(env, d); err != nil || fmt.Sprint(got) != port(ours.URL) {
 		t.Errorf("open should fall back to the configured port: %d %v", got, err)
 	}
-	write(t, configPath(env), `{"port": `+port(closed.Addr().String())+`}`)
+	write(t, configPath(env), `{"port": `+port(missing.URL)+`}`)
 	write(t, servePortPath(env), port(ours.URL))
 
 	checkTunnel := func() {
 		t.Helper()
-		out, err := os.CreateTemp(root, "out")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer out.Close()
-		stdout := os.Stdout
-		os.Stdout = out
-		defer func() { os.Stdout = stdout }()
-		err = run([]string{"open"})
-		text, _ := os.ReadFile(out.Name())
-		if err != nil || !strings.Contains(string(text), "127.0.0.1:"+port(ours.URL)+", on this machine only") || !strings.Contains(string(text), "ssh -L 14747:127.0.0.1:"+port(ours.URL)) {
+		text, err := capture(t, []string{"open"})
+		if err != nil || !strings.Contains(text, "127.0.0.1:"+port(ours.URL)+", on this machine only") || !strings.Contains(text, "ssh -L 14747:127.0.0.1:"+port(ours.URL)) {
 			t.Errorf("open should forward the running dashboard's port: %v\n%s", err, text)
 		}
 	}
@@ -191,7 +149,5 @@ func TestOpenFindsThisMachinesDashboardAndNothingElse(t *testing.T) {
 
 func write(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 }

@@ -797,44 +797,32 @@ const needsReaders = (change: Change) =>
 
 /** The decisions open for a change, worded for what each one does to it. */
 function actionsFor(change: Change, origin: string, hangar: Hangar): Action[] {
-  const index = hangar;
+  if (change.request) return [];
   const removal = isRemoval(change);
-  const result = replacement(change, index);
+  const result = replacement(change, hangar);
+  const { now, overview: { checkedAt } } = hangar;
   const name = <strong>{change.name}</strong>;
   const stillWaiting = (overview: Overview) => overview.changes.some((other) => other.id === change.id);
-  // Where it goes once accepted, as the detail said: "macbook gets review within a minute."
-  const reach = (what: string, verb?: "get" | "leave") =>
-    arrivalWords([change], what, index, hangar.now, hangar.overview.checkedAt, verb) || `No other machine gets ${what}.`;
+  const reach = (what: string) =>
+    arrivalWords([change], what, hangar, now, checkedAt) || `No other machine gets ${what}.`;
 
-  const accept = (label: string, done: ReactNode, confirm?: Action["confirm"], solid = true): Action => ({
-    label,
-    icon: removal || change.removesSkill ? Trash2 : Check,
-    solid,
-    decision: "accept",
-    done: () => done,
-    confirm:
-      confirm ??
-      (change.stale
-        ? removal
-          ? {
-              title: "Delete the newer version from the library?",
-              body: (
-                <>
-                  {origin} deleted an older version of {name}. This also deletes the newer version in the library.
-                  {whereSentence(change, index, hangar.now, hangar.overview.checkedAt)} You can undo this in History.
-                </>
-              ),
-            }
-          : {
-              title: `${label} and replace the newer version?`,
-              body: (
-                <>
-                  {origin} edited an older version of {name}. {whereSentence(change, index, hangar.now, hangar.overview.checkedAt)} You can undo this in History.
-                </>
-              ),
-            }
-        : undefined),
-  });
+  function accept(label: string, done: ReactNode, title?: string, warning?: ReactNode): Action {
+    const solid = !title && (change.origin === "found" || !change.stale);
+    if (change.stale && !title) {
+      title = removal ? "Delete the newer version from the library?" : `${label} and replace the newer version?`;
+      warning = removal
+        ? <>{origin} deleted an older version of {name}. This also deletes the newer version in the library. </>
+        : <>{origin} edited an older version of {name}. </>;
+    }
+    return {
+      label, solid, decision: "accept", done: () => done,
+      icon: removal || change.removesSkill ? Trash2 : Check,
+      confirm: title ? {
+        title,
+        body: <>{warning}{whereSentence(change, hangar, now, checkedAt)} You can undo this in History.</>,
+      } : undefined,
+    };
+  }
 
   const discard = (label: string, icon: LucideIcon, confirm: Action["confirm"]): Action => ({
     label,
@@ -870,10 +858,9 @@ function actionsFor(change: Change, origin: string, hangar: Hangar): Action[] {
     done: (overview) =>
       stillWaiting(overview)
         ? <>{origin} will keep {name} when it next checks in.</>
-        : <>Kept {name} in {foundBy(change, index) || "its original tools"} on {origin}.</>,
+        : <>Kept {name} in {foundBy(change, hangar) || "its original tools"} on {origin}.</>,
   };
 
-  if (change.request) return [];
   if (change.origin === "edit") {
     const discardEdit = removal
       ? discard(`Restore on ${origin}`, Undo2, {
@@ -882,15 +869,9 @@ function actionsFor(change: Change, origin: string, hangar: Hangar): Action[] {
         })
       : discard(change.stale && change.inLibrary ? "Use library copy" : "Discard change", Undo2, {
           title: change.stale && change.inLibrary ? `Use the library copy on ${origin}?` : "Discard this change?",
-          body: change.inLibrary ? (
-            <>
-              {origin} goes back to the library's version of {name}. It saves the edit to backup.zip first.
-            </>
-          ) : (
-            <>
-              {name} is removed from {origin}. A copy goes to backup.zip first.
-            </>
-          ),
+          body: change.inLibrary
+            ? <>{origin} goes back to the library's version of {name}. It saves the edit to backup.zip first.</>
+            : <>{name} is removed from {origin}. A copy goes to backup.zip first.</>,
         });
     const accepted = !removal
       ? needsReaders(change)
@@ -898,38 +879,30 @@ function actionsFor(change: Change, origin: string, hangar: Hangar): Action[] {
         : `Accepted. ${reach(change.name)}`
       : change.kind === "settings"
         ? `Deleted. ${change.name} is out of the library. Keys it set stay in each tool's settings file.`
-        : `Deleted. ${arrivalWords([change], change.name, index, hangar.now, hangar.overview.checkedAt, "leave") || `${change.name} is out of the library.`}`;
+        : `Deleted. ${arrivalWords([change], change.name, hangar, now, checkedAt, "leave") || `${change.name} is out of the library.`}`;
     if (change.held) return [discardEdit];
     if (change.removesSkill) {
-      const publish = accept("Remove skill", "Skill removed. The other files stayed in the library.", {
-        title: `Remove ${change.name}?`,
-        body: <>
-          {change.stale && "This replaces a newer version of the skill. "}
-          {whereSentence(change, index, hangar.now, hangar.overview.checkedAt)} You can undo this in History.
-        </>,
-      }, false);
-      return [discardEdit, publish];
+      return [discardEdit, accept(
+        "Remove skill", "Skill removed. The other files stayed in the library.", `Remove ${change.name}?`,
+        change.stale && "This replaces a newer version of the skill. ",
+      )];
     }
     const label = removal ? "Delete from library" : change.stale ? `Use ${origin}'s copy` : "Accept change";
-    const confirm = removal && !change.stale ? {
-      title: `Delete ${change.name} from the library?`,
-      body: <>{whereSentence(change, index, hangar.now, hangar.overview.checkedAt)} You can undo this in History.</>,
-    } : undefined;
-    const publish = accept(label, accepted, confirm, !change.stale && !removal);
-    return [discardEdit, publish];
+    const title = removal && !change.stale ? `Delete ${change.name} from the library?` : undefined;
+    return [discardEdit, accept(label, accepted, title)];
   }
   if (change.held) return [keepLocal];
   if (!change.inLibrary) {
     return [keepLocal, accept("Add to library", `Added. ${reach(change.name)}`)];
   }
-  const says = choiceWords(change, index);
+  const says = choiceWords(change, hangar);
   const separate: Action = {
     label: "Add as a separate file",
     says: says.separate,
     icon: FilePlus2,
     decision: "acceptSeparate",
     done: () =>
-      `Added as its own file. Only ${foundBy(change, index)} on ${origin} ${change.liveOn.length > 1 ? "read" : "reads"} it.`,
+      `Added as its own file. Only ${foundBy(change, hangar)} on ${origin} ${change.liveOn.length > 1 ? "read" : "reads"} it.`,
   };
   const replace = result ? discard(result.label, Trash2, {
       title: `Remove ${change.name} from ${origin}?`,
@@ -941,10 +914,7 @@ function actionsFor(change: Change, origin: string, hangar: Hangar): Action[] {
   if (onlyLocalExtras(change)) return [keepLocal, replace];
   return [
     replace,
-    accept(`Use ${origin}'s copy`, `Accepted. ${reach(`${origin}'s ${change.name}`)}`, {
-      title: `Replace ${change.name} in the library?`,
-      body: <>{whereSentence(change, index, hangar.now, hangar.overview.checkedAt)} You can undo this in History.</>,
-    }, false),
+    accept(`Use ${origin}'s copy`, `Accepted. ${reach(`${origin}'s ${change.name}`)}`, `Replace ${change.name} in the library?`),
     ...(change.kind === "instructions" ? [separate] : []),
     { ...keepLocal, says: says.keep },
   ];
@@ -1018,6 +988,7 @@ function ChangeDetail({ change, options, picked, selecting, tick, guarded, guard
   const failed = change.request
     ? []
     : change.checks.filter((check) => !check.ok && check !== secret && check.name !== "stale" && !noteChecks.has(check.name));
+  const messages = [...notes, ...failed];
   const extras = onlyLocalExtras(change);
   const sided = change.origin === "found" && change.inLibrary && !change.held && !change.request && !extras;
   const compare = sided || (change.stale && change.inLibrary && !isRemoval(change) && !change.held && !change.request);
@@ -1210,26 +1181,18 @@ function ChangeDetail({ change, options, picked, selecting, tick, guarded, guard
               <span>{isRemoval(change) ? "This also deletes the newer library copy." : `Using ${origin}'s copy replaces a newer version in the library.`}</span>
             </p>
           )}
-          {(notes.length > 0 || failed.length > 0) && (
+          {messages.length > 0 && (
             <div className="space-y-1.5">
-              {notes.map((check) => (
-                <p key={check.name} className="flex items-start gap-2">
-                  <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted" />
-                  <span>
-                    <span className="sr-only">Note: </span>
-                    {check.detail}
-                  </span>
-                </p>
-              ))}
-              {failed.map((check) => (
-                <p key={check.name} className="flex items-start gap-2">
-                  <CircleX aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-bad" />
-                  <span>
-                    <span className="sr-only">Failed: </span>
-                    {check.detail}
-                  </span>
-                </p>
-              ))}
+              {messages.map(({ name, detail }) => {
+                const note = noteChecks.has(name);
+                const Icon = note ? Info : CircleX;
+                return (
+                  <p key={name} className="flex items-start gap-2">
+                    <Icon aria-hidden="true" className={cx("mt-0.5 size-4 shrink-0", note ? "text-muted" : "text-bad")} />
+                    <span><span className="sr-only">{note ? "Note: " : "Failed: "}</span>{detail}</span>
+                  </p>
+                );
+              })}
             </div>
           )}
         </div>

@@ -5,24 +5,23 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestOverviewReadsTheAcceptedSkillsAndEachMachinesPendingVersions(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	w, a := testLibrary(t)
 	repo := w.sourceRepo(map[string]string{
 		"skills/write/SKILL.md": "---\nname: write\ndescription: Write a guide.\n---\n",
 	})
-	if _, err := a.ImportLink(repo + "#skills/write"); err != nil {
-		t.Fatal(err)
-	}
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/write")}, nil))
+	a.importLink(repo + "#skills/write")
+	a.accept(a.changeID("skills/write"))
 	b := w.machine("beta", map[string]string{
-		".claude/CLAUDE.md":              "Beta's rules.\n",
-		".claude/skills/review/SKILL.md": skill + "Check tests.\n",
-		".claude/skills/new/SKILL.md":    skill,
+		claudeRules:                   "Beta's rules.\n",
+		claudeEntry:                   skill + "Check tests.\n",
+		".claude/skills/new/SKILL.md": skill,
 	})
-	write(t, a.path(".claude/skills/write/SKILL.md"), skill)
+	a.write(".claude/skills/write/SKILL.md", skill)
 	a.sync()
 
 	page := a.Overview()
@@ -31,9 +30,7 @@ func TestOverviewReadsTheAcceptedSkillsAndEachMachinesPendingVersions(t *testing
 		items[1].Description != "Write a guide." || items[1].Source == nil || items[1].Source.Path != "skills/write" {
 		t.Fatalf("accepted skills mixed up with edits or missing sources: %+v", items)
 	}
-	if len(page.Changes) != 4 {
-		t.Fatalf("expected alpha's edit and beta's three files, got %+v", page.Changes)
-	}
+	testutil.Require(t, len(page.Changes) == 4, "expected alpha's edit and beta's three files, got %+v", page.Changes)
 	for _, change := range page.Changes {
 		offered, rest, ok := strings.Cut(change.Version, ":")
 		accepted, _, _ := strings.Cut(rest, ":")
@@ -41,9 +38,7 @@ func TestOverviewReadsTheAcceptedSkillsAndEachMachinesPendingVersions(t *testing
 		if !ok || accepted != want || change.InLibrary != (want != "") || offered != a.rev(pendingRef(change.Machine)+":"+change.Item) {
 			t.Errorf("wrong versions for %s: %s", change.ID, change.Version)
 		}
-		if change.Item != "skills/write" && change.Machine != b.MachineID() {
-			t.Errorf("expected beta's copy of %s", change.Item)
-		}
+		testutil.Check(t, change.Item == "skills/write" || change.Machine == b.MachineID(), "expected beta's copy of %s", change.Item)
 	}
 }
 
@@ -53,7 +48,7 @@ func TestReadOverviewChecksReportsAndRequests(t *testing.T) {
 		t.Helper()
 		commit, err := a.fileCommit(name, []byte(data))
 		a.must(err)
-		run(t, a.Folder(), "git", "update-ref", ref, commit)
+		a.git("update-ref", ref, commit)
 	}
 	for _, report := range []string{"null", "{}", `{"id":"gamma","pending":[]}`, `{"id":"beta"}`, `{"id":"beta","pending":null}`, `{"id":"beta","pending":[{}]}`, `{"id":"beta","pending":[{"item":"skills/write","origin":"edit","version":null}]}`} {
 		set(stateRef("beta"), "state.json", report)
@@ -88,7 +83,7 @@ func TestReadOverviewReportsBrokenRefs(t *testing.T) {
 
 func TestReadOverviewNeedsOriginToCheckADeletion(t *testing.T) {
 	a := newWorld(t).library()
-	a.must(os.Remove(a.libraryPath("instructions/default.md")))
+	a.must(os.Remove(a.libraryPath(defaultRules)))
 	a.sync()
 	if page, err := a.ReadOverview(); err != nil || len(page.Changes) != 1 || !strings.HasPrefix(page.Changes[0].Version, "deleted:") {
 		t.Fatalf("expected a pending deletion: %+v, %v", page.Changes, err)
@@ -96,12 +91,12 @@ func TestReadOverviewNeedsOriginToCheckADeletion(t *testing.T) {
 	// A commit can still resolve when its tree is missing.
 	commit, err := a.fileCommit("other", []byte("new content"))
 	a.must(err)
-	run(t, a.Folder(), "git", "update-ref", originRef, commit)
+	a.git("update-ref", originRef, commit)
 	hideObject(t, a, commit+"^{tree}")
 	if _, err := a.ReadOverview(); err == nil || !strings.Contains(err.Error(), "git ls-tree") {
 		t.Errorf("expected a tree read error, got %v", err)
 	}
-	run(t, a.Folder(), "git", "update-ref", "-d", originRef)
+	a.git("update-ref", "-d", originRef)
 	if _, err := a.ReadOverview(); err == nil || !strings.Contains(err.Error(), originRef) {
 		t.Errorf("expected a missing origin error, got %v", err)
 	}

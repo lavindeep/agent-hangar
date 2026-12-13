@@ -140,48 +140,6 @@ export function Ago({ at, short, plain, className }: { at: string; short?: boole
   );
 }
 
-const tones = {
-  neutral: "bg-hover text-muted",
-  accent: "bg-accent-wash text-accent",
-  ok: "bg-ok-wash text-ok",
-  warn: "bg-warn-wash text-warn",
-  bad: "bg-bad-wash text-bad",
-};
-
-export type Tone = keyof typeof tones;
-
-/**
- * A short label in a soft pill: a kind, a state, a count. One wider than its row ends in an
- * ellipsis, so give a long one a `title` that holds its full words.
- */
-export function Chip({
-  tone = "neutral",
-  icon: Icon,
-  children,
-  className,
-  title,
-}: {
-  tone?: Tone;
-  icon?: LucideIcon;
-  children: ReactNode;
-  className?: string;
-  title?: string;
-}) {
-  return (
-    <span
-      title={title}
-      className={cx(
-        "inline-flex h-5.5 max-w-full shrink-0 items-center gap-1 rounded-full px-2 text-xs font-medium whitespace-nowrap",
-        tones[tone],
-        className,
-      )}
-    >
-      {Icon && <Icon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={2.25} />}
-      <span className="truncate">{children}</span>
-    </span>
-  );
-}
-
 const calloutLooks = {
   warn: { box: "border-warn/25 bg-warn-wash", icon: "text-warn" },
   neutral: { box: "border-line bg-hover", icon: "text-muted" },

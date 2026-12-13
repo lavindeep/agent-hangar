@@ -1,13 +1,13 @@
 package hangar
 
 import (
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 // A machine whose own copy of an item still waits can edit the library's version through
@@ -19,14 +19,12 @@ const edited = "Alpha.\nEdited on beta.\n"
 // library's version through beta's Codex. Pass forget to lose beta's records before it syncs.
 func beside(t *testing.T, forget bool) (w *world, a, b *machine) {
 	w = newWorld(t)
-	a = w.machine("alpha", map[string]string{".claude/CLAUDE.md": "Alpha.\n", ".codex/x": ""})
-	b = w.machine("beta", map[string]string{".claude/CLAUDE.md": "Beta.\n", ".codex/x": ""})
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
+	a = w.machine("alpha", map[string]string{claudeRules: "Alpha.\n", ".codex/x": ""})
+	b = w.machine("beta", map[string]string{claudeRules: "Beta.\n", ".codex/x": ""})
+	a.must(a.Accept([]string{ChangeID(a.MachineID(), defaultRules)}, nil))
 	b.sync()
-	if got := b.read(".codex/AGENTS.md"); got != "Alpha.\n" {
-		t.Fatalf("beta's Codex should read the library's version, got %q", got)
-	}
-	write(t, b.path(".codex/AGENTS.md"), edited)
+	testutil.Equal(t, b.read(codexRules), "Alpha.\n")
+	write(t, b.path(codexRules), edited)
 	if forget {
 		b.forgetOnly()
 	}
@@ -64,45 +62,39 @@ func (m *machine) ownCopyWaits(item, tool string) {
 }
 
 func TestAnEditBesideAWaitingOwnCopyIsLive(t *testing.T) {
-	item := "instructions/default.md"
+	item := defaultRules
 	for _, decision := range []string{"accept", "discard", "keep"} {
 		t.Run(decision, func(t *testing.T) {
 			_, _, b := beside(t, false)
-			b.liveBeside(item, "codex", "claude", ".codex/AGENTS.md", edited)
-			id := ChangeID(b.MachineID(), item)
+			b.liveBeside(item, "codex", "claude", codexRules, edited)
+			id := b.changeID(item)
 			codex := edited
 			switch decision {
 			case "accept":
-				b.must(b.Accept([]string{id}, nil))
+				b.accept(id)
 			case "discard":
-				b.must(b.Discard([]string{id}, nil))
+				b.discard(id)
 				codex = "Alpha.\n"
 			case "keep":
 				// The library's own file can't stay on one machine only, as for any edit to it.
-				if err := b.KeepLocal([]string{id}, nil); err == nil || !strings.Contains(err.Error(), "edited in place") {
-					t.Fatalf("keep should be refused as for any edit to the library's file, got %v", err)
-				}
+				testutil.ErrorContains(t, b.KeepLocal([]string{id}, nil), "edited in place")
 			}
 			b.sync()
-			if got := b.read(".codex/AGENTS.md"); got != codex {
-				t.Errorf("Codex reads %q after %s, want %q", got, decision, codex)
-			}
-			if got := b.read(".claude/CLAUDE.md"); got != "Beta.\n" {
-				t.Errorf("beta's own copy changed before anyone decided on it: %q", got)
-			}
+			testutil.CheckEqual(t, b.read(codexRules), codex)
+			testutil.CheckEqual(t, b.read(claudeRules), "Beta.\n")
 			if decision == "keep" {
 				return
 			}
 			b.ownCopyWaits(item, "claude")
 			// The own copy's decisions still work once it is offered again.
 			if decision == "accept" {
-				b.must(b.KeepLocal([]string{id}, nil))
-				if got := b.read(".claude/CLAUDE.md"); got != "Beta.\n" || b.isLink(".claude/CLAUDE.md") {
+				b.keep(id)
+				if got := b.read(claudeRules); got != "Beta.\n" || b.isLink(claudeRules) {
 					t.Errorf("keeping beta's own copy should leave it, got %q", got)
 				}
 			} else {
-				b.must(b.Discard([]string{id}, nil))
-				if got := b.read(".claude/CLAUDE.md"); got != "Alpha.\n" || !b.isLink(".claude/CLAUDE.md") {
+				b.discard(id)
+				if got := b.read(claudeRules); got != "Alpha.\n" || !b.isLink(claudeRules) {
 					t.Errorf("discarding beta's own copy should link the library's version, got %q", got)
 				}
 			}
@@ -114,56 +106,48 @@ func TestAnEditBesideAWaitingOwnCopyIsAcceptedInAutoMode(t *testing.T) {
 	w, a, b := beside(t, false)
 	a.must(a.SetMode("auto"))
 	b.env.Quiet = time.Minute
-	later := b.env.Now().Add(time.Hour)
-	b.env.Now = func() time.Time { return later }
+	b.elapse(time.Hour)
 	b.sync()
-	if got := run(t, w.remote, "git", "show", "main:instructions/default.md"); got != strings.TrimSpace(edited) {
-		t.Errorf("auto mode should accept the edit after the wait, the library holds %q", got)
-	}
+	testutil.CheckEqual(t, w.git("show", "main:instructions/default.md"), strings.TrimSpace(edited))
 	b.sync()
-	b.ownCopyWaits("instructions/default.md", "claude")
+	b.ownCopyWaits(defaultRules, "claude")
 }
 
 func TestAnEditBesideAWaitingOwnSkillIsLive(t *testing.T) {
 	w := newWorld(t)
 	a := w.machine("alpha", map[string]string{".claude/skills/twin/SKILL.md": twinA, ".codex/x": ""})
 	b := w.machine("beta", map[string]string{".claude/skills/twin/SKILL.md": twinB, ".codex/x": ""})
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "skills/twin")}, nil))
+	a.accept(a.changeID("skills/twin"))
 	b.sync()
-	write(t, b.path(".codex/skills/twin/notes.md"), "Notes.\n")
+	b.write(".codex/skills/twin/notes.md", "Notes.\n")
 	b.sync()
 	b.liveBeside("skills/twin", "codex", "claude", ".codex/skills/twin", "")
-	if got := b.read(".codex/skills/twin/notes.md"); got != "Notes.\n" {
-		t.Errorf("Codex should read the edit, got %q", got)
-	}
+	testutil.CheckEqual(t, b.read(".codex/skills/twin/notes.md"), "Notes.\n")
 	b.mustNotRead("from A", ".claude/skills/twin/SKILL.md")
 }
 
 // local.json loses its records, before or after the edit is first reported.
 func TestAnEditBesideAWaitingOwnCopyStaysLiveAfterALostRecord(t *testing.T) {
 	_, _, b := beside(t, true)
-	b.liveBeside("instructions/default.md", "codex", "claude", ".codex/AGENTS.md", edited)
+	b.liveBeside(defaultRules, "codex", "claude", codexRules, edited)
 	b.forget()
-	b.liveBeside("instructions/default.md", "codex", "claude", ".codex/AGENTS.md", edited)
+	b.liveBeside(defaultRules, "codex", "claude", codexRules, edited)
 }
 
 // An edit made before the library got a newer version is stale, even when beta's first sync
 // after it is the one that moves main.
 func TestAnEditBesideAWaitingOwnCopyMadeBeforeANewerVersionIsStale(t *testing.T) {
 	w := newWorld(t)
-	a := w.machine("alpha", map[string]string{".claude/CLAUDE.md": "Alpha.\n", ".codex/x": ""})
-	b := w.machine("beta", map[string]string{".claude/CLAUDE.md": "Beta.\n", ".codex/x": ""})
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
+	a := w.machine("alpha", map[string]string{claudeRules: "Alpha.\n", ".codex/x": ""})
+	b := w.machine("beta", map[string]string{claudeRules: "Beta.\n", ".codex/x": ""})
+	a.accept(a.changeID(defaultRules))
 	b.sync()
-	write(t, b.path(".codex/AGENTS.md"), edited)
-	write(t, a.path(".claude/CLAUDE.md"), "Alpha, newer.\n")
-	a.sync()
-	a.must(a.Accept([]string{ChangeID(a.MachineID(), "instructions/default.md")}, nil))
+	b.write(codexRules, edited)
+	a.write(claudeRules, "Alpha, newer.\n")
+	a.syncAndAccept(defaultRules)
 	b.sync()
-	if got := b.read(".codex/AGENTS.md"); got != edited {
-		t.Fatalf("Codex should keep reading beta's edit, got %q", got)
-	}
-	change := b.changes()[ChangeID(b.MachineID(), "instructions/default.md")]
+	testutil.Equal(t, b.read(codexRules), edited)
+	change := b.changes()[b.changeID(defaultRules)]
 	if change.Origin != "edit" || !hasFailed(change, "The library has a newer version than the one this edit was made to") {
 		t.Fatalf("the edit should wait as stale, got %+v", change)
 	}
@@ -176,13 +160,12 @@ func hasFailed(change api.Change, detail string) bool {
 // An item beta adds in its clone while the library lacks it is read by no tool, so its own
 // copy still waits behind it.
 func TestAnAdditionBesideAWaitingOwnCopyStaysUnread(t *testing.T) {
-	w := newWorld(t)
-	b := w.machine("beta", map[string]string{".claude/CLAUDE.md": "Beta.\n", ".codex/x": ""})
-	write(t, filepath.Join(b.Folder(), "instructions", "default.md"), "Added.\n")
+	b := newWorld(t).machine("beta", map[string]string{claudeRules: "Beta.\n", ".codex/x": ""})
+	b.edit(defaultRules, "Added.\n")
 	b.sync()
-	change := b.changes()[ChangeID(b.MachineID(), "instructions/default.md")]
+	change := b.changes()[b.changeID(defaultRules)]
 	if change.Origin != "edit" || len(change.LiveOn) != 0 || !slices.Equal(change.Next, []string{b.targetOf("claude")}) {
 		t.Fatalf("the addition should be live nowhere with Claude Code's copy next, got %+v", change)
 	}
-	b.mustNotRead("Added.", ".claude/CLAUDE.md", ".codex/AGENTS.md")
+	b.mustNotRead("Added.", claudeRules, codexRules)
 }

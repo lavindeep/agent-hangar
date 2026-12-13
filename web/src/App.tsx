@@ -597,14 +597,14 @@ function CheckProvider({ children }: { children: ReactNode }) {
 }
 
 function useCheck() {
-  const check = useContext(CheckContext);
-  if (!check) throw new Error("useCheck needs a CheckProvider above it");
-  return check;
+  const state = useContext(CheckContext);
+  if (!state) throw new Error("useCheck needs a CheckProvider above it");
+  return state;
 }
 
 /** Reads the library now and says what came in. A check that found nothing is shown for 5 seconds. */
 function useCheckNow() {
-  const { overview, act, busy, offline, reconnect } = useHangar();
+  const { overview, machines, act, busy, offline, now, reconnect } = useHangar();
   const [syncing, setSyncing] = useState(false);
   // The check that found nothing, by when it ran, so a later check that finds something replaces it.
   const [emptyAt, setEmptyAt] = useState<string | null>(null);
@@ -615,22 +615,14 @@ function useCheckNow() {
     const timer = window.setTimeout(() => setEmptyAt(null), 5000);
     return () => window.clearTimeout(timer);
   }, [nothingNew]);
-  // A revised edit keeps its id, so each waiting change is told apart by its content too.
-  const waitingKeys = (from: Overview) =>
-    from.changes.filter((change) => !change.request).map((change) => `${change.id}@${change.version}`);
   const check = () => {
     if (busy || syncing) return Promise.resolve();
     setSyncing(true);
     setEmptyAt(null);
     if (offline) return reconnect().finally(() => setSyncing(false));
-    // Counted by key, so a change that arrives as another is decided still counts.
-    const before = new Set(waitingKeys(overview));
-    const beforeIds = new Set(overview.changes.map((change) => change.id));
-    const listedBefore = overview.changes;
+    const before = new Map(overview.changes.map((change) => [change.id, change]));
     const historyBefore = new Set(overview.history.map((entry) => entry.commit));
-    const problemsBefore = new Map(overview.machines.map((machine) => [machine.id, machine.problems]));
-    const awayBefore = new Set(overview.machines.filter((machine) => isAway(machine, Date.now(), overview.checkedAt)).map((machine) => machine.id));
-    const behindBefore = new Set(overview.machines.filter((machine) => machine.behind).map((machine) => machine.id));
+    const started = Date.now();
     // The spinner shows for at least 600ms, so a fast check doesn't flash through three labels. The
     // result waits for it too, so it goes where the owner is looking by then.
     return act(
@@ -640,9 +632,9 @@ function useCheckNow() {
         // fix worked, or whether a new machine has reported. Problems are compared one by one.
         const found: Finding[] = [];
         for (const machine of next.machines) {
-          const was = problemsBefore.get(machine.id);
+          const previous = machines.get(machine.id);
           const about = { name: machine.name, to: href("machines", machine.id), machine: machine.id };
-          if (!was) {
+          if (!previous) {
             const troubled = machine.problems.length > 0;
             found.push({
               ...about,
@@ -651,11 +643,12 @@ function useCheckNow() {
             });
             continue;
           }
+          const was = previous.problems;
           const added = machine.problems.filter((problem) => !was.includes(problem)).length;
           const cleared = was.filter((problem) => !machine.problems.includes(problem)).length;
           if (added > 0) found.push({ ...about, tone: "bad", rest: added === 1 ? "has a new problem" : `has ${added} new problems` });
           // A machine's good news is one row: it was back, clear of problems, or in step with the library.
-          const back = awayBefore.has(machine.id) && !isAway(machine, Date.now(), next.checkedAt);
+          const back = isAway(previous, started, overview.checkedAt) && !isAway(machine, Date.now(), next.checkedAt);
           const good: string[] = [];
           if (back) good.push("reported again");
           if (cleared > 0) {
@@ -664,57 +657,38 @@ function useCheckNow() {
           }
           // The sidebar doesn't call a machine with a problem catching up, so it isn't said to catch up.
           const clear = machine.problems.length === 0;
-          if (behindBefore.has(machine.id) && !machine.behind && clear) good.push("caught up");
+          if (previous.behind && !machine.behind && clear) good.push("caught up");
           else if (back && machine.behind && clear) good.push("is catching up");
           if (good.length > 0) found.push({ ...about, tone: "ok", rest: list(good) });
         }
-        const changeLocation = (change: Change) => {
-          const machine = next.machines.find((each) => each.id === change.machine)?.name ?? change.machine;
-          return `${kindNames[change.kind].toLowerCase()} on ${machine}`;
-        };
-        // An edit still waiting that the library moved past: accepting it now replaces the newer version.
-        const staleBefore = new Set(listedBefore.filter((change) => change.stale).map((change) => change.id));
+        const names = new Map(next.machines.map(({ id, name }) => [id, name]));
+        const location = (change: Change) => `${kindNames[change.kind].toLowerCase()} on ${names.get(change.machine) ?? change.machine}`;
         for (const change of next.changes) {
-          // One row for it, also when it arrives already behind the library.
-          if (!change.request && change.stale && !staleBefore.has(change.id)) {
-            const where = changeLocation(change);
-            found.push({
-              tone: "stale",
-              name: change.name,
-              to: href("changes", change.id),
-              change: change.id,
-              rest: beforeIds.has(change.id)
-                ? `${where} has a newer version in the library`
-                : `${where} waits for you, but the library has a newer version`,
-              gone: `${where} is no longer waiting`,
-            });
+          const { id, name, request } = change;
+          const old = before.get(id);
+          before.delete(id);
+          if (request) {
+            if (old && !old.request) {
+              const sent = request === "discard" ? "discard sent" : "keep sent";
+              found.push({ tone: "warn", name, rest: `${location(change)} stopped waiting: ${sent}` });
+            }
             continue;
           }
-          // Decided on another device since: it no longer waits for the owner.
-          const sentBefore = listedBefore.some((each) => each.id === change.id && each.request);
-          if (change.request && beforeIds.has(change.id) && !sentBefore) {
-            const sent = change.request === "discard" ? "discard sent" : "keep sent";
-            found.push({ tone: "warn", name: change.name, rest: `${changeLocation(change)} stopped waiting: ${sent}` });
-          }
-          if (change.request || before.has(`${change.id}@${change.version}`)) continue;
-          const where = changeLocation(change);
+          // An edit can become stale even if its own content hasn't changed.
+          const stale = change.stale && !old?.stale;
+          if (!stale && old && !old.request && old.version === change.version) continue;
+          const where = location(change);
+          const rest = stale
+            ? old ? "has a newer version in the library" : "waits for you, but the library has a newer version"
+            : old ? "was updated" : "waits for you";
           found.push({
-            tone: "warn",
-            name: change.name,
-            to: href("changes", change.id),
-            change: change.id,
-            rest: `${where} ${beforeIds.has(change.id) ? "was updated" : "waits for you"}`,
-            gone: `${where} is no longer waiting`,
+            tone: stale ? "stale" : "warn", name, to: href("changes", id), change: id,
+            rest: `${where} ${rest}`, gone: `${where} is no longer waiting`,
           });
         }
-        // A change can leave the list during a check: Auto mode accepted it, its machine carried out a
-        // decision, or it was decided elsewhere. Which one isn't known here, so only that it left is said.
-        const nextIds = new Set(next.changes.map((change) => change.id));
-        for (const change of listedBefore) {
-          if (nextIds.has(change.id)) continue;
-          // Said as what happened, so it stays true if the same item comes back as a new edit.
-          const left = `${changeLocation(change)} stopped waiting`;
-          found.push({ tone: "warn", name: change.name, rest: left });
+        // The report doesn't say which decision removed a change.
+        for (const change of before.values()) {
+          found.push({ tone: "warn", name: change.name, rest: `${location(change)} stopped waiting` });
         }
         // The library can move on without any edit here changing: an import or a decision elsewhere.
         const recorded = next.history.filter((entry) => !historyBefore.has(entry.commit));
@@ -738,7 +712,18 @@ function useCheckNow() {
       },
     ).finally(() => setSyncing(false));
   };
-  return { syncing, nothingNew, check };
+  const { checkedAt } = overview;
+  const done = !offline && nothingNew && !syncing;
+  const stale = !checkedAt || now - Date.parse(checkedAt) > staleCheckMs;
+  const title = offline ? "Try to reconnect" : checkedAt ? `Last checked at ${checkedTime(checkedAt)}` : "Not checked yet";
+  const label = syncing ? "Refreshing…" : offline ? "Retry" : "Refresh";
+  const button = {
+    "data-focus-key": "check-now",
+    "aria-disabled": busy || syncing || undefined,
+    "aria-busy": syncing || undefined,
+    onClick: () => void check(),
+  };
+  return { checkedAt, offline, busy, stale, done, syncing, nothingNew, button, title, label, Icon: done ? Check : RefreshCw };
 }
 
 /** One thing a check turned up, about a machine or an edit, with a link to it. */
@@ -824,28 +809,22 @@ function Findings({ found }: { found: Finding[] }) {
 }
 
 function MachinesHeading({ id, count }: { id: string; count?: number }) {
-  const { overview: { checkedAt }, busy, now, offline } = useHangar();
-  const { syncing, nothingNew, check } = useCheck();
-  const stale = !checkedAt || now - Date.parse(checkedAt) > staleCheckMs;
-  const tip = useTip(offline ? "Try to reconnect" : checkedAt ? `Last checked at ${checkedTime(checkedAt)}` : "Not checked yet");
-  const Icon = !offline && nothingNew && !syncing ? Check : RefreshCw;
+  const { checkedAt, busy, offline, stale, title, label, syncing, nothingNew, button, Icon } = useCheck();
+  const tip = useTip(title);
   return (
     <div className="mb-1.5 shrink-0 px-2">
       <div className="flex items-center justify-between gap-1">
         <h2 id={id} className="text-sm font-semibold">{count ? plural(count, "machine") : "Machines"}</h2>
         <button
           type="button"
-          data-focus-key="check-now"
-          aria-disabled={busy || syncing || undefined}
-          aria-busy={syncing || undefined}
+          {...button}
           {...tip.on}
-          onClick={() => void check()}
           className={cx(
             "-mr-1 flex min-h-8 items-center gap-1.5 rounded-lg px-1 text-caption font-medium text-muted hover:bg-hover hover:text-fg",
             syncing ? "cursor-progress" : busy && "cursor-not-allowed dim-late",
           )}>
           <Icon aria-hidden="true" className={cx("size-3.5", syncing && "spin", nothingNew && "text-ok")} />
-          {syncing ? "Refreshing…" : offline ? "Retry" : "Refresh"}
+          {label}
         </button>
         {tip.shown}
       </div>
@@ -935,12 +914,9 @@ function MobileBar({ current, item, sidebarHidden, onShowSidebar }: {
   sidebarHidden: boolean;
   onShowSidebar: () => void;
 }) {
-  const { overview, busy, offline, now } = useHangar();
-  const { syncing, nothingNew, check } = useCheck();
-  const stale = !overview.checkedAt || now - Date.parse(overview.checkedAt) > staleCheckMs;
-  const done = !offline && nothingNew && !syncing;
-  const Icon = done ? Check : RefreshCw;
-  const label = syncing ? "Refreshing…" : offline ? "Retry" : done ? "No new changes" : "Refresh";
+  const { overview } = useHangar();
+  const { offline, stale, done, syncing, button, title, label: action, Icon } = useCheck();
+  const label = done ? "No new changes" : action;
   return (
     <header data-bar className={cx(
       "sticky top-0 z-30 flex h-[57px] shrink-0 items-center gap-2 border-b border-line bg-panel px-3 lg:static lg:h-16 lg:gap-4 lg:border-0 lg:bg-bg lg:px-4",
@@ -956,15 +932,13 @@ function MobileBar({ current, item, sidebarHidden, onShowSidebar }: {
       <Navigation current={current} item={item} />
       <div className="ml-auto flex items-center gap-1 max-[390px]:gap-0">
         {overview.mode === "auto" && <ModeLink compact />}
-        <button type="button" aria-label={label} aria-busy={syncing || undefined} aria-disabled={busy || syncing || undefined}
-          data-focus-key="check-now" onClick={() => void check()}
-          title={offline ? "Try to reconnect" : overview.checkedAt ? `Last checked at ${checkedTime(overview.checkedAt)}` : "Not checked yet"}
+        <button type="button" aria-label={label} {...button} title={title}
           className={cx(
             "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-hover max-[390px]:gap-1 max-[390px]:px-1",
             !offline && stale ? "bg-warn-wash text-warn" : "text-muted hover:text-fg",
           )}>
           <Icon aria-hidden="true" className={cx("size-4.5 max-[365px]:hidden", syncing && "spin", done && "text-ok")} />
-          <span className="sm:hidden">{syncing ? "Wait…" : offline ? "Retry" : "Refresh"}</span>
+          <span className="sm:hidden">{syncing ? "Wait…" : action}</span>
           <span className="max-sm:hidden">{label}</span>
         </button>
       </div>

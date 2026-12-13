@@ -13,7 +13,6 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/lavindeep/agent-hangar/internal/gitx"
@@ -730,30 +729,18 @@ func (d *Hangar) snapshotComparison(source string, p pendingItem) string {
 	if source == "" || p.Version == "" || d.itemVersion(source, p.Item) != p.Version {
 		return ""
 	}
-	listing, err := d.repo.Run("ls-tree", "-rlz", source, "--", p.Item)
-	if err != nil || listing == "" {
+	entries, err := d.repo.Tree(source, p.Item)
+	if err != nil || len(entries) == 0 {
 		return ""
 	}
-	type entry struct {
-		name, blob string
-		exec       bool
-	}
-	var entries []entry
-	var ids []string
+	ids := make([]string, len(entries))
 	left := scanLimit
-	for record := range strings.SplitSeq(strings.TrimSuffix(listing, "\x00"), "\x00") {
-		meta, name, ok := strings.Cut(record, "\t")
-		fields := strings.Fields(meta)
-		if !ok || len(fields) != 4 || fields[0] != "100644" && fields[0] != "100755" {
+	for i, e := range entries {
+		if e.Mode != "100644" && e.Mode != "100755" || e.Size > left {
 			return ""
 		}
-		size, err := strconv.Atoi(fields[3])
-		if err != nil || size < 0 || size > left {
-			return ""
-		}
-		left -= size
-		entries = append(entries, entry{name, fields[2], fields[0] == "100755"})
-		ids = append(ids, fields[2])
+		left -= e.Size
+		ids[i] = e.OID
 	}
 	blobs, err := d.repo.Blobs(ids)
 	if err != nil {
@@ -761,16 +748,16 @@ func (d *Hangar) snapshotComparison(source string, p pendingItem) string {
 	}
 	// WalkDir sorts each directory separately. Git sorts a directory
 	// as if its name ended in a slash, putting notes.md before notes/a.
-	slices.SortFunc(entries, func(a, b entry) int {
-		return slices.Compare(strings.Split(a.name, "/"), strings.Split(b.name, "/"))
+	slices.SortFunc(entries, func(a, b gitx.Entry) int {
+		return slices.Compare(strings.Split(a.Path, "/"), strings.Split(b.Path, "/"))
 	})
 	comparison := sha256.New()
 	for _, e := range entries {
-		content, ok := blobs[e.blob]
+		content, ok := blobs[e.OID]
 		if !ok {
 			return ""
 		}
-		compareFile(comparison, e.name, e.exec, content)
+		compareFile(comparison, e.Path, e.Mode == "100755", content)
 	}
 	return hex.EncodeToString(comparison.Sum(nil))
 }
@@ -896,19 +883,9 @@ var machineSignature = signature{Name: "Agent Hangar", Email: "hangar@localhost"
 
 // fileCommit wraps one file in a commit with no history, for a machine's report or its requests.
 func (d *Hangar) fileCommit(name string, content []byte) (string, error) {
-	ix, err := d.newIndex("")
-	if err != nil {
-		return "", err
-	}
-	defer ix.close()
-	if err := ix.put(name, content, false); err != nil {
-		return "", err
-	}
-	tree, err := ix.tree()
-	if err != nil {
-		return "", err
-	}
-	return d.commitTree(tree, nil, name, machineSignature)
+	return d.commitOn("", name, machineSignature, func(ix *index) error {
+		return ix.put(name, content, false)
+	})
 }
 
 var errMoved = errors.New("the library changed while Agent Hangar was working")
@@ -947,8 +924,8 @@ func (d *Hangar) publish(l *local, build func(base string) (string, error)) erro
 	return errMoved
 }
 
-// commitOn builds one commit on base by editing a temporary index. It returns "" when the
-// edit changes nothing.
+// commitOn edits a temporary index. An empty base starts a new history.
+// An unchanged tree on an existing base needs no commit.
 func (d *Hangar) commitOn(base, message string, who signature, edit func(ix *index) error) (string, error) {
 	ix, err := d.newIndex(base)
 	if err != nil {
@@ -961,6 +938,9 @@ func (d *Hangar) commitOn(base, message string, who signature, edit func(ix *ind
 	tree, err := ix.tree()
 	if err != nil {
 		return "", err
+	}
+	if base == "" {
+		return d.commitTree(tree, nil, message, who)
 	}
 	if tree == d.rev(base+"^{tree}") {
 		return "", nil
@@ -977,19 +957,4 @@ func message(subject string, trailers map[string]string) string {
 		}
 	}
 	return out.String()
-}
-
-// treeFiles lists the file paths in a commit.
-func (d *Hangar) treeFiles(commit string) ([]string, error) {
-	out, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-z", "--name-only", commit)
-	if err != nil {
-		return nil, err
-	}
-	var paths []string
-	for _, path := range bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0}) {
-		if len(path) > 0 {
-			paths = append(paths, string(path))
-		}
-	}
-	return paths, nil
 }

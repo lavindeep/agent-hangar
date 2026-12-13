@@ -3,14 +3,14 @@ package checks
 import (
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestSecretFlagsKeysAndNamesTheLineWithoutQuotingIt(t *testing.T) {
 	key := "ghp_" + strings.Repeat("a1B2c3", 6)
 	reason := Secret([]File{{Path: "skills/deploy/SKILL.md", Content: []byte("# Deploy\n\nexport GH=" + key + "\n")}})
-	if !strings.Contains(reason, "skills/deploy/SKILL.md line 3") || strings.Contains(reason, key) {
-		t.Fatalf("got %q", reason)
-	}
+	testutil.Require(t, strings.Contains(reason, "skills/deploy/SKILL.md line 3") && !strings.Contains(reason, key), "got %q", reason)
 	for name, content := range map[string]string{
 		"private key":       "-----BEGIN OPENSSH PRIVATE KEY-----\n" + keyLine + "\n",
 		"encrypted rsa key": "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0F\n\n" + keyLine + "\n",
@@ -21,9 +21,7 @@ func TestSecretFlagsKeysAndNamesTheLineWithoutQuotingIt(t *testing.T) {
 		"aws":               "AKIAIOSFODNN7EXAMPLE",
 		"tailscale":         "tskey-auth-" + strings.Repeat("k", 20),
 	} {
-		if Secret([]File{{Path: "f", Content: []byte(content)}}) == "" {
-			t.Errorf("%s wasn't flagged", name)
-		}
+		testutil.Check(t, Secret([]File{{Path: "f", Content: []byte(content)}}) != "", "%s wasn't flagged", name)
 	}
 }
 
@@ -31,9 +29,7 @@ const keyLine = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAt
 
 func TestAPrivateKeyIsNamedByItsFirstLine(t *testing.T) {
 	content := "# Deploy\n\n-----BEGIN OPENSSH PRIVATE KEY-----\n" + keyLine + "\n"
-	if reason := Secret([]File{{Path: "notes.md", Content: []byte(content)}}); reason != "notes.md line 3 looks like a private key" {
-		t.Fatalf("got %q", reason)
-	}
+	testutil.Equal(t, Secret([]File{{Path: "notes.md", Content: []byte(content)}}), "notes.md line 3 looks like a private key")
 }
 
 func TestSecretLeavesOrdinarySkillTextAlone(t *testing.T) {
@@ -56,12 +52,8 @@ func TestSecretLeavesOrdinarySkillTextAlone(t *testing.T) {
 }
 
 func TestSkillFormatNeedsANameAndADescription(t *testing.T) {
-	if SkillFormat(nil) == "" {
-		t.Error("a folder with no SKILL.md isn't a skill")
-	}
-	if reason := SkillFormat([]byte("---\nname: x\n---\n")); !strings.Contains(reason, "description") {
-		t.Errorf("a missing description should be named, got %q", reason)
-	}
+	testutil.Check(t, SkillFormat(nil) != "", "a folder with no SKILL.md isn't a skill")
+	testutil.CheckContains(t, SkillFormat([]byte("---\nname: x\n---\n")), "description")
 	folded := "---\nname: review\ndescription: >\n  Review a change\n  before it merges.\n---\nBody\n"
 	if SkillFormat([]byte(folded)) != "" || Frontmatter([]byte(folded))["description"] != "Review a change before it merges." {
 		t.Errorf("a folded description should be read, got %q", Frontmatter([]byte(folded))["description"])
@@ -74,9 +66,7 @@ func TestSettingsFormatNeedsAFileEveryMachineCanRead(t *testing.T) {
 		"settings/codex.json":  "null",
 		"settings/codex.toml":  "model = \n",
 	} {
-		if SettingsFormat(path, []byte(content)) == "" {
-			t.Errorf("%s holding %q should fail", path, content)
-		}
+		testutil.Check(t, SettingsFormat(path, []byte(content)) != "", "%s holding %q should fail", path, content)
 	}
 	for path, content := range map[string]string{
 		"settings/claude.json": "\xef\xbb\xbf{\"theme\": \"dark\", \"limit\": 1e400}",

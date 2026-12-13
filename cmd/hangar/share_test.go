@@ -19,6 +19,7 @@ import (
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
 	"github.com/lavindeep/agent-hangar/internal/server"
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 // standIn is a tailscale that answers from files in $TAILSCALE_STANDIN and lists each call in
@@ -52,20 +53,12 @@ func sharingWorld(t *testing.T) (env hangar.Env, d *hangar.Hangar, tailscaleDir,
 		t.Skip("the stand-in tailscale is a shell script")
 	}
 	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("HANGAR_DIR", filepath.Join(root, "hangar"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	cliHome(t, filepath.Join(root, "home"), filepath.Join(root, "hangar"))
 	remote := filepath.Join(root, "remote.git")
-	if out, err := exec.Command("git", "init", "--quiet", "--bare", "--initial-branch=main", remote).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
-	if err := run([]string{"init", remote, "--no-service"}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.InitRemote(t, remote)
+	testutil.NoError(t, run([]string{"init", remote, "--no-service"}))
 	env, err := hangar.DefaultEnv(version)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if d, err = hangar.Open(env); err != nil {
 		t.Fatal(err)
 	}
@@ -74,22 +67,9 @@ func sharingWorld(t *testing.T) (env hangar.Env, d *hangar.Hangar, tailscaleDir,
 	port = dashboard.URL[strings.LastIndex(dashboard.URL, ":")+1:]
 	write(t, servePortPath(env), port)
 
-	bin := filepath.Join(root, "bin")
-	tailscaleDir = filepath.Join(root, "tailscale")
-	for _, dir := range []string{bin, tailscaleDir} {
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(bin, "tailscale"), []byte(standIn), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	tailscaleDir = t.TempDir()
+	fakeCommand(t, "tailscale", standIn)
 	useApp(t, filepath.Join(root, "no Tailscale app"))
-	// A temporary folder that can't run programs would let the real tailscale answer instead.
-	if found, err := exec.LookPath("tailscale"); err != nil || found != filepath.Join(bin, "tailscale") {
-		t.Fatalf("the stand-in tailscale isn't the one that runs: %s %v", found, err)
-	}
 	t.Setenv("TAILSCALE_STANDIN", tailscaleDir)
 	write(t, filepath.Join(tailscaleDir, "status.json"), `{"BackendState": "Running", "Self": {"DNSName": "Box.tail1234.ts.net."}}`)
 	write(t, filepath.Join(tailscaleDir, "serve.json"), `{}`)
@@ -121,9 +101,7 @@ func TestShareNeedsAPersonAtATerminal(t *testing.T) {
 			t.Errorf("hangar %s without a person at a terminal should be refused, and the dashboard can't do it either: %v", strings.Join(args, " "), err)
 		}
 	}
-	if calls := read(t, filepath.Join(tailscaleDir, "calls")); calls != "" {
-		t.Errorf("a refused share shouldn't reach Tailscale:\n%s", calls)
-	}
+	testutil.CheckEqual(t, read(t, filepath.Join(tailscaleDir, "calls")), "")
 	if config := read(t, configPath(env)); strings.Contains(config, "ts.net") {
 		t.Errorf("a refused share shouldn't change the config:\n%s", config)
 	}
@@ -145,9 +123,7 @@ func TestShareServesTheDashboardToPairedDevicesAndOffUndoesOnlyThat(t *testing.T
 			r.AddCookie(cookie)
 		}
 		response, err := http.DefaultClient.Do(r)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		response.Body.Close()
 		if set := response.Cookies(); len(set) == 1 {
 			return response.StatusCode, set[0]
@@ -169,9 +145,7 @@ func TestShareServesTheDashboardToPairedDevicesAndOffUndoesOnlyThat(t *testing.T
 		return cookie
 	}
 
-	if err := share(env, d, nil, &out); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, share(env, d, nil, &out))
 	calls := read(t, filepath.Join(tailscaleDir, "calls"))
 	if !strings.Contains(calls, "serve --bg --https=443 http://127.0.0.1:"+port+"\n") {
 		t.Errorf("share should have Tailscale forward to the running dashboard's port:\n%s", calls)
@@ -179,28 +153,18 @@ func TestShareServesTheDashboardToPairedDevicesAndOffUndoesOnlyThat(t *testing.T
 	if !strings.Contains(out.String(), "https://box.tail1234.ts.net\n") || !strings.Contains(out.String(), "hangar share --off") {
 		t.Errorf("share should print the address and how to undo it:\n%s", out.String())
 	}
-	if sees(nil) {
-		t.Error("a device that isn't paired shouldn't see the dashboard's data")
-	}
+	testutil.Check(t, !sees(nil), "a device that isn't paired shouldn't see the dashboard's data")
 	phone := pairs("hangar share")
 
 	// A second share finds everything in place, asks Tailscale for nothing new, and prints another code.
-	if err := share(env, d, nil, &out); err != nil {
-		t.Fatalf("sharing twice should work: %v", err)
-	}
+	testutil.NoError(t, share(env, d, nil, &out))
 	if again := read(t, filepath.Join(tailscaleDir, "calls")); strings.Count(again, "serve --bg") != 1 {
 		t.Errorf("a second share shouldn't serve again:\n%s", again)
 	}
-	if !sees(phone) {
-		t.Error("a second share should keep the devices that are paired")
-	}
-	if err := share(env, d, []string{"--https", "8443"}, &out); err == nil || !strings.Contains(err.Error(), "hangar share --off") {
-		t.Errorf("sharing at a second address should say to stop the first: %v", err)
-	}
+	testutil.Check(t, sees(phone), "a second share should keep the devices that are paired")
+	testutil.CheckError(t, share(env, d, []string{"--https", "8443"}, &out), "hangar share --off")
 	out.Reset()
-	if err := pair(env, d, &out); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, pair(env, d, &out))
 	laptop := pairs("hangar pair")
 
 	if err := devices(env, &out); err != nil || !strings.Contains(out.String(), " 1  iPhone") || !strings.Contains(out.String(), " 2  iPhone-2") {
@@ -212,37 +176,25 @@ func TestShareServesTheDashboardToPairedDevicesAndOffUndoesOnlyThat(t *testing.T
 	if err := unpair(env, d, "iphone", &out); err != nil || sees(phone) || !sees(laptop) {
 		t.Errorf("unpair should take away the one device it names: %v", err)
 	}
-	if err := unpair(env, d, "2", &out); err == nil || !strings.Contains(err.Error(), "hangar devices") {
-		t.Errorf("unpairing a device that isn't listed should say so: %v", err)
-	}
+	testutil.CheckError(t, unpair(env, d, "2", &out), "hangar devices")
 
 	// Tailscale can't be asked. Every device goes anyway, and a second share --off finishes the job.
 	serving := read(t, filepath.Join(tailscaleDir, "serve.json"))
 	os.Remove(filepath.Join(tailscaleDir, "serve.json"))
-	if err := share(env, d, []string{"--off"}, &out); err == nil || !strings.Contains(err.Error(), "tailscale serve --https=443 --set-path=/ off") {
-		t.Errorf("share --off should say how to stop Tailscale by hand when it can't: %v", err)
-	}
-	if sees(laptop) {
-		t.Error("share --off should unpair every device even when Tailscale couldn't be asked")
-	}
+	testutil.CheckError(t, share(env, d, []string{"--off"}, &out), "tailscale serve --https=443 --set-path=/ off")
+	testutil.Check(t, !sees(laptop), "share --off should unpair every device even when Tailscale couldn't be asked")
 	write(t, filepath.Join(tailscaleDir, "serve.json"), serving)
 
 	out.Reset()
-	if err := share(env, d, []string{"--off"}, &out); err != nil {
-		t.Fatal(err)
-	}
-	if calls := read(t, filepath.Join(tailscaleDir, "calls")); !strings.Contains(calls, "serve --https=443 --set-path=/ off\n") {
-		t.Errorf("share --off should remove the one path it added:\n%s", calls)
-	}
+	testutil.NoError(t, share(env, d, []string{"--off"}, &out))
+	testutil.CheckContains(t, read(t, filepath.Join(tailscaleDir, "calls")), "serve --https=443 --set-path=/ off\n")
 	if config := read(t, configPath(env)); strings.Contains(config, "share") {
 		t.Errorf("share --off should forget what it set up:\n%s", config)
 	}
 	if err := share(env, d, []string{"--off"}, &out); err != nil || !strings.Contains(out.String(), "isn't shared") {
 		t.Errorf("a second share --off should say there is nothing to stop: %v\n%s", err, out.String())
 	}
-	if err := pair(env, d, &out); err == nil || !strings.Contains(err.Error(), "hangar share") {
-		t.Errorf("pair on a dashboard that isn't shared should say to share it first: %v", err)
-	}
+	testutil.CheckError(t, pair(env, d, &out), "hangar share")
 }
 
 func TestShareLeavesWhatTailscaleAlreadyServes(t *testing.T) {
@@ -272,17 +224,13 @@ func TestShareLeavesWhatTailscaleAlreadyServes(t *testing.T) {
 		t.Error("a refused share changed Tailscale's config or Agent Hangar's")
 	}
 
-	if err := share(env, d, []string{"--https", "8444"}, &out); err != nil {
-		t.Fatalf("a free port should work: %v", err)
-	}
+	testutil.NoError(t, share(env, d, []string{"--https", "8444"}, &out))
 	if !strings.Contains(out.String(), "https://box.tail1234.ts.net:8444\n") {
 		t.Errorf("share should print the address with its port:\n%s", out.String())
 	}
 	// The owner points the address somewhere else. share --off must not take that down.
 	write(t, filepath.Join(tailscaleDir, "serve.json"), `{"TCP": {"8444": {"HTTPS": true}}, "Web": {"box.tail1234.ts.net:8444": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}}}`)
-	if err := share(env, d, []string{"--off"}, &out); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, share(env, d, []string{"--off"}, &out))
 	if calls := read(t, filepath.Join(tailscaleDir, "calls")); strings.Contains(calls, " off") {
 		t.Errorf("share --off should leave an address that no longer forwards to the dashboard:\n%s", calls)
 	}
@@ -295,9 +243,7 @@ func TestShareChangesNothingWhenTailscaleCannotServe(t *testing.T) {
 	refused := func(why, want string, args ...string) {
 		t.Helper()
 		err := share(env, d, args, &out)
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: share should say %q, got %v", why, want, err)
-		}
+		testutil.Check(t, err != nil && strings.Contains(err.Error(), want), "%s: share should say %q, got %v", why, want, err)
 		if !reflect.DeepEqual(loadConfig(env), before) {
 			t.Errorf("%s: a share that failed changed the config:\n%s", why, read(t, configPath(env)))
 		}
@@ -308,9 +254,7 @@ func TestShareChangesNothingWhenTailscaleCannotServe(t *testing.T) {
 
 	// Tailscale reads port 0 as 443, where it would replace what is there.
 	refused("port 0", "1 to 65535", "--https", "0")
-	if calls := read(t, filepath.Join(tailscaleDir, "calls")); calls != "" {
-		t.Errorf("a port Tailscale can't serve shouldn't reach Tailscale:\n%s", calls)
-	}
+	testutil.CheckEqual(t, read(t, filepath.Join(tailscaleDir, "calls")), "")
 
 	// What the owner set up by hand isn't share's to take over, because share --off would remove it.
 	byHand := `{"TCP": {"443": {"HTTPS": true}}, "Web": {"box.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:` + port + `"}}}}}`
@@ -346,19 +290,13 @@ func TestPausedConfigWriterKeepsItsLock(t *testing.T) {
 				unlock()
 				t.Fatal("a second writer took the paused writer's lock")
 			}
-			if elapsed := time.Since(start); elapsed != 5*time.Second {
-				t.Fatalf("the second writer waited %v, want 5s", elapsed)
-			}
+			testutil.Equal(t, time.Since(start), 5*time.Second)
 			c.Port = 8080
 			return nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 	})
-	if got := loadConfig(env).Port; got != 8080 {
-		t.Fatalf("the paused writer saved port %d, want 8080", got)
-	}
+	testutil.Equal(t, loadConfig(env).Port, 8080)
 }
 
 // A device pairs while hangar unpair runs. The change that waits for config.lock must start from
@@ -367,23 +305,22 @@ func TestAChangeToPairingsWaitsForTheOtherAndKeepsIt(t *testing.T) {
 	env, d := configSetup(t)
 	write(t, configPath(env), `{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 1, "devices": [{"name": "iPhone", "hash": "a"}]}}`)
 	unlock, err := lockConfig(env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	paired := make(chan error)
-	go func() {
-		paired <- changePairing(env, d, func(pairing *server.Pairing) error {
-			pairing.Devices = append(pairing.Devices, server.Device{Name: "Mac", Hash: "b"})
-			return nil
-		})
-	}()
-	// While the lock is held, hangar unpair saves its change.
-	time.Sleep(50 * time.Millisecond)
-	write(t, configPath(env), `{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 1}}`)
-	unlock()
-	if err := <-paired; err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	synctest.Test(t, func(t *testing.T) {
+		paired := make(chan error, 1)
+		go func() {
+			paired <- changePairing(env, d, func(pairing *server.Pairing) error {
+				pairing.Devices = append(pairing.Devices, server.Device{Name: "Mac", Hash: "b"})
+				return nil
+			})
+		}()
+		// While the lock is held, hangar unpair saves its change.
+		synctest.Wait()
+		testutil.Require(t, len(paired) == 0, "a second writer didn't wait for the config lock")
+		write(t, configPath(env), `{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": 443, "port": 1}}`)
+		unlock()
+		testutil.NoError(t, <-paired)
+	})
 	devices := loadConfig(env).Share.Devices
 	if len(devices) != 1 || devices[0].Name != "Mac" {
 		t.Errorf("the pairing should keep the unpair it waited for and add only itself: %+v", devices)
@@ -400,18 +337,14 @@ func TestNoChangeReplacesAConfigItCannotRead(t *testing.T) {
 		`{"port": 4747, "share": {"name": "box.tail1234.ts.net", "https": "8443", "port": 4747}}`,
 	} {
 		env, d := configSetup(t)
-		if err := os.WriteFile(configPath(env), []byte(broken), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(configPath(env), []byte(broken), 0o600))
 		if err := stopSharing(env, io.Discard); err == nil {
 			t.Error("share --off went ahead with a config.json it couldn't read")
 		}
 		if err := changePairing(env, d, func(*server.Pairing) error { return nil }); err == nil {
 			t.Error("a pairing change went ahead with a config.json it couldn't read")
 		}
-		if got := read(t, configPath(env)); got != broken {
-			t.Errorf("config.json is now %s", got)
-		}
+		testutil.CheckEqual(t, read(t, configPath(env)), broken)
 	}
 }
 
@@ -421,31 +354,19 @@ func TestShareUsesTheMacAppWhenPATHHasNoTailscale(t *testing.T) {
 	app := filepath.Join(t.TempDir(), "Tailscale")
 	// Like the app, it acts as tailscale only when told to.
 	cli := strings.Replace(standIn, "#!/bin/sh\n", "#!/bin/sh\n[ \"$TAILSCALE_BE_CLI\" = 1 ] || { echo opened the app >&2; exit 1; }\n", 1)
-	if err := os.WriteFile(app, []byte(cli), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(app, []byte(cli), 0o700))
 	useApp(t, app)
 	cat, err := exec.LookPath("cat")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	bin := t.TempDir()
-	if err := os.Symlink(cat, filepath.Join(bin, "cat")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Symlink(cat, filepath.Join(bin, "cat")))
 	t.Setenv("PATH", bin)
 
-	if err := share(env, d, nil, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if calls := read(t, filepath.Join(tailscaleDir, "calls")); !strings.Contains(calls, "serve --bg --https=443") {
-		t.Errorf("share didn't reach Tailscale through the app:\n%s", calls)
-	}
+	testutil.NoError(t, share(env, d, nil, io.Discard))
+	testutil.CheckContains(t, read(t, filepath.Join(tailscaleDir, "calls")), "serve --bg --https=443")
 	write(t, filepath.Join(tailscaleDir, "serve.json"), "not json")
 	want := app + " serve --https=443 --set-path=/ off"
-	if err := stopSharing(env, io.Discard); err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("share --off should name the app's command to run by hand, %q, got %v", want, err)
-	}
+	testutil.CheckError(t, stopSharing(env, io.Discard), want)
 }
 
 // On Linux after a fresh install, only Tailscale's operator may change what it serves. Its own
@@ -468,12 +389,8 @@ func TestShareNamesOnlyTheOperatorStepWhenTailscaleDeniesAChange(t *testing.T) {
 		t.Errorf("share asked Tailscale %q after the denial", last)
 	}
 
-	if err := os.Remove(denied); err != nil {
-		t.Fatal(err)
-	}
-	if err := share(env, d, nil, io.Discard); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(denied))
+	testutil.NoError(t, share(env, d, nil, io.Discard))
 	write(t, denied, "")
 	err = stopSharing(env, io.Discard)
 	want := "Run sudo tailscale set --operator=$USER once, then stop it with: tailscale serve --https=443 --set-path=/ off"
@@ -487,9 +404,7 @@ func configSetup(t *testing.T) (hangar.Env, *hangar.Hangar) {
 	env := hangar.Env{Dir: t.TempDir()}
 	write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"old"}`)
 	d, err := hangar.Open(env)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return env, d
 }
 
@@ -508,15 +423,11 @@ func TestOldDashboardCannotWriteTheNewSetupsConfig(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if loadConfig(env).Share.Code.Wrong != 1 {
-			t.Fatal("the current dashboard should count one wrong code during a sync")
-		}
+		testutil.Require(t, loadConfig(env).Share.Code.Wrong == 1, "the current dashboard should count one wrong code during a sync")
 		before := read(t, configPath(env))
 		// Replace the setup after the request starts but before it gets config.lock.
 		unlock, err := lockConfig(env)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done := make(chan struct{})
 		go func() {
 			attempt()
@@ -526,9 +437,7 @@ func TestOldDashboardCannotWriteTheNewSetupsConfig(t *testing.T) {
 		write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"new"}`)
 		unlock()
 		<-done
-		if read(t, configPath(env)) != before {
-			t.Fatal("the old dashboard spent a pairing attempt on the new setup")
-		}
+		testutil.Require(t, read(t, configPath(env)) == before, "the old dashboard spent a pairing attempt on the new setup")
 	})
 }
 
@@ -543,9 +452,7 @@ func TestSharingCommandsDoNotWaitForSync(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if loadConfig(env).Share != nil {
-		t.Fatal("browser access waited for the network sync")
-	}
+	testutil.Require(t, loadConfig(env).Share == nil, "browser access waited for the network sync")
 }
 
 func TestReplacementStopsPendingSharingCommands(t *testing.T) {
@@ -553,16 +460,12 @@ func TestReplacementStopsPendingSharingCommands(t *testing.T) {
 	write(t, configPath(env), `{"share":{"devices":[{"name":"phone"}]}}`)
 	synctest.Test(t, func(t *testing.T) {
 		unlock, err := d.LockService()
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done := make(chan error, 1)
 		go func() { done <- pair(env, d, io.Discard) }()
 		synctest.Wait()
 		write(t, filepath.Join(env.Dir, "machine.json"), `{"id":"new"}`)
 		unlock()
-		if err := <-done; err == nil || !strings.Contains(err.Error(), "set up again") {
-			t.Fatalf("wanted the replacement check, got %v", err)
-		}
+		testutil.ErrorContains(t, <-done, "set up again")
 	})
 }

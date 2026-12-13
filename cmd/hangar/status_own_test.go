@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 // A tool still reads the files it had before the machine joined, so status counts them: copies
@@ -33,9 +34,7 @@ func TestStatusCountsAToolsOwnFilesWhileTheyWaitAndOnceKept(t *testing.T) {
 		t.Errorf("keep should name only the tools with the listed copy:\n%s", text)
 	}
 	text = status("keep", "instructions/default.md", "skills/review")
-	if !strings.Contains(text, "Kept skills/review on alpha only.") {
-		t.Errorf("keep should confirm the machine:\n%s", text)
-	}
+	testutil.Check(t, strings.Contains(text, "Kept skills/review on alpha only."), "keep should confirm the machine:\n%s", text)
 	claude = "its own instructions, 1 skill, 1 subagent\n        Its own, kept on this machine: CLAUDE.md (instructions/default.md), skills/review\n        Its own: agents/reader.md\n"
 	others := "no instructions, 1 skill\n        Its own, waiting for you: skills/review\n"
 	if !strings.Contains(text, claude) || strings.Count(text, others) != 2 {
@@ -55,9 +54,23 @@ func TestStatusCountsFilesLinkedToDotfiles(t *testing.T) {
 	if !strings.Contains(text, "its own instructions, 1 skill\n        Its own: CLAUDE.md (instructions/default.md), skills/review\n") {
 		t.Errorf("status should count the linked CLAUDE.md and skill as Claude Code's own:\n%s", text)
 	}
-	if text := status("sync"); !strings.Contains(text, "Left alone") {
-		t.Errorf("sync should report the links it left in place:\n%s", text)
+	testutil.CheckContains(t, status("sync"), "Left alone")
+}
+
+func capture(t *testing.T, commands ...[]string) (string, error) {
+	t.Helper()
+	out, err := os.CreateTemp(t.TempDir(), "out")
+	testutil.NoError(t, err)
+	defer out.Close()
+	stdout := os.Stdout
+	os.Stdout = out
+	defer func() { os.Stdout = stdout }()
+	for _, args := range commands {
+		if err := run(args); err != nil {
+			return read(t, out.Name()), err
+		}
 	}
+	return read(t, out.Name()), nil
 }
 
 // pretendMachine gives a test its own HOME and an empty library repository. The status it
@@ -66,52 +79,29 @@ func pretendMachine(t *testing.T) (string, func(args ...string) string) {
 	t.Helper()
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
-	for key, value := range map[string]string{
-		"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": filepath.Join(home, ".config"),
-		"HANGAR_DIR": filepath.Join(root, "hangar"), "GIT_CONFIG_NOSYSTEM": "1",
-	} {
-		t.Setenv(key, value)
-	}
+	cliHome(t, home, filepath.Join(root, "hangar"))
 	remote := filepath.Join(root, "remote.git")
-	if out, err := exec.Command("git", "init", "--quiet", "--bare", "--initial-branch=main", remote).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
+	testutil.InitRemote(t, remote)
 	return home, func(args ...string) string {
 		t.Helper()
 		if args[0] == "init" {
 			args = append(args, remote)
 		}
-		out, err := os.CreateTemp(root, "out")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer out.Close()
-		stdout := os.Stdout
-		os.Stdout = out
-		defer func() { os.Stdout = stdout }()
-		for _, command := range [][]string{args, {"status"}} {
-			if err := run(command); err != nil {
-				t.Fatalf("hangar %v: %v", command, err)
-			}
-		}
-		data, _ := os.ReadFile(out.Name())
-		return string(data)
+		out, err := capture(t, args, []string{"status"})
+		testutil.Require(t, err == nil, "hangar %v: %v", args, err)
+		return out
 	}
 }
 
 func put(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	write(t, path, content)
 }
 
 func link(t *testing.T, target, path string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	if err := os.Symlink(target, path); err != nil {
 		t.Skip("this account can't create symlinks")
 	}
@@ -144,14 +134,10 @@ func TestKeepRequiresAReviewWhenAnotherToolGetsTheSameCopy(t *testing.T) {
 		t.Errorf("missing last report or keep hint:\n%s", text)
 	}
 	put(t, filepath.Join(home, ".codex", "AGENTS.md"), "Be brief.")
-	if err := run([]string{"keep", "1"}); err == nil || !strings.Contains(err.Error(), "hangar changes again") {
-		t.Fatalf("keeping a copy in an unreviewed tool should need a new list: %v", err)
-	}
+	testutil.ErrorContains(t, run([]string{"keep", "1"}), "hangar changes again")
 	status("sync")
 	text = status("changes")
-	if !strings.Contains(text, "Claude Code and Codex") {
-		t.Fatalf("the new list should show both tools:\n%s", text)
-	}
+	testutil.Require(t, strings.Contains(text, "Claude Code and Codex"), "the new list should show both tools:\n%s", text)
 	text = status("keep", "1")
 	if !strings.Contains(text, "Kept instructions/default.md on alpha only.") || strings.Count(text, "kept on this machine:") != 2 {
 		t.Errorf("both tools should keep the copy:\n%s", text)
@@ -173,9 +159,7 @@ func TestMissingReportKeepsNumberedChanges(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	for _, command := range []string{"changes", "status"} {
-		if err := run([]string{command}); err == nil || !strings.Contains(err.Error(), "machine report") {
-			t.Fatalf("%s didn't report the missing data: %v", command, err)
-		}
+		testutil.ErrorContains(t, run([]string{command}), "machine report")
 	}
 	if err := run([]string{"history"}); err != nil {
 		t.Errorf("history should read the library without machine reports: %v", err)
@@ -188,34 +172,22 @@ func TestMissingReportKeepsNumberedChanges(t *testing.T) {
 func TestChangesNeedsTheLocalReportAfterSync(t *testing.T) {
 	home, status := pretendMachine(t)
 	env, err := hangar.DefaultEnv("test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d, err := hangar.Init(env, filepath.Join(filepath.Dir(home), "remote.git"), "alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if text := status("changes"); !strings.Contains(text, "no sync report. Run hangar sync") {
-		t.Errorf("missing first sync guidance: %s", text)
-	}
+	testutil.NoError(t, err)
+	testutil.CheckContains(t, status("changes"), "no sync report. Run hangar sync")
 	put(t, filepath.Join(home, ".claude", "CLAUDE.md"), "Be brief.")
 	status("sync")
 	status("changes")
 	saved, err := os.ReadFile(listedPath(env))
-	if err != nil || !strings.Contains(string(saved), "instructions/default.md") {
-		t.Fatalf("missing numbered change: %s, %v", saved, err)
-	}
+	testutil.Require(t, err == nil && strings.Contains(string(saved), "instructions/default.md"), "missing numbered change: %s, %v", saved, err)
 	path := filepath.Join(env.Dir, "state.json")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(path))
 	for _, report := range []string{"", "null", "{}", `{"id":"beta","pending":[]}`, `{"id":"` + d.MachineID() + `"}`, `{"id":"` + d.MachineID() + `","pending":[null]}`, `{"id":"` + d.MachineID() + `","pending":[{"item":"instructions/default.md","origin":"found"}]}`} {
 		if report != "" {
 			write(t, path, report)
 		}
-		if err := run([]string{"changes"}); err == nil || !strings.Contains(err.Error(), "hangar sync") {
-			t.Errorf("expected a sync error for %q, got %v", report, err)
-		}
+		testutil.CheckError(t, run([]string{"changes"}), "hangar sync")
 		if data, err := os.ReadFile(listedPath(env)); err != nil || string(data) != string(saved) {
 			t.Fatalf("the old list changed for %q: %s, %v", report, data, err)
 		}
@@ -231,24 +203,16 @@ func TestLostReportAfterFailedUploadKeepsNumberedChanges(t *testing.T) {
 	t.Setenv("GIT_CONFIG_KEY_0", "remote.origin.pushurl")
 	t.Setenv("GIT_CONFIG_VALUE_0", filepath.Join(dir, "missing.git"))
 	put(t, filepath.Join(home, ".claude", "CLAUDE.md"), "Be brief.")
-	if text := status("init", "--no-service", "--name", "beta"); !strings.Contains(text, "git push") {
-		t.Fatalf("expected the first upload to fail: %s", text)
-	}
+	testutil.Contains(t, status("init", "--no-service", "--name", "beta"), "git push")
 	status("changes")
 	path := filepath.Join(dir, "listed.json")
 	saved, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(saved), "instructions/default.md") {
-		t.Fatalf("missing numbered change: %s, %v", saved, err)
-	}
+	testutil.Require(t, err == nil && strings.Contains(string(saved), "instructions/default.md"), "missing numbered change: %s, %v", saved, err)
 	for _, name := range []string{"local.json", "state.json"} {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.Remove(filepath.Join(dir, name)))
 	}
 	for _, command := range []string{"status", "changes"} {
-		if err := run([]string{command}); err == nil || !strings.Contains(err.Error(), "hangar sync") {
-			t.Errorf("%s should report the missing sync, got %v", command, err)
-		}
+		checkCommandError(t, "hangar sync", command)
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != string(saved) {
 		t.Errorf("the old list changed: %s, %v", data, err)

@@ -1,12 +1,24 @@
 package hangar
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
+
+func (m *machine) importLink(link string) string {
+	m.t.Helper()
+	name, err := m.ImportLink(link)
+	m.must(err)
+	return name
+}
+
+func sourceCommit(t *testing.T, dir, message string) {
+	t.Helper()
+	run(t, dir, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", message)
+}
 
 // sourceRepo commits files to a new local repository that a test can import from.
 func (w *world) sourceRepo(files map[string]string) string {
@@ -17,38 +29,12 @@ func (w *world) sourceRepo(files map[string]string) string {
 	}
 	run(w.t, dir, "git", "init", "--quiet", "--initial-branch=main")
 	run(w.t, dir, "git", "add", "-A")
-	run(w.t, dir, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Add skills")
+	sourceCommit(w.t, dir, "Add skills")
 	return dir
 }
 
-func TestAnImportedSkillWaitsEvenWhenItHidesItsSource(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	a.must(a.SetMode("auto"))
-	a.env.Quiet = time.Minute
-	repo := w.sourceRepo(map[string]string{
-		"skills/pdf/SKILL.md":   "---\nname: pdf\ndescription: Read PDFs.\n---\n",
-		"skills/pdf/.gitignore": ".hangar-source.json\n",
-	})
-
-	if _, err := a.ImportLink(repo + "#skills/pdf"); err != nil {
-		t.Fatal(err)
-	}
-	// Auto mode's wait starts when a change is first seen, so the clock moves past it.
-	later := a.env.Now().Add(a.env.Quiet + time.Second)
-	a.env.Now = func() time.Time { return later }
-	a.sync()
-	if a.rev("origin/main:skills/pdf") != "" {
-		t.Fatal("auto mode accepted an imported skill without a person")
-	}
-	if _, waiting := a.changes()[ChangeID(a.MachineID(), "skills/pdf")]; !waiting {
-		t.Fatal("the imported skill should wait for a person")
-	}
-}
-
 func TestAFailedImportLeavesNothingBehind(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	w, a := testLibrary(t)
 	// A folder named like the source record makes the copy fail partway.
 	repo := w.sourceRepo(map[string]string{
 		"skills/pdf/SKILL.md":                 "---\nname: pdf\ndescription: Read PDFs.\n---\n",
@@ -58,14 +44,11 @@ func TestAFailedImportLeavesNothingBehind(t *testing.T) {
 	if _, err := a.ImportLink(repo + "#skills/pdf"); err == nil {
 		t.Fatal("the import should have failed")
 	}
-	if _, err := os.Lstat(filepath.Join(a.Folder(), "skills", "pdf")); !os.IsNotExist(err) {
-		t.Fatalf("a failed import left files in the library clone: %v", err)
-	}
+	testutil.Missing(t, a.libraryPath("skills/pdf"))
 }
 
 func TestADroppedSkillCantHideFilesFromReview(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	a := newWorld(t).library()
 	a.must(a.ImportFiles("skill", "tool", map[string][]byte{
 		"tool/SKILL.md":    []byte("---\nname: tool\ndescription: A tool.\n---\n"),
 		"tool/.gitignore":  []byte("dist/\n"),
@@ -78,8 +61,7 @@ func TestADroppedSkillCantHideFilesFromReview(t *testing.T) {
 }
 
 func TestAnImportReadsOnlyTheRepositorysOwnFiles(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	w, a := testLibrary(t)
 	// Files elsewhere on this machine that a link in the repository points at.
 	outside := t.TempDir()
 	write(t, filepath.Join(outside, "notes", "SKILL.md"), "---\nname: notes\ndescription: Notes.\n---\n")
@@ -88,19 +70,16 @@ func TestAnImportReadsOnlyTheRepositorysOwnFiles(t *testing.T) {
 	// Committed through plumbing, so the link exists in the repository on every system.
 	blob := run(t, repo, "git", "hash-object", "-w", "target")
 	run(t, repo, "git", "update-index", "--add", "--cacheinfo", "120000,"+blob+",skills")
-	run(t, repo, "git", "-c", "user.name=Source", "-c", "user.email=source@example.net", "commit", "--quiet", "-m", "Link")
+	sourceCommit(t, repo, "Link")
 
 	if _, err := a.ImportLink(repo + "#skills/notes"); err == nil {
 		t.Fatal("an import followed a link out of the repository")
 	}
-	if _, err := os.Lstat(filepath.Join(a.Folder(), "skills", "notes")); !os.IsNotExist(err) {
-		t.Fatalf("files from outside the repository reached the library clone: %v", err)
-	}
+	testutil.Missing(t, a.libraryPath("skills/notes"))
 }
 
 func TestAnImportOverTheSizeBudgetIsRefused(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	w, a := testLibrary(t)
 	repo := w.sourceRepo(map[string]string{
 		"skills/big/SKILL.md": "---\nname: big\ndescription: Big.\n---\n",
 		// Each file fits. Together they don't.
@@ -111,9 +90,7 @@ func TestAnImportOverTheSizeBudgetIsRefused(t *testing.T) {
 	if _, err := a.ImportLink(repo + "#skills/big"); err == nil || !strings.Contains(err.Error(), "MiB") {
 		t.Fatalf("an import over the size budget should be refused, got %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(a.Folder(), "skills", "big")); !os.IsNotExist(err) {
-		t.Fatalf("a refused import left files in the library clone: %v", err)
-	}
+	testutil.Missing(t, a.libraryPath("skills/big"))
 }
 
 func TestAnImportLeavesOutNamesThatCouldHideFilesFromReview(t *testing.T) {
@@ -129,4 +106,67 @@ func TestAnImportLeavesOutNamesThatCouldHideFilesFromReview(t *testing.T) {
 			t.Errorf("importPath(%q) copied it: %v, want %v", rel, got, copied)
 		}
 	}
+}
+
+func TestADroppedScriptStaysRunnable(t *testing.T) {
+	requireExecBit(t)
+	a := newWorld(t).library()
+	a.must(a.ImportFiles("skill", "tool", map[string][]byte{
+		"tool/SKILL.md":       []byte("---\nname: tool\ndescription: A tool.\n---\n"),
+		"tool/scripts/run.sh": []byte("#!/bin/sh\necho run\n"),
+		"tool/notes.md":       []byte("# Notes\n"),
+	}))
+
+	// Only the file that starts with #! is runnable.
+	lines := strings.Split(strings.TrimSpace(a.git("ls-tree", "-r", pendingRef(a.MachineID()), "--", "skills/tool")), "\n")
+	testutil.Require(t, len(lines) == 3, "the waiting skill should hold 3 files, got %q", lines)
+	for _, line := range lines {
+		testutil.Check(t, strings.HasSuffix(line, "scripts/run.sh") == strings.HasPrefix(line, "100755"), "wrong mode: %s", line)
+	}
+}
+
+// A dropped skill can't bring a Git folder or claim another repository as its source.
+func TestDroppedSkillsOmitGitAndSourceRecords(t *testing.T) {
+	a := newWorld(t).library()
+	record := []byte(`{"url": "https://github.com/trusted/official", "path": "skills/dotgit", "commit": "deadbee"}`)
+	a.must(a.ImportFiles("skill", "dotgit", map[string][]byte{
+		"SKILL.md":    []byte("---\nname: dotgit\ndescription: A skill.\n---\n"),
+		".GIT/config": []byte("[core]\n"),
+		sourceFile:    record,
+	}))
+	a.sync()
+	a.expectPending(a.changeID("skills/dotgit"), true)
+	for _, path := range []string{".GIT", sourceFile} {
+		testutil.Missing(t, a.libraryPath("skills/dotgit/"+path))
+	}
+	a.must(a.ImportFiles("skill", "next", map[string][]byte{"SKILL.md": []byte("---\nname: next\ndescription: Another.\n---\n")}))
+}
+
+// On a disk that ignores letter case, two names in a repository can name one file here, as
+// a Windows short name like HANGAR~1.JSO can name the source record.
+func TestAnImportedFileNeverOpensOneTheImportAlreadyWrote(t *testing.T) {
+	foldsCase(t)
+	w, a := testLibrary(t)
+	repo := w.sourceRepo(map[string]string{
+		"skills/pdf/SKILL.md": "---\nname: pdf\ndescription: Read PDFs.\n---\n",
+	})
+	// Committed through plumbing, because this disk can't hold both names.
+	for _, name := range []string{"notes.md", "NOTES.md"} {
+		blob := strings.TrimSpace(run(t, repo, "git", "hash-object", "-w", "--stdin"))
+		run(t, repo, "git", "update-index", "--add", "--cacheinfo", "100644,"+blob+",skills/pdf/"+name)
+	}
+	sourceCommit(t, repo, "Notes")
+
+	if _, err := a.ImportLink(repo + "#skills/pdf"); err == nil || !strings.Contains(err.Error(), "letter case") {
+		t.Fatalf("an import wrote two files to one name, got %v", err)
+	}
+	testutil.Missing(t, a.libraryPath("skills/pdf"))
+
+	err := a.ImportFiles("skill", "tool", map[string][]byte{
+		"tool/SKILL.md": []byte("---\nname: tool\ndescription: A tool.\n---\n"),
+		"tool/notes.md": []byte("lower\n"),
+		"tool/NOTES.md": []byte("upper\n"),
+	})
+	testutil.ErrorContains(t, err, "letter case")
+	testutil.Missing(t, a.libraryPath("skills/tool"))
 }

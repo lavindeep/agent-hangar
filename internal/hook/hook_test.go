@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
@@ -42,9 +43,7 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		`curl -X POST http://127.0.0.1:4747/api/changes/accept -d '{"ids":["x"]}'`,
 	}
 	for _, command := range blocked {
-		if Blocked(command) == "" {
-			t.Errorf("%q should be blocked", command)
-		}
+		testutil.Check(t, Blocked(command) != "", "%q should be blocked", command)
 	}
 	allowed := []string{
 		"hangar changes",
@@ -70,9 +69,7 @@ func TestGuardBlocksTheOwnersDecisionsAndNothingElse(t *testing.T) {
 		"ls",
 	}
 	for _, command := range allowed {
-		if Blocked(command) != "" {
-			t.Errorf("%q should be allowed", command)
-		}
+		testutil.Check(t, Blocked(command) == "", "%q should be allowed", command)
 	}
 }
 
@@ -93,9 +90,7 @@ func TestEverySessionHearsWhichDecisionsAreTheOwners(t *testing.T) {
 				t.Errorf("with %d waiting, the notice should name %q: %q", report.Waiting, word, text)
 			}
 		}
-		if report.Waiting > 0 && !strings.Contains(text, "2 changes") {
-			t.Errorf("the notice should count what waits: %q", text)
-		}
+		testutil.Check(t, report.Waiting <= 0 || strings.Contains(text, "2 changes"), "the notice should count what waits: %q", text)
 	}
 	if text := strings.Join(notice(hangar.Report{}, errors.New("offline")), "\n"); !strings.Contains(text, "offline") || !strings.Contains(text, "uninstall") {
 		t.Errorf("a failed sync still names the owner's decisions: %q", text)
@@ -116,5 +111,65 @@ func TestGuardSpeaksEachToolsContract(t *testing.T) {
 	}
 	if _, _, code := Guard([]byte("not json"), "claude"); code != 0 {
 		t.Error("a guard that can't read its input must allow the command")
+	}
+}
+
+func TestGuardReadsPastShellKeywordsEvalAndXargs(t *testing.T) {
+	blocked := []string{
+		"if true; then hangar accept 1; fi",
+		"if hangar accept 1; then echo done; fi",
+		"if false; then :; else hangar accept 1; fi",
+		"for i in 1 2; do hangar accept $i; done",
+		"while true; do hangar rollback 1; done",
+		"{ hangar accept 1; }",
+		"! hangar accept 1",
+		"coproc hangar accept 1",
+		`eval "hangar accept 1"`,
+		"eval hangar mode auto",
+		"builtin eval 'hangar accept 1'",
+		"noglob hangar accept 1",
+		"zsh -c 'noglob hangar rollback 1'",
+		"nocorrect hangar accept 1",
+		"fish -c 'false; or hangar accept 1'",
+		"fish -c 'true; and not hangar accept 1'",
+		"fish -c 'begin hangar accept 1; end'",
+		"echo 1 | xargs hangar accept",
+		"xargs -n 1 hangar accept < ids",
+		"xargs -P 2 -I {} sudo hangar accept {} < ids",
+		"xargs hangar unpair < devices",
+		`eval "hangar pair"`,
+		"xargs hangar share < /dev/null",
+		`eval "hangar share"`,
+	}
+	for _, command := range blocked {
+		testutil.Check(t, Blocked(command) != "", "%q should be blocked", command)
+	}
+	allowed := []string{
+		"if grep -q then notes; then echo then; fi",
+		"echo do hangar accept 1",
+		`eval "echo hangar accept 1"`,
+		"xargs grep -l hangar < files",
+	}
+	for _, command := range allowed {
+		testutil.Check(t, Blocked(command) == "", "%q should be allowed", command)
+	}
+}
+
+func TestGuardReadsLongChainsOfEvalAndXargs(t *testing.T) {
+	for _, command := range []string{
+		strings.Repeat("xargs -n 1 ", 200) + "echo",
+		strings.Repeat("eval command ", 500) + "true",
+	} {
+		testutil.Check(t, Blocked(command) == "", "%.20q... should be allowed", command)
+
+	}
+	testutil.Check(t, Blocked(`eval eval "'hangar accept 1'"`) != "", "eval eval running hangar accept should be blocked")
+}
+
+func TestASessionLeavesOutProblemsOnlyTheOwnerCanFix(t *testing.T) {
+	report := hangar.Report{Problems: []string{"only the owner can fix this.", "an agent can help with this."}, OwnerOnly: []string{"only the owner can fix this."}}
+	text := strings.Join(notice(report, nil), "\n")
+	if strings.Contains(text, "only the owner") || !strings.Contains(text, "an agent can help") {
+		t.Errorf("the notice should carry every problem but the quiet ones: %q", text)
 	}
 }

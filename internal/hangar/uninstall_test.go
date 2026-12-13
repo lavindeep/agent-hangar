@@ -1,26 +1,13 @@
 package hangar
 
 import (
-	"archive/zip"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
-)
 
-func (m *machine) backedUp() map[string]bool {
-	m.t.Helper()
-	archive, err := zip.OpenReader(filepath.Join(m.env.Dir, "backup.zip"))
-	if err != nil {
-		m.t.Fatal(err)
-	}
-	defer archive.Close()
-	names := map[string]bool{}
-	for _, file := range archive.File {
-		names[file.Name] = true
-	}
-	return names
-}
+	"github.com/lavindeep/agent-hangar/internal/testutil"
+)
 
 func (m *machine) setUp() bool {
 	_, err := os.Stat(filepath.Join(m.env.Dir, "machine.json"))
@@ -30,12 +17,10 @@ func (m *machine) setUp() bool {
 func TestUninstallRecoversAnEditorSaveWhileStopping(t *testing.T) {
 	for _, kind := range []string{"interrupted", "finished"} {
 		t.Run(kind, func(t *testing.T) {
-			w := newWorld(t)
-			a := w.library()
-			b := w.machine("beta", map[string]string{".claude/x": ""})
+			a, b := newWorld(t).pair()
 			root, err := os.OpenRoot(b.Folder())
 			b.must(err)
-			old, err := root.OpenFile(filepath.FromSlash("skills/review/SKILL.md"), os.O_WRONLY|os.O_APPEND, 0)
+			old, err := root.OpenFile(filepath.FromSlash(reviewEntry), os.O_WRONLY|os.O_APPEND, 0)
 			b.must(root.Close())
 			b.must(err)
 			defer old.Close()
@@ -64,7 +49,7 @@ func TestUninstallRecoversAnEditorSaveWhileStopping(t *testing.T) {
 					t.Errorf("%s should be gone before cleanup, got %v", path, err)
 				}
 			}
-			if b.read(".claude/skills/review/SKILL.md") != draft || !b.backupHolds(draft) {
+			if b.read(claudeEntry) != draft || !b.backupHolds(draft) {
 				t.Error("the last editor save should be in both the tool and the backup")
 			}
 			if problems, err := b.Uninstall(false); err != nil || len(problems) != 0 || b.setUp() {
@@ -75,23 +60,16 @@ func TestUninstallRecoversAnEditorSaveWhileStopping(t *testing.T) {
 }
 
 func TestUninstallCanFinishOnThisMachineWhenTheRepositoryIsGone(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	if err := os.RemoveAll(w.remote); err != nil {
-		t.Fatal(err)
-	}
+	w, a := testLibrary(t)
+	testutil.NoError(t, os.RemoveAll(w.remote))
 	problems, err := a.Uninstall(false)
 	if !errors.Is(err, ErrUnreachable) || len(problems) != 0 {
 		t.Fatalf("uninstall should stop at the missing repository, got %v %v", problems, err)
 	}
-	if !a.setUp() {
-		t.Fatal("a stopped uninstall removed the machine's identity, so it can't be run again")
-	}
+	testutil.Require(t, a.setUp(), "a stopped uninstall removed the machine's identity, so it can't be run again")
 	problems, err = a.Uninstall(true)
-	if err != nil || len(problems) != 0 {
-		t.Fatalf("uninstall on this machine only: %v %v", err, problems)
-	}
-	if a.setUp() || a.isLink(".claude/CLAUDE.md") || a.read(".claude/CLAUDE.md") != "Be brief.\n" {
+	testutil.Require(t, err == nil && len(problems) == 0, "uninstall on this machine only: %v %v", err, problems)
+	if a.setUp() || a.isLink(claudeRules) || a.read(claudeRules) != "Be brief.\n" {
 		t.Fatal("uninstall on this machine only should leave the tools working without Agent Hangar")
 	}
 	if _, err := os.Stat(filepath.Join(a.KeptFolder(), ".git")); err != nil {
@@ -103,31 +81,21 @@ func TestUninstallCanFinishOnThisMachineWhenTheRepositoryIsGone(t *testing.T) {
 }
 
 func TestUninstallBacksUpFilesGitIgnoresInTheLibraryFolder(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
-	write(t, filepath.Join(a.Folder(), ".gitignore"), "*.local\n")
-	write(t, filepath.Join(a.Folder(), "instructions", "notes.local"), "Only copy of my notes.\n")
-	write(t, filepath.Join(a.Folder(), "node_modules", "left-pad", "index.js"), "clutter\n")
-	exclude := filepath.Join(a.Folder(), ".git", "info", "exclude")
+	a := newWorld(t).library()
+	a.edit(".gitignore", "*.local\n")
+	a.edit("instructions/notes.local", "Only copy of my notes.\n")
+	a.edit("node_modules/left-pad/index.js", "clutter\n")
+	exclude := a.libraryPath(".git/info/exclude")
 	data, err := os.ReadFile(exclude)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	write(t, exclude, string(data)+"private.md\n")
-	write(t, filepath.Join(a.Folder(), "private.md"), "Kept out by the owner's own exclude rule.\n")
-	if problems, err := a.Uninstall(false); err != nil || len(problems) != 0 {
-		t.Fatalf("uninstall: %v %v", err, problems)
-	}
-	saved := a.backedUp()
-	if !saved["library/instructions/notes.local"] {
-		t.Fatalf("a file the library's .gitignore hides was deleted without a backup: %v", saved)
-	}
-	if !saved["library/private.md"] {
-		t.Fatalf("a file the owner excluded in the clone was deleted without a backup: %v", saved)
-	}
-	if saved["library/node_modules/left-pad/index.js"] {
-		t.Fatal("clutter Agent Hangar excludes itself shouldn't fill the backup")
-	}
+	a.edit("private.md", "Kept out by the owner's own exclude rule.\n")
+	a.cleanUninstall()
+	saved := a.backupFiles()
+	testutil.Equal(t, saved["library/instructions/notes.local"], "Only copy of my notes.\n")
+	testutil.Equal(t, saved["library/private.md"], "Kept out by the owner's own exclude rule.\n")
+	_, clutter := saved["library/node_modules/left-pad/index.js"]
+	testutil.Require(t, !clutter, "clutter Agent Hangar excludes itself shouldn't fill the backup")
 }
 
 func TestUninstallKeepsALibraryFolderThatHoldsAStashOrAStagedVersion(t *testing.T) {
@@ -139,8 +107,7 @@ func TestUninstallKeepsALibraryFolderThatHoldsAStashOrAStagedVersion(t *testing.
 // uninstallKeeps writes a first draft in the clone, hides it from the files on disk with git,
 // then checks that uninstall keeps it.
 func uninstallKeeps(t *testing.T, hide []string) {
-	w := newWorld(t)
-	a := w.library()
+	a := newWorld(t).library()
 	notes := filepath.Join(a.Folder(), "notes.txt")
 	write(t, notes, "First draft.\n")
 	run(t, a.Folder(), "git", append([]string{"-c", "user.name=Alpha", "-c", "user.email=alpha@example.net"}, hide...)...)
@@ -149,31 +116,22 @@ func uninstallKeeps(t *testing.T, hide []string) {
 		write(t, notes, "Second draft.\n")
 		where = ":notes.txt"
 	}
-	if problems, err := a.Uninstall(false); err != nil || len(problems) != 0 || a.setUp() {
-		t.Fatalf("uninstall: %v %v", err, problems)
-	}
+	a.cleanUninstall()
 	if _, err := os.Stat(a.KeptFolder()); err != nil {
 		t.Fatalf("git %s: the library folder wasn't kept, so the first draft is gone", hide[0])
 	}
-	if found := run(t, a.KeptFolder(), "git", "show", where); found != "First draft." {
-		t.Fatalf("git %s: the kept folder doesn't hold the first draft, got %q", hide[0], found)
-	}
+	testutil.Equal(t, run(t, a.KeptFolder(), "git", "show", where), "First draft.")
 }
 
 func TestUninstallStopsBeforeChangingToolsWhenLocalJSONIsUnreadable(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	a := newWorld(t).library()
 	extra := filepath.Join(a.home, "work-claude")
-	if err := os.MkdirAll(extra, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(extra, 0o755))
 	if _, err := a.AddTarget("claude", extra, "Work"); err != nil {
 		t.Fatal(err)
 	}
 	a.sync()
-	if !a.isLink("work-claude/CLAUDE.md") {
-		t.Fatal("the added folder should read the library's instructions")
-	}
+	testutil.Require(t, a.isLink("work-claude/CLAUDE.md"), "the added folder should read the library's instructions")
 	path := filepath.Join(a.env.Dir, "local.json")
 	write(t, path, "{")
 	if _, err := a.Sync(); err == nil {
@@ -196,7 +154,22 @@ func TestUninstallStopsBeforeChangingToolsWhenLocalJSONIsUnreadable(t *testing.T
 	if _, err := a.UninstallWith(false, stop, nil); err == nil {
 		t.Fatal("uninstall went ahead without knowing every folder it links into")
 	}
-	if !a.setUp() || !a.isLink(".claude/CLAUDE.md") || a.read("work-claude/CLAUDE.md") != "Be brief.\n" {
+	if !a.setUp() || !a.isLink(claudeRules) || a.read("work-claude/CLAUDE.md") != "Be brief.\n" {
 		t.Fatal("uninstall changed things before it stopped")
+	}
+}
+
+func TestUninstallLeavesHooksBehindALinkedAntigravityConfigFolder(t *testing.T) {
+	w := newWorld(t)
+	home := filepath.Join(w.root, "linked", "home")
+	dotfiles := filepath.Join(w.root, "dotfiles", "gemini-config")
+	hooks := `{"owner-hook": {"enabled": true}, "hangar": {"enabled": true}}` + "\n"
+	write(t, filepath.Join(dotfiles, "hooks.json"), hooks)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(home, ".gemini"), 0o755))
+	testutil.NoError(t, os.Symlink(dotfiles, filepath.Join(home, ".gemini", "config")))
+	m := w.machine("linked", nil)
+	m.cleanUninstall()
+	if got, _ := os.ReadFile(filepath.Join(dotfiles, "hooks.json")); string(got) != hooks {
+		t.Fatalf("uninstall wrote through a link sync leaves alone:\n%s", got)
 	}
 }

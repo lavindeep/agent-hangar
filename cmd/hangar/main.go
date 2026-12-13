@@ -178,7 +178,7 @@ func updateConfig(env hangar.Env, change func(*config) error) error {
 	if err := change(&c); err != nil {
 		return err
 	}
-	return saveConfig(env, c)
+	return hangar.ReplaceJSON(configPath(env), c)
 }
 
 func lockPath(env hangar.Env) string { return filepath.Join(env.Dir, "config.lock") }
@@ -230,24 +230,6 @@ func writeSetupFile(env hangar.Env, d *hangar.Hangar, path string, data []byte) 
 		return err
 	}
 	return os.WriteFile(path, data, 0o600)
-}
-
-// saveConfig replaces config.json whole, because the background program reads it on every
-// request from another device.
-func saveConfig(env hangar.Env, c config) error {
-	data, _ := json.MarshalIndent(c, "", "  ")
-	temporary := configPath(env) + ".tmp"
-	if err := os.WriteFile(temporary, append(data, '\n'), 0o600); err != nil {
-		return err
-	}
-	// Windows refuses to replace a file a reader has open. The reader lets go within milliseconds.
-	for try := 0; ; try++ {
-		err := os.Rename(temporary, configPath(env))
-		if err == nil || runtime.GOOS != "windows" || try == 20 {
-			return err
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
 }
 
 // newServer is the background program, reading and saving pairings in config.json.
@@ -389,109 +371,8 @@ func run(args []string) error {
 		return status(reportView, d.Folder())
 	case "changes":
 		return changes(env, d, reportView)
-	case "diff":
-		if len(rest) != 1 {
-			return errors.New("give one change. Run hangar changes to list them")
-		}
-		ids, listedVersions, err := resolveAll(env, d.Overview(), rest)
-		if err != nil {
-			return err
-		}
-		diff, version, err := d.Offered(ids[0])
-		if err != nil {
-			return err
-		}
-		if err := sameAsListed(rest[0], listedVersions[ids[0]], version); err != nil {
-			return err
-		}
-		printSides(os.Stdout, d, ids[0])
-		printDiff(os.Stdout, diff)
-		return nil
-	case "accept":
-		overview := d.Overview()
-		ids, listedVersions, err := resolveAll(env, overview, rest)
-		if err != nil {
-			return err
-		}
-		if err := ownerOnly("accept"); err != nil {
-			return err
-		}
-		delivery := make(map[string]string, len(ids))
-		for _, change := range overview.Changes {
-			if !slices.Contains(ids, change.ID) {
-				continue
-			}
-			if change.Request != nil {
-				return fmt.Errorf("%s already has a pending decision. Wait for its machine to sync", change.Item)
-			}
-			delivery[change.ID] = deliveryNote(overview, change)
-		}
-		// The accept lands on what these diffs show, or is refused.
-		versions := map[string]string{}
-		for index, id := range ids {
-			diff, version, err := d.Offered(id)
-			if err != nil {
-				return err
-			}
-			if err := sameAsListed(rest[index], listedVersions[id], version); err != nil {
-				return err
-			}
-			versions[id] = listedVersions[id]
-			fmt.Fprintf(os.Stderr, "\n%s\n", id)
-			printSides(os.Stderr, d, id)
-			printDiff(os.Stderr, diff)
-			fmt.Fprintln(os.Stderr, "  "+delivery[id])
-		}
-		if len(overview.History) == 0 {
-			return errors.New("couldn't read the current library. Run hangar sync and review the changes again")
-		}
-		if err := confirm("accept", fmt.Sprintf("Accept %s into the library?", plural(len(ids), "this change", "these %d changes"))); err != nil {
-			return err
-		}
-		if err := d.AcceptAt(overview.History[0].Commit, ids, versions, false); err != nil {
-			return decisionError(err, rest)
-		}
-		printDecided(overview, ids, "Accepted %s from %s.")
-		return nil
-	case "discard", "keep":
-		overview := d.Overview()
-		ids, versions, err := resolveAll(env, overview, rest)
-		if err != nil {
-			return err
-		}
-		if command == "discard" {
-			err = d.Discard(ids, versions)
-		} else {
-			err = d.KeepLocal(ids, versions)
-		}
-		if err != nil {
-			return decisionError(err, rest)
-		}
-		if command == "discard" {
-			printDecided(overview, ids, "Discarded %s on %s.")
-			here := func(id string) bool { return strings.HasPrefix(id, d.MachineID()+":") }
-			if slices.ContainsFunc(ids, here) {
-				fmt.Printf("If this machine discarded files or staged edits, it saved them in %s first.\n", filepath.Join(env.Dir, "backup.zip"))
-			}
-			if slices.ContainsFunc(ids, func(id string) bool { return !here(id) }) {
-				fmt.Println("Other machines undo changes at their next sync. Each saves any discarded files or staged edits in its own backup.zip first.")
-			}
-		} else {
-			names := machineNames(overview)
-			for _, change := range overview.Changes {
-				if !slices.Contains(ids, change.ID) {
-					continue
-				}
-				name := names[change.Machine]
-				if change.Machine == overview.Self {
-					fmt.Printf("Kept %s on %s only.\n", change.Item, name)
-				} else {
-					fmt.Printf("Asked %s to keep %s locally at its next sync.\n", name, change.Item)
-				}
-			}
-			fmt.Println("To offer it again, use the Machines page of the dashboard.")
-		}
-		return nil
+	case "diff", "accept", "discard", "keep":
+		return changeCommand(env, d, command, rest)
 	case "history":
 		for _, entry := range reportView.History {
 			subject := entry.Subject
@@ -890,11 +771,24 @@ func syncWarning(overview api.Overview) string {
 }
 
 func status(overview api.Overview, folder string) error {
+	type copyAt struct{ target, item string }
 	waiting := map[string]int{}
-	// A change with a decision on its way no longer waits, as on the dashboard.
+	pending := map[copyAt]bool{}
+	found := map[string][]string{}
 	for _, change := range overview.Changes {
+		if change.Origin == "found" {
+			for _, id := range change.LiveOn {
+				found[id] = append(found[id], change.Item)
+				if change.Request == nil {
+					pending[copyAt{id, change.Item}] = true
+				}
+			}
+		}
 		if change.Request == nil {
 			waiting[change.Machine]++
+			for _, id := range change.Next {
+				pending[copyAt{id, change.Item}] = true
+			}
 		}
 	}
 	fmt.Printf("Library %s, %s mode, %s\n\n", overview.Head, overview.Mode, overview.Repo)
@@ -926,14 +820,18 @@ func status(overview api.Overview, folder string) error {
 		platform := cmp.Or(osNames[machine.OS], machine.OS)
 		fmt.Printf("%-28s %-8s %-24s %s\n", name, platform, "reported "+ago(machine.SeenAt), strings.Join(state, ", "))
 		for _, target := range machine.Targets {
-			own := ownItems(overview.Changes, target)
+			own := target.Own
+			if own == nil { // Older reports list only the copies they found.
+				own = found[target.ID]
+			}
+			counts := map[string]int{"skills": len(target.Skills), "agents": len(target.Agents)}
 			var waits, kept, other []string
 			for _, item := range own {
+				if root, _, ok := strings.Cut(item, "/"); ok {
+					counts[root]++
+				}
 				switch {
-				case slices.ContainsFunc(overview.Changes, func(change api.Change) bool {
-					return change.Request == nil && change.Item == item &&
-						(change.Origin == "found" && slices.Contains(change.LiveOn, target.ID) || slices.Contains(change.Next, target.ID))
-				}):
+				case pending[copyAt{target.ID, item}]:
 					waits = append(waits, item)
 				case slices.Contains(target.Kept, item):
 					kept = append(kept, item)
@@ -941,22 +839,14 @@ func status(overview api.Overview, folder string) error {
 					other = append(other, item)
 				}
 			}
-			count := func(root string, placed int) int {
-				for _, item := range own {
-					if strings.HasPrefix(item, root+"/") {
-						placed++
-					}
-				}
-				return placed
-			}
 			reads := "no instructions"
 			if target.Instructions != nil {
 				reads = *target.Instructions
-			} else if count("instructions", 0) > 0 {
+			} else if counts["instructions"] > 0 {
 				reads = "its own instructions"
 			}
-			reads += ", " + plural(count("skills", len(target.Skills)), "1 skill", "%d skills")
-			if agents := count("agents", len(target.Agents)); agents > 0 {
+			reads += ", " + plural(counts["skills"], "1 skill", "%d skills")
+			if agents := counts["agents"]; agents > 0 {
 				reads += ", " + plural(agents, "1 subagent", "%d subagents")
 			}
 			fmt.Printf("    %-14s %-12s %s\n", target.Name, target.Dir, reads)
@@ -985,21 +875,6 @@ func status(overview api.Overview, folder string) error {
 	}
 	fmt.Printf("\nThis machine's copy of the library: %s\n", folder)
 	return nil
-}
-
-// ownItems lists the items a target reads its own copy of. A report from an older version
-// doesn't list them, so its found changes stand in.
-func ownItems(changes []api.Change, target api.Target) []string {
-	if target.Own != nil {
-		return target.Own
-	}
-	var items []string
-	for _, change := range changes {
-		if change.Origin == "found" && slices.Contains(change.LiveOn, target.ID) {
-			items = append(items, change.Item)
-		}
-	}
-	return items
 }
 
 // listedRow is a row that hangar changes printed. A number the owner types names that row.
@@ -1095,21 +970,6 @@ func deliveryNote(overview api.Overview, change api.Change) string {
 		return "No other tool gets this change."
 	}
 	return "This also goes to " + who + "."
-}
-
-// printDecided names the machine and item of each decision, so a wrong one is noticed.
-func printDecided(overview api.Overview, ids []string, format string) {
-	names := machineNames(overview)
-	for _, id := range ids {
-		machine, item, _ := strings.Cut(id, ":")
-		fmt.Printf(format+"\n", item, names[machine])
-	}
-}
-
-// printSides says which side of a diff is which, before the diff.
-func printSides(out io.Writer, d *hangar.Hangar, id string) {
-	machine, _, _ := strings.Cut(id, ":")
-	fmt.Fprintf(out, "  Lines with - are the library's version. Lines with + are %s's.\n", machineNames(d.Overview())[machine])
 }
 
 // leavingNote says what a rollback of entry takes off every machine when the entry only
@@ -1229,25 +1089,24 @@ func changes(env hangar.Env, d *hangar.Hangar, overview api.Overview) error {
 	}
 	names := machineNames(overview)
 	for index, change := range overview.Changes {
-		what := "edited on " + names[change.Machine]
+		name := names[change.Machine]
+		what := "edited on " + name
 		switch {
+		case change.Origin == "found" && change.InLibrary:
+			what = name + " has its own version"
+		case change.Origin == "found":
+			what = "found on " + name + ", not from the library"
 		case strings.HasPrefix(change.Version, "deleted:"):
-			what = "deleted on " + names[change.Machine]
+			what = "deleted on " + name
 		case !change.InLibrary:
-			what = "new on " + names[change.Machine]
-		}
-		if change.Origin == "found" {
-			what = "found on " + names[change.Machine] + ", not from the library"
-			if change.InLibrary {
-				what = names[change.Machine] + " has its own version"
-			}
+			what = "new on " + name
 		}
 		fmt.Printf("%2d  %-34s %s\n", index+1, change.Item, what)
 		if change.Origin == "found" && change.Request == nil {
 			if len(change.LiveOn) > 0 {
 				fmt.Printf("      The last report showed this copy in %s.\n", targetNames(overview, change.LiveOn))
 			}
-			fmt.Printf("      To keep this copy on %s only, run hangar keep %d.\n", names[change.Machine], index+1)
+			fmt.Printf("      To keep this copy on %s only, run hangar keep %d.\n", name, index+1)
 		}
 		if change.Origin == "found" && change.InLibrary && change.Kind == "instructions" {
 			fmt.Printf("      Accepting puts this text in %s for every tool that reads it. To add it as a separate file, use the dashboard.\n", change.Item)
@@ -1273,7 +1132,7 @@ func changes(env hangar.Env, d *hangar.Hangar, overview api.Overview) error {
 			if decision == "keep-local" {
 				decision = "keep"
 			}
-			fmt.Printf("      Your decision (%s) is on its way to %s.\n", decision, names[change.Machine])
+			fmt.Printf("      Your decision (%s) is on its way to %s.\n", decision, name)
 		}
 	}
 	fmt.Println("\nUse a number or a unique path with diff, accept, discard or keep. To see the first change, run hangar diff 1.")
@@ -1317,33 +1176,113 @@ func resolve(env hangar.Env, overview api.Overview, given string) (id, version s
 	return "", "", fmt.Errorf("more than one machine has a change to %s. Use its number from hangar changes", given)
 }
 
-// sameAsListed refuses a change whose content moved on after it was listed, even before
-// the next sync reports the move.
-func sameAsListed(given, listed, current string) error {
-	if listed != "" && listed != current && !strings.HasPrefix(listed, current+":") {
-		return fmt.Errorf("%s changed after it was listed. Run hangar changes again", given)
+// changeCommand resolves the whole selection against one report. A decision can
+// only apply to the versions the owner saw in that report and the diffs.
+func changeCommand(env hangar.Env, d *hangar.Hangar, command string, given []string) error {
+	if command == "diff" && len(given) != 1 {
+		return errors.New("give one change. Run hangar changes to list them")
+	}
+	if len(given) == 0 {
+		return errors.New("give at least one change. Run hangar changes to list them")
+	}
+	overview := d.Overview()
+	names := machineNames(overview)
+	ids := make([]string, len(given))
+	versions := make(map[string]string, len(given))
+	for i, arg := range given {
+		id, version, err := resolve(env, overview, arg)
+		if err != nil {
+			return err
+		}
+		ids[i], versions[id] = id, version
+	}
+	var err error
+	switch command {
+	case "diff", "accept":
+		out := os.Stdout
+		delivery := map[string]string{}
+		if command == "accept" {
+			if err := ownerOnly("accept"); err != nil {
+				return err
+			}
+			out = os.Stderr
+			for _, change := range overview.Changes {
+				if _, selected := versions[change.ID]; !selected {
+					continue
+				}
+				if change.Request != nil {
+					return fmt.Errorf("%s already has a pending decision. Wait for its machine to sync", change.Item)
+				}
+				delivery[change.ID] = deliveryNote(overview, change)
+			}
+		}
+		for i, id := range ids {
+			diff, current, err := d.Offered(id)
+			if err != nil {
+				return err
+			}
+			if listed := versions[id]; listed != "" && listed != current && !strings.HasPrefix(listed, current+":") {
+				return fmt.Errorf("%s changed after it was listed. Run hangar changes again", given[i])
+			}
+			if command == "accept" {
+				fmt.Fprintf(out, "\n%s\n", id)
+			}
+			machine, _, _ := strings.Cut(id, ":")
+			fmt.Fprintf(out, "  Lines with - are the library's version. Lines with + are %s's.\n", names[machine])
+			printDiff(out, diff)
+			if command == "diff" {
+				return nil
+			}
+			fmt.Fprintln(out, "  "+delivery[id])
+		}
+		if len(overview.History) == 0 {
+			return errors.New("couldn't read the current library. Run hangar sync and review the changes again")
+		}
+		if err := confirm("accept", fmt.Sprintf("Accept %s into the library?", plural(len(ids), "this change", "these %d changes"))); err != nil {
+			return err
+		}
+		err = d.AcceptAt(overview.History[0].Commit, ids, versions, false)
+	case "discard":
+		err = d.Discard(ids, versions)
+	case "keep":
+		err = d.KeepLocal(ids, versions)
+	}
+	if err != nil {
+		return decisionError(err, given)
+	}
+	if command == "keep" {
+		for _, change := range overview.Changes {
+			if _, selected := versions[change.ID]; !selected {
+				continue
+			}
+			name := names[change.Machine]
+			if change.Machine == overview.Self {
+				fmt.Printf("Kept %s on %s only.\n", change.Item, name)
+			} else {
+				fmt.Printf("Asked %s to keep %s locally at its next sync.\n", name, change.Item)
+			}
+		}
+		fmt.Println("To offer it again, use the Machines page of the dashboard.")
+		return nil
+	}
+	here, remote := false, false
+	for _, id := range ids {
+		machine, item, _ := strings.Cut(id, ":")
+		if command == "accept" {
+			fmt.Printf("Accepted %s from %s.\n", item, names[machine])
+		} else {
+			fmt.Printf("Discarded %s on %s.\n", item, names[machine])
+			here = here || machine == overview.Self
+			remote = remote || machine != overview.Self
+		}
+	}
+	if here {
+		fmt.Printf("If this machine discarded files or staged edits, it saved them in %s first.\n", filepath.Join(env.Dir, "backup.zip"))
+	}
+	if remote {
+		fmt.Println("Other machines undo changes at their next sync. Each saves any discarded files or staged edits in its own backup.zip first.")
 	}
 	return nil
-}
-
-// resolveAll resolves each change the owner typed, and the versions the numbers name.
-func resolveAll(env hangar.Env, overview api.Overview, given []string) ([]string, map[string]string, error) {
-	if len(given) == 0 {
-		return nil, nil, errors.New("give at least one change. Run hangar changes to list them")
-	}
-	ids := make([]string, 0, len(given))
-	versions := map[string]string{}
-	for _, one := range given {
-		id, version, err := resolve(env, overview, one)
-		if err != nil {
-			return nil, nil, err
-		}
-		ids = append(ids, id)
-		if version != "" {
-			versions[id] = version
-		}
-	}
-	return ids, versions, nil
 }
 
 func decisionError(err error, given []string) error {

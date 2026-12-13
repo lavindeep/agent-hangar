@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
 
 // targetOf returns the id of this machine's target for a tool.
@@ -39,62 +41,52 @@ func (m *machine) waitingCopy(report Report, item string, liveOn, next []string)
 func TestDifferingCopiesWaitAsOneChange(t *testing.T) {
 	for _, decision := range []string{"accept", "discard", "keep"} {
 		t.Run(decision, func(t *testing.T) {
-			w := newWorld(t)
-			w.library()
-			b := w.machine("beta", map[string]string{".claude/CLAUDE.md": "Mine.\n", ".gemini/GEMINI.md": "Other.\n"})
+			w := newWorld(t).seedLibrary()
+			b := w.machine("beta", map[string]string{claudeRules: "Mine.\n", ".gemini/GEMINI.md": "Other.\n"})
 			claude, gemini := b.targetOf("claude"), b.targetOf("antigravity")
-			b.waitingCopy(b.sync(), "instructions/default.md", []string{claude}, []string{gemini})
-			id := ChangeID(b.MachineID(), "instructions/default.md")
+			b.waitingCopy(b.sync(), defaultRules, []string{claude}, []string{gemini})
+			id := b.changeID(defaultRules)
 			switch decision {
 			case "accept":
-				b.must(b.Accept([]string{id}, nil))
+				b.accept(id)
 			case "discard":
-				b.must(b.Discard([]string{id}, nil))
+				b.discard(id)
 			case "keep":
-				b.must(b.KeepLocal([]string{id}, nil))
+				b.keep(id)
 			}
-			b.waitingCopy(b.sync(), "instructions/default.md", []string{gemini}, []string{})
-			if got := b.read(".gemini/GEMINI.md"); got != "Other.\n" {
-				t.Fatalf("the second copy changed before the owner decided on it: %q", got)
-			}
+			b.waitingCopy(b.sync(), defaultRules, []string{gemini}, []string{})
+			testutil.Equal(t, b.read(".gemini/GEMINI.md"), "Other.\n")
 		})
 	}
 }
 
 func TestThreeVersionsWaitInTurn(t *testing.T) {
-	w := newWorld(t)
-	w.library()
-	b := w.machine("beta", map[string]string{".claude/CLAUDE.md": "One.\n", ".codex/AGENTS.md": "Two.\n", ".gemini/GEMINI.md": "Three.\n"})
+	w := newWorld(t).seedLibrary()
+	b := w.machine("beta", map[string]string{claudeRules: "One.\n", codexRules: "Two.\n", ".gemini/GEMINI.md": "Three.\n"})
 	claude, codex, gemini := b.targetOf("claude"), b.targetOf("codex"), b.targetOf("antigravity")
-	b.waitingCopy(b.sync(), "instructions/default.md", []string{claude}, []string{codex, gemini})
-	b.must(b.Discard([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil))
-	b.waitingCopy(b.sync(), "instructions/default.md", []string{codex}, []string{gemini})
+	b.waitingCopy(b.sync(), defaultRules, []string{claude}, []string{codex, gemini})
+	b.discard(b.changeID(defaultRules))
+	b.waitingCopy(b.sync(), defaultRules, []string{codex}, []string{gemini})
 }
 
 func TestIdenticalCopiesWaitTogether(t *testing.T) {
-	w := newWorld(t)
-	w.library()
-	b := w.machine("beta", map[string]string{".claude/CLAUDE.md": "Mine.\n", ".gemini/GEMINI.md": "Mine.\n"})
-	b.waitingCopy(b.sync(), "instructions/default.md", []string{b.targetOf("claude"), b.targetOf("antigravity")}, []string{})
+	w := newWorld(t).seedLibrary()
+	b := w.machine("beta", map[string]string{claudeRules: "Mine.\n", ".gemini/GEMINI.md": "Mine.\n"})
+	b.waitingCopy(b.sync(), defaultRules, []string{b.targetOf("claude"), b.targetOf("antigravity")}, []string{})
 }
 
 func TestARealProblemStillShowsBesideDifferingCopies(t *testing.T) {
-	w := newWorld(t)
-	w.library()
-	b := w.machine("beta", map[string]string{".claude/CLAUDE.md": "Mine.\n", ".gemini/GEMINI.md": "Other.\n"})
+	w := newWorld(t).seedLibrary()
+	b := w.machine("beta", map[string]string{claudeRules: "Mine.\n", ".gemini/GEMINI.md": "Other.\n"})
 	elsewhere := filepath.Join(t.TempDir(), "review")
 	write(t, filepath.Join(elsewhere, "SKILL.md"), skill)
-	if err := os.RemoveAll(b.path(".claude/skills/review")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(elsewhere, b.path(".claude/skills/review")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.RemoveAll(b.path(".claude/skills/review")))
+	testutil.NoError(t, os.Symlink(elsewhere, b.path(".claude/skills/review")))
 	report := b.sync()
 	if len(report.Problems) != 1 || !strings.Contains(report.Problems[0], "links to") {
 		t.Fatalf("only the link should be a problem, got %v", report.Problems)
 	}
-	if change := b.changes()[ChangeID(b.MachineID(), "instructions/default.md")]; len(change.Next) != 1 {
+	if change := b.changes()[b.changeID(defaultRules)]; len(change.Next) != 1 {
 		t.Fatalf("the differing copies should still wait as one change, got %+v", change)
 	}
 }
@@ -103,31 +95,26 @@ func TestARealProblemStillShowsBesideDifferingCopies(t *testing.T) {
 // machine's default is accepted, it waits behind the first copy on the default.md change.
 func TestASecondInstructionsFileMovesBehindTheDefault(t *testing.T) {
 	w := newWorld(t)
-	a := w.machine("alpha", map[string]string{".claude/CLAUDE.md": "One.\n", ".gemini/GEMINI.md": "Two.\n"})
-	own := ChangeID(a.MachineID(), "instructions/alpha-antigravity.md")
-	if _, waiting := a.changes()[own]; !waiting {
-		t.Fatalf("the second file should wait under its own name, got %v", a.changes())
-	}
-	b := w.machine("beta", map[string]string{".claude/CLAUDE.md": "Three.\n"})
-	b.must(b.Accept([]string{ChangeID(b.MachineID(), "instructions/default.md")}, nil))
-	a.waitingCopy(a.sync(), "instructions/default.md", []string{a.targetOf("claude")}, []string{a.targetOf("antigravity")})
-	if _, waiting := a.changes()[own]; waiting {
-		t.Fatal("the file now waits behind the default, so its own row should go")
-	}
+	a := w.machine("alpha", map[string]string{claudeRules: "One.\n", ".gemini/GEMINI.md": "Two.\n"})
+	own := a.changeID("instructions/alpha-antigravity.md")
+	a.expectPending(own, true)
+	b := w.machine("beta", map[string]string{claudeRules: "Three.\n"})
+	b.accept(b.changeID(defaultRules))
+	a.waitingCopy(a.sync(), defaultRules, []string{a.targetOf("claude")}, []string{a.targetOf("antigravity")})
+	a.expectPending(own, false)
 }
 
 // Issue #177 pins what happens today: once another machine accepts the first copy and rolls it
 // back, the copy queued behind it is never offered. The tool still lists it as its own.
 func TestAQueuedCopyAfterARollbackStaysListedAsTheToolsOwn(t *testing.T) {
-	w := newWorld(t)
-	a := w.library()
+	w, a := testLibrary(t)
 	b := w.machine("beta", map[string]string{
 		".claude/skills/extra/SKILL.md": "---\nname: extra\ndescription: One.\n---\n",
 		".codex/skills/extra/SKILL.md":  "---\nname: extra\ndescription: Two.\n---\n",
 	})
 	codex := b.targetOf("codex")
 	a.sync()
-	a.must(a.Accept([]string{ChangeID(b.MachineID(), "skills/extra")}, nil))
+	a.accept(b.changeID("skills/extra"))
 	a.must(a.Rollback(a.Overview().History[0].Commit))
 	report := b.sync()
 	if len(report.Problems) != 0 || report.Waiting != 0 {

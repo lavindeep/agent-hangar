@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -55,14 +56,9 @@ func TestTheSameBytesAreBackedUpOnce(t *testing.T) {
 	testutil.Equal(t, count(), 2)
 }
 
-// One write that holds several copies gives each the name and the check for the same bytes
-// that it would get if the earlier copies were already in the archive.
-func TestCopiesSavedTogetherAreNamedAsIfSavedInTurn(t *testing.T) {
-	skill := func(p Placer, dir, text string) string {
-		path := filepath.Join(p.Library, dir)
-		write(t, filepath.Join(path, "SKILL.md"), text)
-		return path
-	}
+// Saving links in one write gives the archive that saving them in turn gives.
+func TestLinksSavedTogetherMatchLinksSavedInTurn(t *testing.T) {
+	requireSymlinks(t)
 	entries := func(p Placer) string {
 		archive, err := zip.OpenReader(p.Backup)
 		testutil.NoError(t, err)
@@ -73,29 +69,53 @@ func TestCopiesSavedTogetherAreNamedAsIfSavedInTurn(t *testing.T) {
 			testutil.NoError(t, err)
 			data, err := io.ReadAll(reader)
 			testutil.NoError(t, err)
+			reader.Close()
 			fmt.Fprintf(&out, "%s %s %q\n", file.Name, file.Mode(), data)
 		}
 		return out.String()
 	}
-	save := func(together bool) string {
+	outside := t.TempDir()
+	save := func(clash, inTurn bool) string {
 		p := placer(t)
-		one, two, three := skill(p, "one", "one"), skill(p, "two", "two"), skill(p, "three", "three")
-		testutil.NoError(t, p.SaveAs(one, "review"))
-		copies := []archiveCopy{
-			treeCopy(one, "review", nil), treeCopy(two, "review", nil), treeCopy(two, "review", nil),
-			treeCopy(three, "review (3)", nil), treeCopy(one, "review", nil), treeCopy(three, "review", nil),
-			treeCopy(one, "notes", nil), treeCopy(one, "notes", nil),
+		var links []string
+		link := func(path, text string) string {
+			source := filepath.Join(p.Library, "skills", fmt.Sprint(len(links)))
+			write(t, filepath.Join(source, "SKILL.md"), text)
+			script := write(t, filepath.Join(source, "bin", "run.sh"), "echo "+text)
+			testutil.NoError(t, os.Chmod(script, 0o755))
+			testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			os.Remove(path)
+			testutil.NoError(t, os.Symlink(source, path))
+			links = append(links, path)
+			return source
 		}
-		if together {
-			_, err := p.saveArchive(copies...)
-			testutil.NoError(t, err)
-			return entries(p)
+		same := link(filepath.Join(p.Home, "same"), "already saved")
+		testutil.NoError(t, p.SaveAs(same, "same"))
+		testutil.NoError(t, p.SaveAs(same, "taken"))
+		link(filepath.Join(p.Home, "taken"), "newer")
+		link(filepath.Join(p.Home, "one"), "twin")
+		link(filepath.Join(p.Home, "two"), "twin")
+		if clash {
+			// The first two want one name. The last wants the number that "taken" gets.
+			other := filepath.Join(outside, "skill")
+			link(other, "outside")
+			link(filepath.Join(p.Home, filepath.FromSlash(p.backupName(other))), "inside")
+			links = append(links, links[2])
+			link(filepath.Join(p.Home, "taken (2)"), "numbered")
 		}
-		for _, item := range copies {
-			_, err := p.saveArchive(item)
+		if inTurn {
+			for _, link := range links {
+				_, err := p.SaveLinked([]string{link})
+				testutil.NoError(t, err)
+			}
+		} else {
+			testutil.Equal(t, p.saveTogether(links), !clash)
+			_, err := p.SaveLinked(links)
 			testutil.NoError(t, err)
 		}
 		return entries(p)
 	}
-	testutil.Equal(t, save(true), save(false))
+	for _, clash := range []bool{false, true} {
+		testutil.Equal(t, save(clash, false), save(clash, true))
+	}
 }

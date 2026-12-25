@@ -794,13 +794,13 @@ func (d *Hangar) report(s survey, l *local) error {
 		state.SeenAt = now.UTC().Truncate(time.Second)
 	}
 	content, _ := json.MarshalIndent(state, "", "  ")
-	commit, err := d.fileCommit("state.json", content)
-	if err != nil {
-		return err
-	}
 	var refspecs []string
 	updates := map[string]string{}
-	if d.rev(stateRef(d.id.ID)) != commit {
+	if published, found := d.show(stateRef(d.id.ID), "state.json"); !found || !bytes.Equal(published, content) {
+		commit, err := d.fileCommit("state.json", content)
+		if err != nil {
+			return err
+		}
 		refspecs = append(refspecs, "+"+commit+":"+stateRef(d.id.ID))
 		updates[stateRef(d.id.ID)] = commit
 	}

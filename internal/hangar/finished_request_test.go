@@ -79,3 +79,29 @@ func TestAnUncheckedDiscardLeavesOnlyItselfQueued(t *testing.T) {
 	a.cleanSync()
 	testutil.Equal(t, a.read(claudeRules), "Be brief.\n")
 }
+
+// A failed look at the queue reads as an empty one. What already ran must stay known.
+func TestAFinishedDecisionIsRememberedWhenTheQueueCannotBeRead(t *testing.T) {
+	const kept = "skills/kept"
+	a, b := newWorld(t).pair()
+	a.write(".claude/"+kept+"/SKILL.md", "---\nname: kept\ndescription: Test.\n---\n")
+	a.sync()
+	b.sync()
+	ref := requestsRef(a.MachineID())
+	b.keep(a.changeID(kept))
+	hook := a.installHook("pre-push", "#!/bin/sh\n! grep -q "+ref+"\n")
+	a.sync()
+	a.expectPending(a.changeID(kept), false)
+	a.must(a.OfferAgain(a.MachineID(), kept))
+
+	l := a.readLocal()
+	s, err := a.survey(&l)
+	a.must(err)
+	a.git("update-ref", "-d", ref)
+	a.runRequests(&l, s)
+	a.must(a.saveLocal(l))
+
+	a.must(os.Remove(hook))
+	a.cleanSync()
+	a.expectPending(a.changeID(kept), true)
+}

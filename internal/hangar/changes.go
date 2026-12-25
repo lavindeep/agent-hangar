@@ -211,7 +211,7 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 	ref := requestsRef(d.id.ID)
 	old := d.rev(ref)
 	if old == "" {
-		l.Finished = nil
+		// Leave l.Finished alone, because rev is also empty when Git fails.
 		return false, nil
 	}
 	list := d.readRequests(d.id.ID)

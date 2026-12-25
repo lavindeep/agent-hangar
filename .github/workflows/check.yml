@@ -22,7 +22,7 @@ jobs:
         with:
           fetch-depth: 2
       # Compare the actual merge with its first parent. Anything outside the
-      # dashboard and docs, or an unreadable diff, runs both other platforms.
+      # dashboard and docs, or an unreadable diff, runs Go on every platform.
       - id: paths
         if: github.event_name == 'pull_request'
         run: |
@@ -45,6 +45,10 @@ jobs:
 
   linux:
     name: go (ubuntu-latest)
+    needs: paths
+    # A failed paths job must not skip this check, because GitHub counts a
+    # skipped required check as passed.
+    if: ${{ !cancelled() && needs.paths.outputs.web_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

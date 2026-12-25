@@ -107,6 +107,9 @@ type local struct {
 	// its item was then.
 	Seen      map[string]noticed `json:"seen,omitempty"`
 	CheckedAt *time.Time         `json:"checkedAt,omitempty"`
+	// FetchBegan is when the fetch behind CheckedAt began. A session that started before then
+	// can use that sync's result.
+	FetchBegan *time.Time `json:"fetchBegan,omitempty"`
 	// RemoteDigest is what the remote's refs looked like at the last fetch.
 	RemoteDigest string `json:"remoteDigest,omitempty"`
 	// ReportedAt is the seenAt of the last state this machine pushed, and ReportDigest

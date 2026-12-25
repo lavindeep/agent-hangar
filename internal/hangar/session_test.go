@@ -64,3 +64,50 @@ func TestAFetchThatIsCutOffLosesNoDecision(t *testing.T) {
 	a.cleanSync()
 	testutil.Check(t, slices.Contains(a.readLocal().KeepLocal, ownSkill), "beta's decision was lost")
 }
+
+// Another sync on alpha runs while a session waits for the lock. The session may use its
+// result only if its fetch began after the session did.
+func TestSessionsThatStartTogetherShareASync(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(map[bool]string{false: "together", true: "after the fetch"}[late], func(t *testing.T) {
+			w := newWorld(t)
+			a, b := w.pair()
+			a.sync()
+			b.sync()
+			session := func() {
+				t.Helper()
+				report, err := a.SyncSession(time.Minute)
+				a.must(err)
+				testutil.Require(t, len(report.Problems) == 0, "the session reported %v", report.Problems)
+			}
+			fetched := func() time.Time { return *a.readLocal().FetchBegan }
+			// The other sync runs once the session has read the clock, before it gets the lock.
+			// The sync above is an hour old by then.
+			var other time.Time
+			now := func() time.Time { return time.Now().Add(time.Hour) }
+			reads := 0
+			b.edit(defaultRules, "From beta.\n")
+			b.sync()
+			a.env.Now = func() time.Time {
+				at := now()
+				if reads++; reads == 1 {
+					time.Sleep(5 * time.Millisecond) // Windows clocks are coarse.
+					if late {
+						a.sync()
+						other = fetched()
+						b.accept(b.changeID(defaultRules))
+						at = now()
+					} else {
+						b.accept(b.changeID(defaultRules))
+						a.sync()
+						other = fetched()
+					}
+				}
+				return at
+			}
+			session()
+			testutil.CheckEqual(t, a.read(claudeRules), "From beta.\n")
+			testutil.Check(t, fetched().Equal(other) != late, "shared the other sync = %t, want %t", fetched().Equal(other), !late)
+		})
+	}
+}

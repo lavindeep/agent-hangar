@@ -73,6 +73,9 @@ type machineState struct {
 	// Snapshot is the survey's commit of the waiting changes. Only this machine's state.json
 	// keeps it, beside the list it belongs to, so a diff can be read without a new survey.
 	Snapshot string `json:"snapshot,omitempty"`
+	// OwnerOnly is Report.OwnerOnly, for a session that starts from this file. It stays on
+	// this machine too.
+	OwnerOnly []string `json:"ownerOnly,omitempty"`
 }
 
 // survey is one look at this machine: what it links, what it found, what waits.
@@ -122,6 +125,7 @@ func (d *Hangar) SyncContext(ctx context.Context) (Report, error) {
 // repository share the limit. When it runs out, the session starts with what this machine
 // has, and the report says so. Work on this machine's files always runs to completion.
 func (d *Hangar) SyncSession(limit time.Duration) (Report, error) {
+	began := d.env.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	release, err := d.lockContext(ctx, false)
@@ -136,9 +140,33 @@ func (d *Hangar) SyncSession(limit time.Duration) (Report, error) {
 		return Report{}, err
 	}
 	defer release()
+	// Sessions that start together share the first sync whose fetch began after they did. It
+	// saw everything accepted before they started. A time in the future means the clock went
+	// back, so it proves nothing.
+	if at := d.readLocal().FetchBegan; at != nil && at.After(began) && !at.After(d.env.Now()) {
+		if report, ok := d.finishedReport(); ok {
+			return report, nil
+		}
+	}
 	session := *d
 	session.network = ctx
 	return session.sync()
+}
+
+// finishedReport returns this machine's last report, and false when a sync still has
+// something to fetch, apply, send or decide. It changes nothing.
+func (d *Hangar) finishedReport() (Report, bool) {
+	last, known := d.readState(d.id.ID)
+	if !known || last.Hangar != d.env.Version || d.readLocal().RemoteDigest == "" {
+		return Report{}, false
+	}
+	// The clone's main and the fetched main must be the commit in the report. A decision
+	// queued for this machine would add a line.
+	refs, err := d.repo.Run("for-each-ref", "--format=%(objectname)", mainRef, originRef, requestsRef(d.id.ID))
+	if err != nil || refs != last.Head+"\n"+last.Head {
+		return Report{}, false
+	}
+	return Report{Problems: last.Problems, OwnerOnly: last.OwnerOnly, Waiting: len(last.Pending)}, true
 }
 
 func (d *Hangar) sync() (Report, error) {
@@ -148,12 +176,13 @@ func (d *Hangar) sync() (Report, error) {
 	}
 	var problems []string
 	online := true
+	began := d.env.Now()
 	if err := d.fetch(); err != nil {
 		online = false
 		problems = append(problems, fmt.Sprintf("couldn't reach the repository, so this machine may be behind: %v.", err))
 	} else {
 		now := d.env.Now()
-		l.CheckedAt = &now
+		l.CheckedAt, l.FetchBegan = &now, &began
 	}
 	if origin := d.rev(originRef); origin != "" {
 		if err := d.advance(origin, &l); err != nil {
@@ -355,7 +384,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 		Version: reportVersion, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
 		Targets: orEmpty(applied.Placements), Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal, Snapshot: snapshot,
-		LeftAlone: applied.LeftAlone,
+		LeftAlone: applied.LeftAlone, OwnerOnly: applied.OwnerOnly,
 	}
 	return survey{State: state, Library: lib, Snapshot: snapshot, OwnerOnly: applied.OwnerOnly, Unreadable: unreadable}, nil
 }
@@ -823,7 +852,7 @@ func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {
 // can tell this one is awake.
 func (d *Hangar) report(s survey, l *local) error {
 	state := s.State
-	state.SeenAt, state.Snapshot = time.Time{}, ""
+	state.SeenAt, state.Snapshot, state.OwnerOnly = time.Time{}, "", nil
 	// CLI syncs keep the running dashboard's address. Only that process
 	// listens for it. Starting a dashboard always creates a fresh address.
 	if d.live != nil {

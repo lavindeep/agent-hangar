@@ -175,6 +175,9 @@ func (d *Hangar) sync() (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	if d.network == nil { // a session doesn't wait for it
+		d.tidy(&l)
+	}
 	var problems []string
 	online := true
 	began := d.env.Now()
@@ -259,6 +262,27 @@ func (d *Hangar) sync() (Report, error) {
 		Targets: len(s.State.Targets), Waiting: len(s.State.Pending),
 		Online: online, UploadFailed: uploadFailed, Recheck: recheck,
 	}, nil
+}
+
+// tidy packs the loose objects that old reports leave in the clone, once there are about
+// 5,000. At about 6,700, each fetch starts git gc --auto, which leaves unreachable objects
+// loose until they are two weeks old, so the next fetch starts it again. A full gc packs
+// them, and keeps them for the same two weeks. Git 2.54 and newer pack them too, so the loop
+// is only in older versions. An owner who set when Git cleans up keeps that choice.
+//
+// It runs before the fetch, because only one gc can run at a time and the fetch may start
+// its own. Nothing depends on it, so a failure only waits for the next try.
+func (d *Hangar) tidy(l *local) {
+	// Like Git, count one of the 256 folders that share the objects evenly.
+	loose, _ := os.ReadDir(d.libraryPath(".git/objects/17"))
+	if len(loose) < 20 || d.env.Now().Sub(l.TidiedAt) < 6*time.Hour {
+		return
+	}
+	if _, err := d.repo.Run("config", "--get-regexp", `^(gc|maintenance)\.auto$`); gitx.Code(err) != 1 {
+		return // one of them is set
+	}
+	l.TidiedAt = d.env.Now()
+	_, _ = d.repo.Run("gc", "--cruft", "--quiet")
 }
 
 // local.json goes first. Once state.json holds the new head, local.json is all that

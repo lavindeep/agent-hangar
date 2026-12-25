@@ -179,6 +179,25 @@ func TestGitNeverRunsTheOwnersAskpassProgram(t *testing.T) {
 	testutil.Require(t, !ls(Cmd{}, "-c", "core.askPass="+askpass), "git ran the owner's askpass program")
 }
 
+func TestMacSkipsApplesGitLauncher(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only macOS has the launcher")
+	}
+	// A Homebrew git earlier in PATH would hide the launcher.
+	t.Setenv("PATH", "/usr/bin:/bin")
+	path := program()
+	if !filepath.IsAbs(path) || path == "/usr/bin/git" {
+		t.Fatalf("git still runs through the launcher: %q", path)
+	}
+	want, err := exec.Command("/usr/bin/git", "version").Output()
+	testutil.NoError(t, err)
+	got, err := exec.Command(path, "version").Output()
+	testutil.NoError(t, err)
+	testutil.Equal(t, string(got), string(want))
+	t.Setenv("PATH", t.TempDir())
+	testutil.Equal(t, program(), "git")
+}
+
 // The hook holds git at the moment it has every ref it will write locked.
 func TestAGitCutOffWhileItWritesRefsLeavesNoLock(t *testing.T) {
 	if runtime.GOOS == "windows" {

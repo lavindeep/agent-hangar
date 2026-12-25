@@ -151,9 +151,36 @@ func (d *Hangar) ReadHistory() ([]api.HistoryEntry, error) {
 	return d.history(head)
 }
 
+// overviewKey holds everything an overview is read from that can change while this runs.
+type overviewKey struct{ refs, state, local string }
+
+type savedOverview struct {
+	key  overviewKey
+	page api.Overview
+}
+
+func (d *Hangar) overviewKey() (overviewKey, error) {
+	// Unlike for-each-ref, show-ref also lists a detached HEAD.
+	refs, refsErr := d.repo.RunWith(gitx.Cmd{Env: []string{"GIT_DIR=.git"}}, "show-ref", "--head")
+	state, stateErr := os.ReadFile(d.statePath())
+	local, localErr := os.ReadFile(filepath.Join(d.env.Dir, "local.json"))
+	return overviewKey{refs, string(state), string(local)}, errors.Join(refsErr, stateErr, localErr)
+}
+
 // Overview is everything the dashboard shows, read from what the last sync left here.
+// Open dashboards ask every few seconds, so an unchanged answer is reused. Callers share
+// it and must not modify it.
 func (d *Hangar) Overview() api.Overview {
-	out, _ := d.ReadOverview()
+	// Read the key first. A sync that lands during the read then misses next time.
+	key, keyErr := d.overviewKey()
+	if saved := d.page.Load(); keyErr == nil && saved != nil && saved.key == key {
+		return saved.page
+	}
+	out, err := d.ReadOverview()
+	// With changes waiting, a failed Git read can leave out a detail without an error.
+	if keyErr == nil && err == nil && len(out.Changes) == 0 {
+		d.page.Store(&savedOverview{key, out})
+	}
 	return out
 }
 

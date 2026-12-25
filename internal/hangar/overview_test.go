@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
@@ -110,9 +112,80 @@ func TestReadOverviewReportsAnUnreadableManifestBlob(t *testing.T) {
 	}
 }
 
-func hideObject(t *testing.T, a *machine, name string) {
+func TestOverviewRefreshesWhenWhatItReadsChanges(t *testing.T) {
+	_, a := testLibrary(t)
+	first := a.Overview()
+	testutil.Require(t, len(first.Changes) == 0 && a.page.Load() != nil, "expected a saved overview with nothing waiting: %+v", first.Changes)
+
+	// Other processes write these files and refs, so change them without the engine.
+	var state machineState
+	a.must(readJSON(a.statePath(), &state))
+	state.Name = "renamed"
+	a.must(writeJSON(a.statePath(), state))
+	testutil.Check(t, a.Overview().Machines[0].Name == "renamed", "a new state.json didn't show")
+	l := a.readLocal()
+	checked := l.CheckedAt.Add(time.Hour)
+	l.CheckedAt = &checked
+	a.must(a.saveLocal(l))
+	testutil.Check(t, a.Overview().CheckedAt.Equal(checked), "a new local.json didn't show")
+
+	report, err := a.fileCommit("state.json", []byte(`{"id":"beta","name":"Beta","pending":[]}`))
+	a.must(err)
+	a.git("update-ref", stateRef("beta"), report)
+	testutil.Check(t, len(a.Overview().Machines) == 2, "a new ref didn't show")
+	path := filepath.Join(a.Folder(), ".git", stateRef("beta"))
+	write(t, path, "broken\n")
+	testutil.Check(t, len(a.Overview().Machines) == 1, "a broken ref didn't show")
+	write(t, path, report+"\n")
+	testutil.Check(t, len(a.Overview().Machines) == 2, "a repaired ref didn't show")
+
+	a.git("checkout", "-q", "--detach")
+	a.git("-c", "user.name=Alpha", "-c", "user.email=alpha@example.net", "commit", "-q", "--allow-empty", "-m", "detached")
+	head := a.git("rev-parse", "HEAD")
+	testutil.Check(t, a.Overview().History[0].Commit == head, "a detached HEAD didn't show")
+
+	a.page.Store(nil)
+	var group sync.WaitGroup
+	for range 8 {
+		group.Go(func() {
+			if got := a.Overview(); len(got.Machines) != 2 || got.History[0].Commit != head {
+				t.Error("a concurrent read returned another overview")
+			}
+		})
+	}
+	group.Wait()
+}
+
+func TestOverviewNeverReusesAFailedRead(t *testing.T) {
+	_, a := testLibrary(t)
+	restore := hideObject(t, a, "HEAD:"+reviewEntry)
+	failed := a.Overview().Library.Skills[0]
+	testutil.Check(t, failed.Description == "" && a.page.Load() == nil, "a failed read was saved: %+v", failed)
+	restore()
+	testutil.Check(t, a.Overview().Library.Skills[0].Description != "", "the restored skill didn't show")
+}
+
+// Comparing an older report's copy reads its file. When that fails, no error comes back.
+func TestOverviewWithChangesWaitingIsNeverReused(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("alpha", map[string]string{claudeEntry: skill})
+	w.machine("beta", map[string]string{claudeEntry: strings.ReplaceAll(skill, "\n", "\r\n")})
+	a.sync()
+	var old machineState
+	a.must(readJSON(a.statePath(), &old))
+	old.Pending[0].Comparison = ""
+	a.must(writeJSON(a.statePath(), old))
+	id := a.changeID(reviewDir)
+	restore := hideObject(t, a, old.Snapshot+":"+reviewEntry)
+	testutil.Check(t, a.changes()[id].Comparison == "", "the hidden file was still compared")
+	restore()
+	testutil.Check(t, a.changes()[id].Comparison != "", "the restored file wasn't compared")
+}
+
+func hideObject(t *testing.T, a *machine, name string) func() {
 	t.Helper()
 	id := run(t, a.Folder(), "git", "rev-parse", "--verify", name)
 	path := filepath.Join(a.Folder(), ".git", "objects", id[:2], id[2:])
 	a.must(os.Rename(path, path+".missing"))
+	return func() { a.must(os.Rename(path+".missing", path)) }
 }

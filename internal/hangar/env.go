@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/gitx"
@@ -117,6 +118,8 @@ type Hangar struct {
 	repo   gitx.Repo
 	placer place.Placer
 	live   *liveUpdate
+	// page is the last overview worth reusing. See Overview.
+	page atomic.Pointer[savedOverview]
 }
 
 var ErrNotSetUp = errors.New("Agent Hangar isn't set up on this machine. Run: hangar init <address>, with your library's address. To start a new library, run hangar init alone with the GitHub CLI signed in")

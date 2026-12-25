@@ -356,6 +356,24 @@ func (d *Hangar) tookFrom(l *local, from, to string) map[string]bool {
 	return taken
 }
 
+// ownCommitsBase returns the last accepted commit under commits the owner made by hand in the
+// clone, or "" when there are none. Going back to it turns them into waiting edits. A main
+// that was rewritten on purpose isn't one of these: the clone is still where Agent Hangar
+// left it, and what the rewrite removed must not be offered again.
+func (d *Hangar) ownCommitsBase(from, to string) string {
+	last, known := d.readState(d.id.ID)
+	if !known || last.Head == "" || last.Head == from || d.contains(to, from) || !d.contains(from, last.Head) {
+		return ""
+	}
+	return last.Head
+}
+
+// contains reports whether commit is part of tip's history.
+func (d *Hangar) contains(tip, commit string) bool {
+	_, err := d.repo.Run("merge-base", "--is-ancestor", commit, tip)
+	return err == nil
+}
+
 // advance moves the clone to a newer accepted commit. A path this machine has edited keeps
 // its edit; every other path takes the new content. Edits are noticed against the old
 // commit first, so an edit made before the move is known to be stale.
@@ -366,6 +384,14 @@ func (d *Hangar) advance(to string, l *local) error {
 	}
 	if err := d.settleCheckout(l, true); err != nil {
 		return err
+	}
+	if base := d.ownCommitsBase(from, to); base != "" {
+		if _, err := d.repo.Run("reset", "--quiet", "--mixed", base); err != nil {
+			return err
+		}
+		if from = base; from == to {
+			return nil
+		}
 	}
 	edits, err := d.localEdits()
 	if err != nil {

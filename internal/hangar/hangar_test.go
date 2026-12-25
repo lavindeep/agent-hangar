@@ -50,6 +50,12 @@ func newWorld(t *testing.T) *world {
 	t.Helper()
 	// Each test spends its time waiting on Git processes, which are slow to start on Windows.
 	t.Parallel()
+	return newSerialWorld(t)
+}
+
+// newSerialWorld is for a test that sets environment variables, which a parallel one can't.
+func newSerialWorld(t *testing.T) *world {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		if err := os.Symlink(t.TempDir(), filepath.Join(t.TempDir(), "probe")); err != nil {
 			t.Skip("this Windows account can't create symlinks")

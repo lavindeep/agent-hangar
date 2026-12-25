@@ -194,7 +194,7 @@ func (d *Hangar) pushRequests(ref, old string, list []request) (bool, error) {
 			return false, err
 		}
 	}
-	if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err != nil {
+	if err := d.push("--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err != nil {
 		return false, nil
 	}
 	if commit == "" {
@@ -987,8 +987,7 @@ func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time, err err
 		for _, check := range p.Checks {
 			passed = passed && check.OK
 		}
-		stale := d.itemVersion(s.State.Head, p.Item) != p.Base
-		if !passed || stale {
+		if !passed || p.stale {
 			continue
 		}
 		if due := p.latest.Add(d.env.Quiet); d.env.Now().Before(due) {

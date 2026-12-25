@@ -47,6 +47,7 @@ type pendingItem struct {
 	Skipped    string `json:"skipped,omitempty"` // fingerprint of local entries the Git snapshot omits
 
 	source string    // for a found item, the real path
+	stale  bool      // the library's copy no longer matches Base
 	latest time.Time // when this machine first saw its current version
 }
 
@@ -73,6 +74,9 @@ type machineState struct {
 	// Snapshot is the survey's commit of the waiting changes. Only this machine's state.json
 	// keeps it, beside the list it belongs to, so a diff can be read without a new survey.
 	Snapshot string `json:"snapshot,omitempty"`
+	// OwnerOnly is Report.OwnerOnly, for a session that starts from this file. It stays on
+	// this machine too.
+	OwnerOnly []string `json:"ownerOnly,omitempty"`
 }
 
 // survey is one look at this machine: what it links, what it found, what waits.
@@ -118,6 +122,54 @@ func (d *Hangar) SyncContext(ctx context.Context) (Report, error) {
 	return d.sync()
 }
 
+// SyncSession is Sync for an agent session that waits for it. The setup lock and the
+// repository share the limit. When it runs out, the session starts with what this machine
+// has, and the report says so. Work on this machine's files always runs to completion.
+func (d *Hangar) SyncSession(limit time.Duration) (Report, error) {
+	began := d.env.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	release, err := d.lockContext(ctx, false)
+	if errors.Is(err, context.DeadlineExceeded) {
+		last, _ := d.readState(d.id.ID)
+		return Report{
+			Problems: []string{"another Agent Hangar run on this machine is still working, so this session may start on older instructions."},
+			Waiting:  len(last.Pending),
+		}, nil
+	}
+	if err != nil {
+		return Report{}, err
+	}
+	defer release()
+	// Sessions that start together share the first sync whose fetch began after they did. It
+	// saw everything accepted before they started. A time in the future means the clock went
+	// back, so it proves nothing.
+	if at := d.readLocal().FetchBegan; at != nil && at.After(began) && !at.After(d.env.Now()) {
+		if report, ok := d.finishedReport(); ok {
+			return report, nil
+		}
+	}
+	session := *d
+	session.network = ctx
+	return session.sync()
+}
+
+// finishedReport returns this machine's last report, and false when a sync still has
+// something to fetch, apply, send or decide. It changes nothing.
+func (d *Hangar) finishedReport() (Report, bool) {
+	last, known := d.readState(d.id.ID)
+	if !known || last.Hangar != d.env.Version || d.readLocal().RemoteDigest == "" {
+		return Report{}, false
+	}
+	// The clone's main and the fetched main must be the commit in the report. A decision
+	// queued for this machine would add a line.
+	refs, err := d.repo.Run("for-each-ref", "--format=%(objectname)", mainRef, originRef, requestsRef(d.id.ID))
+	if err != nil || refs != last.Head+"\n"+last.Head {
+		return Report{}, false
+	}
+	return Report{Problems: last.Problems, OwnerOnly: last.OwnerOnly, Waiting: len(last.Pending)}, true
+}
+
 func (d *Hangar) sync() (Report, error) {
 	l, err := d.loadLocal()
 	if err != nil {
@@ -125,12 +177,13 @@ func (d *Hangar) sync() (Report, error) {
 	}
 	var problems []string
 	online := true
+	began := d.env.Now()
 	if err := d.fetch(); err != nil {
 		online = false
 		problems = append(problems, fmt.Sprintf("couldn't reach the repository, so this machine may be behind: %v.", err))
 	} else {
 		now := d.env.Now()
-		l.CheckedAt = &now
+		l.CheckedAt, l.FetchBegan = &now, &began
 	}
 	if origin := d.rev(originRef); origin != "" {
 		if err := d.advance(origin, &l); err != nil {
@@ -340,7 +393,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 		Version: reportVersion, ID: d.id.ID, Name: d.id.Name, OS: d.env.OS, Hangar: d.env.Version,
 		CreatedAt: d.id.CreatedAt, SeenAt: d.env.Now(), Head: head,
 		Targets: orEmpty(applied.Placements), Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal, Snapshot: snapshot,
-		LeftAlone: applied.LeftAlone,
+		LeftAlone: applied.LeftAlone, OwnerOnly: applied.OwnerOnly,
 	}
 	return survey{State: state, Library: lib, Snapshot: snapshot, OwnerOnly: applied.OwnerOnly, Unreadable: unreadable}, nil
 }
@@ -447,7 +500,7 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		}
 		p, seen := byItem[item]
 		if !seen {
-			p = &pendingItem{Item: item, Origin: "edit", InLibrary: d.rev(head+":"+item) != ""}
+			p = &pendingItem{Item: item, Origin: "edit"}
 			byItem[item] = p
 		}
 		p.Files = append(p.Files, api.FileChange{Path: entry.Path, Status: entry.Status})
@@ -464,13 +517,19 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 	now := d.env.Now()
 	seen := map[string]noticed{}
 	out := make([]pendingItem, 0, len(byItem))
-	for _, item := range sortedKeys(byItem) {
+	items := sortedKeys(byItem)
+	accepted, err := d.versionsOf(head, items)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
 		p := byItem[item]
 		kind, name := kindOf(item)
 		root := d.libraryPath(item)
 		if p.Origin == "found" {
 			root = p.source
 		} else {
+			p.InLibrary = accepted[item] != ""
 			for _, t := range applied.Placements {
 				if readsItem(t, kind, name) {
 					p.LiveOn = append(p.LiveOn, t.ID)
@@ -481,9 +540,10 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		// A found file's record says when the machine's own copy was seen. An edit in the
 		// clone is a different change, so it starts its own.
 		if !known || first.Origin == "found" && p.Origin == "edit" {
-			first = noticed{At: now, Base: d.itemVersion(head, item)}
+			first = noticed{At: now, Base: accepted[item]}
 		}
 		p.Since, p.Base = first.At, first.Base
+		p.stale = accepted[item] != first.Base
 		seen[item] = first
 		files := readFiles(root, item)
 		// An edit is judged on the files it touched. An accepted file is not judged again.
@@ -611,23 +671,32 @@ func readFiles(root, item string) []checks.File {
 // leave this machine, and fills in each change's version and files. It returns "" when
 // nothing waits. A held change is left out, so a secret never reaches the repository.
 func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
+	var items, edited []string // what isn't held, and the edits among it
+	for _, p := range pending {
+		if !p.Held {
+			items = append(items, p.Item)
+			if p.Origin != "found" {
+				edited = append(edited, p.Item)
+			}
+		}
+	}
 	commit, err := d.commitOn(head, "waiting changes", machineSignature, func(ix *index) error {
+		var found []*pendingItem
 		for i := range pending {
 			p := &pending[i]
-			if p.Held {
+			switch {
+			case p.Held:
 				p.Comparison = ""
 				p.Version = d.heldVersion(*p)
-				continue
+			case p.Origin == "found":
+				found = append(found, p)
 			}
-			var err error
-			if p.Origin == "found" {
-				err = ix.addFolder(p)
-			} else {
-				err = ix.addItem(p.Item)
-			}
-			if err != nil {
-				return fmt.Errorf("couldn't record %s: %w", p.Item, err)
-			}
+		}
+		if err := ix.addFound(found); err != nil {
+			return err
+		}
+		if err := ix.addItems(edited); err != nil {
+			return fmt.Errorf("couldn't record the edits on this machine: %w", err)
 		}
 		return nil
 	})
@@ -637,9 +706,13 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	if commit == "" {
 		// A queued Keep still needs to match the machine's exact copy.
 		var snapshot string
+		versions, err := d.versionsOf(head, items)
+		if err != nil {
+			return "", err
+		}
 		for i, p := range pending {
 			if !p.Held && p.Origin == "found" {
-				pending[i].Version = d.itemVersion(head, p.Item)
+				pending[i].Version = versions[p.Item]
 				if p.Incomplete {
 					// The files match, but a skipped entry keeps this offer open for review.
 					snapshot = head
@@ -650,13 +723,11 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	}
 	// The check that counts is on the exact bytes about to be uploaded. A file can change
 	// after the first look, and the first look skips large files.
+	changed, reasons := d.secretsIn(head, commit, items)
 	heldMore := false
 	for index := range pending {
 		p := &pending[index]
-		if p.Held {
-			continue
-		}
-		if reason := d.secretIn(head, commit, p.Item); reason != "" {
+		if reason := reasons[p.Item]; reason != "" {
 			p.Held, heldMore = true, true
 			for at := range p.Checks {
 				if p.Checks[at].Name == "secrets" {
@@ -668,7 +739,7 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	if heldMore {
 		return d.snapshot(head, pending)
 	}
-	versions, err := d.itemVersions(commit)
+	versions, err := d.versionsOf(commit, items)
 	if err != nil {
 		return "", err
 	}
@@ -682,7 +753,10 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 			p.Version = "deleted"
 		}
 		if p.Origin == "found" {
-			p.Files, _ = d.diffFiles(head, commit, p.Item)
+			p.Files = []api.FileChange{}
+			for _, file := range changed[p.Item] {
+				p.Files = append(p.Files, file.FileChange)
+			}
 		}
 	}
 	return commit, nil
@@ -715,90 +789,122 @@ func (d *Hangar) secretWarning(reason string) string {
 	return reason + ". Remove the possible secret on " + d.id.Name + " before sharing this file."
 }
 
-// secretIn checks what commit changes in item against head, reading the committed bytes.
-func (d *Hangar) secretIn(head, commit, item string) string {
+// secretsIn lists the files commit changes in each item against head, and checks the
+// committed bytes. It returns a reason for each item that has to be held.
+func (d *Hangar) secretsIn(head, commit string, items []string) (changed map[string][]fileDiff, reasons map[string]string) {
 	// What can't be read can't be called clean, so every failure here holds the item.
 	unreadable := " couldn't be checked for secrets. Check that Hangar can read it on " + d.id.Name + "."
-	changed, err := d.diffFiles(head, commit, item)
+	changed, reasons = map[string][]fileDiff{}, map[string]string{}
+	wanted := map[string]bool{}
+	for _, item := range items {
+		wanted[item] = true
+	}
+	files, err := d.diffFiles(head, commit)
 	if err != nil {
-		return item + unreadable
-	}
-	if len(changed) == 0 {
-		return ""
-	}
-	listing, err := d.repo.Tree(commit, item)
-	if err != nil {
-		return item + unreadable
-	}
-	files := make(map[string]gitx.Entry, len(listing))
-	for _, e := range listing {
-		if e.Mode != "160000" {
-			files[e.Path] = e
+		for _, item := range items {
+			reasons[item] = item + unreadable
 		}
+		return changed, reasons
 	}
-	// Check the same blobs Git listed. Bound each batch by the size we
-	// already allow for one file, even for a skill with many large assets.
-	var paths, ids []string
-	check := func() string {
-		blobs, err := d.repo.Blobs(ids)
-		if err != nil {
-			return paths[0] + unreadable
+	var ids []string
+	for _, file := range files {
+		for _, item := range itemsAbove(wanted, file.Path) {
+			changed[item] = append(changed[item], file)
 		}
-		for i, path := range paths {
-			content, ok := blobs[ids[i]]
-			if !ok || len(content) != files[path].Size {
-				return path + unreadable
+		ids = append(ids, file.oid)
+	}
+	sizes := d.repo.Sizes(ids)
+
+	type blob struct {
+		item, path, oid string
+		size            int
+	}
+	var blobs []blob
+	// blocked says why an item's first file that can't be read holds it. The files before
+	// that one are still checked, because a secret in them is the reason to show.
+	blocked := map[string]string{}
+	for _, item := range items {
+		for _, file := range changed[item] {
+			size, known := sizes[file.oid]
+			switch {
+			case file.Status == "deleted":
+				continue
+			case file.mode == "120000":
+				blocked[item] = file.Path + " is a link. Replace it with a regular file on " + d.id.Name + " so Hangar can check it for secrets."
+			case !known: // a submodule, or an object git can't read
+				blocked[item] = file.Path + unreadable
+			case size > scanLimit:
+				blocked[item] = fmt.Sprintf("%s is too large to check for secrets. Reduce it to %d MiB or less on %s.", file.Path, scanLimit>>20, d.id.Name)
 			}
-			if reason := checks.Secret([]checks.File{{Path: path, Content: content}}); reason != "" {
-				return d.secretWarning(reason)
+			if blocked[item] != "" {
+				break
 			}
+			blobs = append(blobs, blob{item, file.Path, file.oid, size})
 		}
-		return ""
 	}
-	total := 0
-	for _, file := range changed {
-		if file.Status == "deleted" {
+	// Bound each batch by the size we already allow for one file. One object git can't read
+	// ends its whole batch, so from then on each item is read alone.
+	alone := false
+	for len(blobs) > 0 {
+		var ids []string
+		total := 0
+		for _, b := range blobs {
+			if total += b.size; total > scanLimit || alone && b.item != blobs[0].item {
+				break
+			}
+			ids = append(ids, b.oid)
+		}
+		batch := blobs[:len(ids)]
+		contents, err := d.repo.Blobs(ids)
+		if err != nil && batch[0].item != batch[len(batch)-1].item {
+			alone = true
 			continue
 		}
-		e, listed := files[file.Path]
-		if !listed {
-			return cmp.Or(check(), file.Path+unreadable)
-		}
-		if e.Mode == "120000" {
-			return cmp.Or(check(), file.Path+" is a link. Replace it with a regular file on "+d.id.Name+" so Hangar can check it for secrets.")
-		}
-		if e.Size > scanLimit {
-			return cmp.Or(check(), fmt.Sprintf("%s is too large to check for secrets. Reduce it to %d MiB or less on %s.", file.Path, scanLimit>>20, d.id.Name))
-		}
-		if total+e.Size > scanLimit {
-			if reason := check(); reason != "" {
-				return reason
+		for _, b := range batch {
+			if reasons[b.item] != "" {
+				continue
 			}
-			paths, ids, total = paths[:0], ids[:0], 0
+			if content, ok := contents[b.oid]; !ok || len(content) != b.size {
+				reasons[b.item] = b.path + unreadable
+			} else if reason := checks.Secret([]checks.File{{Path: b.path, Content: content}}); reason != "" {
+				reasons[b.item] = d.secretWarning(reason)
+			}
 		}
-		paths = append(paths, file.Path)
-		ids = append(ids, e.OID)
-		total += e.Size
+		blobs = blobs[len(batch):]
 	}
-	return check()
+	for item, reason := range blocked {
+		reasons[item] = cmp.Or(reasons[item], reason)
+	}
+	return changed, reasons
 }
 
-func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {
-	out, err := d.repo.Raw(gitx.Cmd{}, "diff", "--name-status", "-z", "--no-renames", from, to, "--", item)
+// fileDiff is a file that differs between two commits, with its mode and blob in the second.
+type fileDiff struct {
+	api.FileChange
+	mode, oid string
+}
+
+func (d *Hangar) diffFiles(from, to string, paths ...string) ([]fileDiff, error) {
+	args := []string{"diff", "--raw", "--no-abbrev", "-z", "--no-renames", from, to, "--"}
+	out, err := d.repo.Raw(gitx.Cmd{}, append(args, paths...)...)
 	if err != nil {
 		return nil, err
 	}
-	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
-	files := []api.FileChange{}
+	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	var files []fileDiff
 	for index := 0; index+1 < len(fields); index += 2 {
+		meta := strings.Fields(fields[index])
+		if len(meta) != 5 {
+			return nil, fmt.Errorf("couldn't read Git's change for %s", fields[index+1])
+		}
 		status := "modified"
-		switch string(fields[index]) {
+		switch meta[4] {
 		case "A":
 			status = "added"
 		case "D":
 			status = "deleted"
 		}
-		files = append(files, api.FileChange{Path: string(fields[index+1]), Status: status})
+		files = append(files, fileDiff{api.FileChange{Path: fields[index+1], Status: status}, meta[1], meta[3]})
 	}
 	return files, nil
 }
@@ -808,7 +914,7 @@ func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {
 // can tell this one is awake.
 func (d *Hangar) report(s survey, l *local) error {
 	state := s.State
-	state.SeenAt, state.Snapshot = time.Time{}, ""
+	state.SeenAt, state.Snapshot, state.OwnerOnly = time.Time{}, "", nil
 	// CLI syncs keep the running dashboard's address. Only that process
 	// listens for it. Starting a dashboard always creates a fresh address.
 	if d.live != nil {
@@ -844,7 +950,7 @@ func (d *Hangar) report(s survey, l *local) error {
 		updates[pendingRef(d.id.ID)] = s.Snapshot
 	}
 	if len(refspecs) > 0 {
-		if _, err := d.repo.Run(append([]string{"push", "--quiet", "origin"}, refspecs...)...); err != nil {
+		if err := d.push(append([]string{"origin"}, refspecs...)...); err != nil {
 			return err
 		}
 		for ref, value := range updates {

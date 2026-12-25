@@ -9,6 +9,10 @@ on:
       parts:
         type: string
         required: true
+      deal:
+        description: The order parts take the sync engine tests in, repeated until none are left
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -31,13 +35,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: cygpath -w /mingw64/bin >> "$GITHUB_PATH"
-      - name: Test the sync engine
-        if: matrix.part != 'other'
-        shell: bash
-        run: scripts/test-part.sh $(( ${{ matrix.part }} - 1 )) $(( ${{ strategy.job-total }} - 1 ))
       - name: Vet and test the other packages
         if: matrix.part == 'other'
         shell: bash
         run: |
           go vet ./...
           go list ./... | grep -v '/internal/hangar$' | xargs go test -count=1 -timeout 30m
+      - name: Test the sync engine
+        if: matrix.part != 'other' || contains(inputs.deal, 'other')
+        shell: bash
+        run: scripts/test-part.sh ${{ matrix.part }} ${{ strategy.job-total }} ${{ inputs.deal }}

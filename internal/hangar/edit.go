@@ -225,7 +225,7 @@ func (d *Hangar) RollbackAt(head, commit string) error {
 		if head != "" && head != base {
 			return "", errors.New("the library changed. Refresh History and review the change again")
 		}
-		full, err := d.rollbackTarget(commit)
+		full, err := d.CanRollBack(commit)
 		if err != nil {
 			return "", err
 		}
@@ -265,13 +265,9 @@ func (d *Hangar) RollbackAt(head, commit string) error {
 	})
 }
 
-// CanRollBack says why commit can't be rolled back, so the owner isn't asked first.
-func (d *Hangar) CanRollBack(commit string) error {
-	_, err := d.rollbackTarget(commit)
-	return err
-}
-
-func (d *Hangar) rollbackTarget(commit string) (string, error) {
+// CanRollBack returns commit's full id, or why it can't be rolled back, so the owner isn't
+// asked first. A name such as HEAD can mean a newer commit by the time they answer.
+func (d *Hangar) CanRollBack(commit string) (string, error) {
 	full := d.rev(commit + "^{commit}")
 	if full == "" {
 		return "", fmt.Errorf("%s isn't a commit in the library", commit)
@@ -460,24 +456,29 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	// The skill is read from git's own records, not from checked out files. A link in the
 	// repository then can't lead the copy elsewhere on this machine, and sizes are known
 	// before anything is read.
-	src := gitx.Repo{Dir: temp}
-	rev := "HEAD"
-	if ref == "" {
-		_, err = (gitx.Repo{}).Run("clone", "--quiet", "--depth", "1", "--no-checkout", "--", repoURL, temp)
-	} else if _, err = src.Run("init", "--quiet", "--object-format="+format); err == nil {
-		// git clone --branch takes neither a commit nor a full ref, so a page link's ref is
-		// fetched, into a repository of the same object format as the one it comes from.
-		_, err = src.Run("fetch", "--quiet", "--depth", "1", "--", repoURL, ref)
-		rev = "FETCH_HEAD"
+	src := gitx.Repo{Dir: filepath.Join(temp, "partial"), NoFetch: true}
+	err = fetchCommit(src.Dir, repoURL, ref, format, "--filter=blob:none")
+	// Whatever stops the short way, except a server too slow for either, the whole commit
+	// is the other way to get the skill.
+	whole := func() error {
+		src.Dir = filepath.Join(temp, "whole")
+		return fetchCommit(src.Dir, repoURL, ref, format)
+	}
+	if err != nil && gitx.Code(err) != gitx.TimedOut {
+		err = whole()
 	}
 	if err != nil {
 		return "", fetchFailed(repoURL, err)
+	}
+	rev := "HEAD"
+	if ref != "" {
+		rev = "FETCH_HEAD"
 	}
 	commit, err := src.Run("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("%s at that link isn't a commit: %w", repoURL, err)
 	}
-	listing, err := src.Tree(commit, folder)
+	listing, err := src.TreeWithoutSizes(commit, folder)
 	if err != nil {
 		return "", fmt.Errorf("couldn't read %s: %w", repoURL, err)
 	}
@@ -490,7 +491,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	var inside []string
 	paths := importPaths{{"", foldImportName(sourceFile)}: sourceFile}
 	var pathErr error
-	hasSkill, total := false, 0
+	hasSkill := false
 	for _, entry := range listing {
 		file, mode := entry.Path, entry.Mode
 		if file == folder && mode == "160000" {
@@ -524,7 +525,6 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 			pathErr = missingSubmodule(rel)
 			continue
 		}
-		total += entry.Size
 		ids = append(ids, entry.OID)
 		entry.Path = rel
 		files = append(files, entry)
@@ -542,6 +542,26 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	}
 	if pathErr != nil {
 		return "", pathErr
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	sizes, total := src.Sizes(ids), 0
+	// A server without the filter has sent everything already.
+	if len(sizes) < len(ids) {
+		if err = fetchFiles(src.Dir, ids); err != nil && gitx.Code(err) != gitx.TimedOut {
+			err = whole()
+		}
+		if err != nil {
+			return "", fetchFailed(repoURL, err)
+		}
+		sizes = src.Sizes(ids)
+	}
+	for _, file := range files {
+		size, known := sizes[file.OID]
+		if !known {
+			return "", fmt.Errorf("couldn't read %s from %s", file.Path, repoURL)
+		}
+		total += size
 	}
 	if total > scanLimit {
 		return "", fmt.Errorf("that skill holds more than %d MiB of files, the most Agent Hangar copies", scanLimit>>20)
@@ -591,6 +611,41 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	}
 	_, err = d.sync()
 	return name, err
+}
+
+// importRemote is a name no owner's git settings are likely to hold settings for.
+const importRemote = "hangar-import"
+
+// fetchCommit fetches one commit into a new repository at dir. An empty ref is the default
+// branch.
+func fetchCommit(dir, repoURL, ref, format string, filter ...string) error {
+	git, fresh := gitx.Repo{Dir: dir}, gitx.Repo{}
+	if ref == "" {
+		args := append([]string{"clone", "--quiet", "--depth", "1", "--no-checkout", "--origin", importRemote}, filter...)
+		_, err := fresh.Run(append(args, "--", repoURL, dir)...)
+		return err
+	}
+	// git clone --branch takes neither a commit nor a full ref, so a page link's ref is
+	// fetched, into a repository of the same object format as the one it comes from.
+	if _, err := fresh.Run("init", "--quiet", "--object-format="+format, "--", dir); err != nil {
+		return err
+	}
+	if _, err := git.Run("remote", "add", "--", importRemote, repoURL); err != nil {
+		return err
+	}
+	args := append([]string{"fetch", "--quiet", "--depth", "1", "--no-tags"}, filter...)
+	_, err := git.Run(append(args, "--", importRemote, ref)...)
+	return err
+}
+
+// fetchFiles gets files by id in one trip, into a repository that has their commit.
+// --refetch stops git from telling the server it has the commit, and so all its files. A
+// check for submodules would fetch .gitmodules alone.
+func fetchFiles(dir string, ids []string) error {
+	_, err := gitx.Repo{Dir: dir}.RunWith(gitx.Cmd{Stdin: []byte(strings.Join(ids, "\n") + "\n")},
+		"fetch", "--quiet", "--refetch", "--recurse-submodules=no", "--no-auto-maintenance", "--no-tags",
+		"--no-write-fetch-head", "--filter=blob:none", "--stdin", importRemote)
+	return err
 }
 
 type importFile struct {
@@ -791,7 +846,8 @@ func findRef(repoURL, tree, refType string) (ref, folder, format string, err err
 		}
 		if len(name) > len(best) || (len(name) == len(best) && branch && !bestIsBranch) {
 			best, bestIsBranch = name, branch
-			ref, folder = full, strings.TrimPrefix(tree[len(name):], "/")
+			// The id saves git from asking the server again what the name points to.
+			ref, folder = id, strings.TrimPrefix(tree[len(name):], "/")
 		}
 	}
 	// Fetching the first part as it stands could find a branch where the page showed a tag.

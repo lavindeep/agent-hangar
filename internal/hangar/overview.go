@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -123,10 +124,21 @@ func invalidRequest(r request) bool {
 	}
 }
 
-// Read all item versions and skill entry points in one Git call.
-func (d *Hangar) itemVersions(commit string) (map[string]string, error) {
+// versionsOf reads the versions of items, and maybe of others, in one Git call.
+func (d *Hangar) versionsOf(commit string, items []string) (map[string]string, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if len(items) > maxNamed {
+		items = nil
+	}
+	return d.itemVersions(commit, items...)
+}
+
+// Read all item versions and skill entry points in one Git call. Naming items limits it to them.
+func (d *Hangar) itemVersions(commit string, items ...string) (map[string]string, error) {
 	versions := map[string]string{}
-	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-t", "-z", commit)
+	listing, err := d.repo.Raw(gitx.Cmd{}, append([]string{"ls-tree", "-r", "-t", "-z", commit, "--"}, items...)...)
 	for record := range bytes.SplitSeq(listing, []byte{0}) {
 		meta, path, ok := strings.Cut(string(record), "\t")
 		item := itemOf(path)
@@ -859,7 +871,8 @@ func inheritedInstructions(m manifest.Manifest, id string) *string {
 }
 
 func (d *Hangar) diff(from, to, path string) (api.Diff, error) {
-	args := []string{"diff", "--no-color", "--no-renames", "--no-ext-diff", "-U3", from, to}
+	args := []string{"diff", "--no-color", "--no-renames", "--no-ext-diff",
+		"--src-prefix=a/", "--dst-prefix=b/", "-U3", from, to}
 	if path != "" {
 		args = append(args, "--", path)
 	}
@@ -870,7 +883,14 @@ func (d *Hangar) diff(from, to, path string) (api.Diff, error) {
 	diff := api.Diff{Files: []api.DiffFile{}}
 	for _, section := range strings.Split("\n"+out, "\ndiff --git ")[1:] {
 		header, body, hasHunks := strings.Cut(section, "\n@@")
-		file := api.DiffFile{Status: "modified"}
+		// Without renames, the first line holds one name twice, as "a/name b/name". Git quotes
+		// a name with a quote, a backslash or a control character in it.
+		name, _, _ := strings.Cut(header, "\n")
+		name = name[len(name)/2+1:]
+		if unquoted, err := strconv.Unquote(name); err == nil {
+			name = unquoted
+		}
+		file := api.DiffFile{Status: "modified", Path: strings.TrimPrefix(name, "b/")}
 		for _, line := range strings.Split(header, "\n") {
 			switch {
 			case strings.HasPrefix(line, "new file mode"):
@@ -886,17 +906,6 @@ func (d *Hangar) diff(from, to, path string) (api.Diff, error) {
 				file.Mode = "-x"
 			case strings.HasPrefix(line, "Binary files"), strings.HasPrefix(line, "GIT binary patch"):
 				file.Binary = true
-			case strings.HasPrefix(line, "+++ b/"):
-				file.Path = strings.TrimPrefix(line, "+++ b/")
-			case strings.HasPrefix(line, "--- a/") && file.Path == "":
-				file.Path = strings.TrimPrefix(line, "--- a/")
-			}
-		}
-		if file.Path == "" {
-			// A binary or empty file has no --- or +++ line. Its path is in "a/x b/x".
-			first, _, _ := strings.Cut(header, "\n")
-			if _, after, found := strings.Cut(first, " b/"); found {
-				file.Path = after
 			}
 		}
 		if hasHunks {

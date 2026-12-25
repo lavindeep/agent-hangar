@@ -611,7 +611,6 @@ func (d *Hangar) unread(l local) (map[string][]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	head := d.head()
 	checked := map[string]bool{}
 	for _, entry := range edits {
 		item := itemOf(entry.Path)
@@ -621,7 +620,7 @@ func (d *Hangar) unread(l local) (map[string][]string, error) {
 		checked[item] = true
 		imported := false
 		if record, err := place.ReadRegularFile(filepath.Join(d.libraryPath(item), sourceFile)); err == nil && strings.HasPrefix(item, "skills/") {
-			accepted, _ := d.show(head, item+"/"+sourceFile)
+			accepted, _ := d.show("HEAD", item+"/"+sourceFile)
 			imported = !bytes.Equal(record, accepted)
 		}
 		if seen, known := l.Seen[item]; known && seen.Base == "" && seen.Origin != "found" || imported {

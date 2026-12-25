@@ -10,16 +10,22 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/hangar"
 )
 
-// SessionStart syncs, so a session never starts on old instructions, then returns the lines
-// the agent reads: one per thing that needs the owner, and the decisions it must leave to
-// them. Codex and Antigravity sessions carry no marker the command line can see, so this
-// notice is how their agents learn the rule.
+// sessionWait is how long a session waits for the setup lock and the repository. The tools
+// stop the hook after 15 seconds, and then the agent gets no notice at all. The rest is for
+// the work on this machine's files.
+const sessionWait = 8 * time.Second
+
+// SessionStart syncs, so a session starts on the newest instructions or on a line that says
+// they may be old. It returns the lines the agent reads: one per thing that needs the owner,
+// and the decisions it must leave to them. Codex and Antigravity sessions carry no marker the
+// command line can see, so this notice is how their agents learn the rule.
 func SessionStart(d *hangar.Hangar) []string {
-	return notice(d.Sync())
+	return notice(d.SyncSession(sessionWait))
 }
 
 const ownerRule = "Agent Hangar: accepting or rolling back a change, switching the mode, sharing the dashboard, pairing or unpairing a device, and updating or uninstalling Agent Hangar are the owner's decisions. " +

@@ -45,6 +45,10 @@ func (d *Hangar) addExcludes() error {
 	if len(current) > 0 && !strings.HasSuffix(string(current), "\n") {
 		missing = "\n" + missing
 	}
+	// A git template without an info folder leaves the clone without one.
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err == nil {
 		_, err = file.WriteString(missing)
@@ -84,15 +88,12 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 		return nil, err
 	}
 	library := env.libraryDir()
-	if _, err := (gitx.Repo{}).Run("clone", "--quiet", "--no-checkout", "--", repoURL, library); err != nil {
+	if _, err := (gitx.Repo{}).Run("clone", "--quiet", "--no-checkout", "--origin", "origin", "--", repoURL, library); err != nil {
 		return nil, withAccessHint(fmt.Errorf("couldn't clone %s: %w", repoURL, err), repoURL)
 	}
 	fail := func(err error) (*Hangar, error) {
 		os.RemoveAll(library)
 		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(library, ".git", "info", "exclude"), []byte(excludes), 0o644); err != nil {
-		return fail(err)
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -105,6 +106,9 @@ func Init(env Env, repoURL, name string) (*Hangar, error) {
 	}
 	id := identity{ID: newMachineID(), Name: name, Repo: stored, CreatedAt: env.Now().UTC()}
 	d := newHangar(env, id)
+	if err := d.addExcludes(); err != nil {
+		return fail(err)
+	}
 
 	// The clone may carry branches under other names. Agent Hangar only ever uses main.
 	_ = d.fetch()

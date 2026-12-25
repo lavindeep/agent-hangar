@@ -67,6 +67,8 @@ jobs:
     with:
       os: macos-latest
       parts: '["other", 1, 2]'
+      # The job for the other packages finishes early, so it takes a quarter of these.
+      deal: 1 2 other 1 2 other 1 2
 
   windows:
     needs: paths
@@ -75,6 +77,7 @@ jobs:
     with:
       os: windows-latest
       parts: '["other", 1, 2, 3, 4, 5, 6]'
+      deal: 1 2 3 4 5 6
 
   # Keep the required check names stable as the number of parts changes.
   mac-result:

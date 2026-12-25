@@ -3,6 +3,7 @@ package hangar
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -187,12 +188,25 @@ func (d *Hangar) show(commit, path string) ([]byte, bool) {
 
 // fetch brings main and every machine's refs up to date.
 func (d *Hangar) fetch() error {
-	return d.fetchContext(nil)
+	return d.fetchContext(d.network)
 }
 
 func (d *Hangar) fetchContext(ctx context.Context) error {
 	_, err := d.repo.RunWith(gitx.Cmd{Context: ctx}, "fetch", "--prune", "--quiet", "origin",
 		"+refs/heads/main:"+originRef, "+refs/hangar/*:refs/hangar/*")
+	return d.outOfTime(err)
+}
+
+func (d *Hangar) push(args ...string) error {
+	_, err := d.repo.RunWith(gitx.Cmd{Context: d.network}, append([]string{"push", "--quiet"}, args...)...)
+	return d.outOfTime(err)
+}
+
+// outOfTime words an error the owner reads when a session start stops waiting.
+func (d *Hangar) outOfTime(err error) error {
+	if d.network != nil && errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("it didn't answer in the time a session start waits")
+	}
 	return err
 }
 
@@ -466,29 +480,43 @@ func (d *Hangar) advance(to string, l *local) error {
 			checkout = append(checkout, path)
 		}
 	}
+	// remaining holds every path in the new library. A path outside every item has no name
+	// here and is never saved.
+	remaining := map[string]bool{"": true}
+	if len(remove) > 0 {
+		// The folders count too, because an item's file can become a folder.
+		names, err := d.repo.TreeNames("-r", "-t", to)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			remaining[name] = true
+		}
+	}
 	// An item the library deleted keeps all of its files while one of them has an edit
 	// here, so the edit waits as the whole item and not as a broken part of it.
 	remove = slices.DeleteFunc(remove, func(path string) bool {
 		item := itemOf(path)
-		return keptItems[item] && d.rev(to+":"+item) == ""
+		return keptItems[item] && !remaining[item]
 	})
 	// A tool that reads an item the library dropped, such as by rolling back its add, loses
 	// it now. Its copy goes to backup.zip first, as a discarded one does.
-	saved := map[string]bool{}
+	var links []string
+	checked, linkedItem := map[string]bool{}, map[string]string{}
 	for _, path := range remove {
 		item := itemOf(path)
-		if saved[item] || d.rev(to+":"+item) != "" {
+		if checked[item] || remaining[item] {
 			continue
 		}
-		saved[item] = true
+		checked[item] = true
 		for _, dest := range d.destinations(item, *l) {
-			if d.placer.Inspect(dest, d.libraryPath(item)) != place.Linked {
-				continue
-			}
-			if err := d.placer.SaveLinked(dest); err != nil {
-				return fmt.Errorf("the library no longer has %s, and %s couldn't be backed up before it goes: %w", item, d.placer.Show(dest), err)
+			if d.placer.Inspect(dest, d.libraryPath(item)) == place.Linked {
+				links, linkedItem[dest] = append(links, dest), item
 			}
 		}
+	}
+	if dest, err := d.placer.SaveLinked(links); err != nil {
+		return fmt.Errorf("the library no longer has %s, and %s couldn't be backed up before it goes: %w", linkedItem[dest], d.placer.Show(dest), err)
 	}
 	// On a disk that ignores case, a library file or item whose name differs only by case
 	// from one that waits here is the same file, and the library's would land over it.
@@ -694,41 +722,105 @@ func (ix *index) run(stdin []byte, args ...string) (string, error) {
 	return ix.d.repo.RunWith(ix.cmd(stdin), args...)
 }
 
-// addItem records item as it is in the clone. git add -A would leave out the files an ignore
-// rule hides, and fail when a rule hides the whole item.
-func (ix *index) addItem(item string) error {
-	if tracked, err := ix.run(nil, "ls-files", "--", item); err != nil {
-		return err
-	} else if tracked != "" {
-		if _, err := ix.run(nil, "add", "-u", "--", item); err != nil {
-			return err
-		}
+// onPaths runs a git command on paths, which go through stdin because Windows limits the
+// length of a command line.
+func (ix *index) onPaths(paths []string, args ...string) error {
+	if len(paths) == 0 {
+		return nil
 	}
-	files, err := ix.d.untracked(ix.cmd(nil), item)
-	if err != nil || len(files) == 0 {
-		return err
-	}
-	_, err = ix.run([]byte(strings.Join(files, "\x00")), "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul")
+	_, err := ix.run([]byte(strings.Join(paths, "\x00")), append(args, "--pathspec-from-file=-", "--pathspec-file-nul")...)
 	return err
 }
 
-// drop removes everything at or under path.
-func (ix *index) drop(path string) error {
-	_, err := ix.run(nil, "rm", "--cached", "-r", "-q", "-f", "--ignore-unmatch", "--", path)
-	return err
+// maxNamed is how many items a git command names in its arguments, so git reads only those.
+// For more, it lists the whole library, because Windows limits a command line's length.
+const maxNamed = 100
+
+// itemsAbove returns the items that path is, or is inside, as git matches a path to them.
+// There can be two: agents/a.md, once it is a folder, and agents/a.md/b.md.
+func itemsAbove(items map[string]bool, path string) []string {
+	var above []string
+	for at := path; at != "."; at = pathpkg.Dir(at) {
+		if items[at] {
+			above = append(above, at)
+		}
+	}
+	return above
+}
+
+// addItems records items as they are in the clone. git add -A would leave out the files an
+// ignore rule hides, and fail when a rule hides a whole item.
+func (ix *index) addItems(items []string) error {
+	if len(items) == 0 {
+		return nil
+	}
+	listing, err := ix.d.repo.Raw(ix.cmd(nil), "ls-files", "-z")
+	if err != nil {
+		return err
+	}
+	wanted, tracked := map[string]bool{}, map[string]bool{}
+	// Ignore rules count everywhere but in skills/, so its items are listed by themselves.
+	var skills, others []string
+	for _, item := range items {
+		wanted[item] = true
+		if strings.HasPrefix(item, "skills/") {
+			skills = append(skills, item)
+		} else {
+			others = append(others, item)
+		}
+	}
+	for path := range strings.SplitSeq(string(listing), "\x00") {
+		for _, item := range itemsAbove(wanted, path) {
+			tracked[item] = true
+		}
+	}
+	if err := ix.onPaths(sortedKeys(tracked), "add", "-u"); err != nil {
+		return err
+	}
+	if len(skills) > maxNamed {
+		skills = []string{"skills"}
+	}
+	if len(others) > maxNamed {
+		others = []string{"instructions", "agents", "settings", "hangar.toml"}
+	}
+	var untracked []string
+	for _, paths := range [][]string{skills, others} {
+		if len(paths) == 0 {
+			continue
+		}
+		files, err := ix.d.untracked(ix.cmd(nil), paths...)
+		if err != nil {
+			return err
+		}
+		untracked = append(untracked, files...)
+	}
+	untracked = slices.DeleteFunc(untracked, func(path string) bool { return len(itemsAbove(wanted, path)) == 0 })
+	return ix.onPaths(untracked, "add", "-f")
+}
+
+// drop removes everything at or under paths.
+func (ix *index) drop(paths ...string) error {
+	return ix.onPaths(paths, "rm", "--cached", "-r", "-q", "-f", "--ignore-unmatch")
+}
+
+func (d *Hangar) storeBlob(content []byte) (string, error) {
+	return d.repo.RunWith(gitx.Cmd{Stdin: content}, "hash-object", "-w", "--stdin")
+}
+
+func fileMode(executable bool) string {
+	if executable {
+		return "100755"
+	}
+	return "100644"
 }
 
 // put writes one file's content at path.
 func (ix *index) put(path string, content []byte, executable bool) error {
-	oid, err := ix.d.repo.RunWith(gitx.Cmd{Stdin: content}, "hash-object", "-w", "--stdin")
+	oid, err := ix.d.storeBlob(content)
 	if err != nil {
 		return err
 	}
-	mode := "100644"
-	if executable {
-		mode = "100755"
-	}
-	_, err = ix.run(nil, "update-index", "--add", "--cacheinfo", mode+","+oid+","+path)
+	_, err = ix.run(nil, "update-index", "--add", "--cacheinfo", fileMode(executable)+","+oid+","+path)
 	return err
 }
 
@@ -793,19 +885,107 @@ func (d *Hangar) snapshotComparison(source string, p pendingItem) string {
 	return hex.EncodeToString(comparison.Sum(nil))
 }
 
-// addFolder writes a real file or folder from outside the clone at item.
-func (ix *index) addFolder(p *pendingItem) error {
+// foundFile is one file of a found item: its library path, and the content read from source.
+type foundFile struct {
+	path, source string
+	content      []byte
+	executable   bool
+}
+
+// quotePath keeps a path with a line break on one line of git's stdin.
+var quotePath = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`)
+
+// storeFiles stores the content already read from files and returns the blob ids. One git
+// process reads the files again. Where its id differs, the file has changed since, and where
+// it gave none, it couldn't open that file or one before it. Git then gets the content.
+func (d *Hangar) storeFiles(files []foundFile) ([]string, error) {
+	var paths strings.Builder
+	for _, f := range files {
+		paths.WriteString(`"` + quotePath.Replace(f.source) + "\"\n")
+	}
+	out, _ := d.repo.RunWith(gitx.Cmd{Stdin: []byte(paths.String())}, "hash-object", "-w", "--no-filters", "--stdin-paths")
+	ids := append(strings.Fields(out), make([]string, len(files))...)[:len(files)]
+	for i, f := range files {
+		if isBlob(ids[i], f.content) {
+			continue
+		}
+		id, err := d.storeBlob(f.content)
+		if err != nil {
+			return nil, fmt.Errorf("couldn't store %s: %w", f.path, err)
+		}
+		ids[i] = id
+	}
+	return ids, nil
+}
+
+// isBlob says whether id is the one git gives content, in a SHA-1 or a SHA-256 repository.
+func isBlob(id string, content []byte) bool {
+	hash := sha1.New()
+	if len(id) == sha256.Size*2 {
+		hash = sha256.New()
+	}
+	fmt.Fprintf(hash, "blob %d\x00", len(content))
+	hash.Write(content)
+	return hex.EncodeToString(hash.Sum(nil)) == id
+}
+
+// addFound writes the real files and folders of found items, from outside the clone. It
+// holds at most scanLimit of their content at a time, or one larger file.
+func (ix *index) addFound(found []*pendingItem) error {
+	if len(found) == 0 {
+		return nil
+	}
+	items := make([]string, len(found))
+	for i, p := range found {
+		items[i] = p.Item
+	}
+	if err := ix.drop(items...); err != nil {
+		return err
+	}
+	var entries bytes.Buffer
+	var batch []foundFile
+	size := 0
+	store := func() error {
+		ids, err := ix.d.storeFiles(batch)
+		if err != nil {
+			return err
+		}
+		for i, f := range batch {
+			fmt.Fprintf(&entries, "%s %s\t%s\x00", fileMode(f.executable), ids[i], f.path)
+		}
+		batch, size = nil, 0
+		return nil
+	}
+	for _, p := range found {
+		if err := ix.d.readFound(p, func(f foundFile) error {
+			if size+len(f.content) > scanLimit {
+				if err := store(); err != nil {
+					return err
+				}
+			}
+			batch, size = append(batch, f), size+len(f.content)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("couldn't record %s: %w", p.Item, err)
+		}
+	}
+	if err := store(); err != nil || entries.Len() == 0 {
+		return err
+	}
+	_, err := ix.run(entries.Bytes(), "update-index", "-z", "--index-info")
+	return err
+}
+
+// readFound passes each file of a found item to add, and notes what the snapshot compares.
+func (d *Hangar) readFound(p *pendingItem, add func(foundFile) error) error {
 	source, item := p.source, p.Item
 	p.Incomplete, p.Comparison, p.Skipped = false, "", ""
 	skipped := sha256.New()
 	// Hash the same bytes the snapshot uses, without reading the files a second time.
 	comparison := sha256.New()
-	put := func(name string, content []byte, executable bool) error {
-		compareFile(comparison, name, executable, content)
-		return ix.put(name, content, executable)
-	}
-	if err := ix.drop(item); err != nil {
-		return err
+	put := func(f foundFile) error {
+		compareFile(comparison, f.path, f.executable, f.content)
+		return add(f)
 	}
 	info, err := os.Stat(source)
 	if err != nil {
@@ -816,8 +996,8 @@ func (ix *index) addFolder(p *pendingItem) error {
 		if err != nil {
 			return err
 		}
-		executable := ix.d.env.OS != "windows" && info.Mode()&0o100 != 0
-		if err := put(item, content, executable); err != nil {
+		executable := d.env.OS != "windows" && info.Mode()&0o100 != 0
+		if err := put(foundFile{item, source, content, executable}); err != nil {
 			return err
 		}
 	} else if err := filepath.WalkDir(source, func(path string, entry os.DirEntry, err error) error {
@@ -856,8 +1036,8 @@ func (ix *index) addFolder(p *pendingItem) error {
 		}
 		rel, _ := filepath.Rel(source, path)
 		info, _ := entry.Info()
-		executable := info != nil && info.Mode()&0o111 != 0 && ix.d.env.OS != "windows"
-		return put(item+"/"+filepath.ToSlash(rel), content, executable)
+		executable := info != nil && info.Mode()&0o111 != 0 && d.env.OS != "windows"
+		return put(foundFile{item + "/" + filepath.ToSlash(rel), path, content, executable})
 	}); err != nil {
 		return err
 	}
@@ -920,6 +1100,7 @@ func (d *Hangar) fileCommit(name string, content []byte) (string, error) {
 }
 
 var errMoved = errors.New("the library changed while Agent Hangar was working")
+var errModeChanged = errors.New("the mode changed")
 var errApplying = errors.New("the library took it, but this machine couldn't catch up yet")
 
 // publish builds a commit on top of the newest accepted commit and pushes it to main.
@@ -938,7 +1119,7 @@ func (d *Hangar) publish(l *local, build func(base string) (string, error)) erro
 		if err != nil || commit == "" {
 			return err
 		}
-		_, err = d.repo.Run("push", "--quiet", "origin", commit+":"+mainRef)
+		err = d.push("origin", commit+":"+mainRef)
 		if err == nil {
 			if _, err := d.repo.Run("update-ref", originRef, commit); err != nil {
 				return fmt.Errorf("%w: %w", errApplying, err)
@@ -948,7 +1129,10 @@ func (d *Hangar) publish(l *local, build func(base string) (string, error)) erro
 			}
 			return nil
 		}
-		if !strings.Contains(err.Error(), "rejected") && !strings.Contains(err.Error(), "fetch first") && !strings.Contains(err.Error(), "non-fast-forward") {
+		// Try again only if another machine pushed first. A rule on the repository also rejects
+		// a push, and trying again can't help there.
+		var exit *gitx.ExitError
+		if !errors.As(err, &exit) || !strings.Contains(exit.Stderr, "rejected]") || d.fetch() != nil || d.rev(originRef) == base {
 			return fmt.Errorf("couldn't push to the repository, so nothing was changed: %w", err)
 		}
 	}

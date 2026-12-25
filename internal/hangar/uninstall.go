@@ -152,11 +152,13 @@ func (d *Hangar) uninstall(l local, unreachable bool) ([]string, error) {
 	if len(problems) > 0 {
 		return problems, nil
 	}
-	// The backup sees only the files on disk. A stash, or a version staged with git add, can
-	// hold more, so the clone is kept whole unless git confirms there is neither.
+	// The backup sees only the files on disk. A stash, a version staged with git add, or a
+	// commit the repository never got can hold more, so the clone is kept whole unless git
+	// confirms there is none.
 	_, stashErr := d.repo.Run("rev-parse", "--verify", "--quiet", "refs/stash")
 	_, stagedErr := d.stagedDiff("--quiet")
-	if gitx.Code(stashErr) != 1 || stagedErr != nil {
+	unpushed, unpushedErr := d.repo.Run("rev-list", "--max-count=1", "HEAD", "--branches", "--tags", "--not", originRef)
+	if gitx.Code(stashErr) != 1 || stagedErr != nil || unpushed != "" || unpushedErr != nil {
 		return keep()
 	}
 	edits, err := d.localEdits()

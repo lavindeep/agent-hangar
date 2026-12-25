@@ -439,6 +439,7 @@ func (d *Hangar) finishMove(m move, l *local, advanced bool) error {
 	}
 	stage := filepath.Join(".git", moveStage)
 	pending, started, planned := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	restores := map[string]bool{} // files this move puts where there were none
 	edited, whole := map[string]bool{}, map[string]bool{}
 	installed := map[string]bool{}
 	for i := range m.Files {
@@ -453,7 +454,7 @@ func (d *Hangar) finishMove(m move, l *local, advanced bool) error {
 		if len(file.Members) != 0 {
 			pending[item] = true
 			for _, child := range file.Members {
-				planned[string(child)] = true
+				planned[string(child)], restores[string(child)] = true, true
 			}
 			// Only the atomic publication consumes the whole staged folder.
 			if _, err := root.Lstat(file.staged); errors.Is(err, fs.ErrNotExist) {
@@ -470,7 +471,7 @@ func (d *Hangar) finishMove(m move, l *local, advanced bool) error {
 			}
 			continue
 		}
-		planned[path] = true
+		planned[path], restores[path] = true, !file.Remove && file.Before == ""
 		if _, err := root.Lstat(file.parked); err == nil {
 			started[item] = true
 			file.done = file.Remove
@@ -497,7 +498,8 @@ func (d *Hangar) finishMove(m move, l *local, advanced bool) error {
 		}
 	}
 	// A note added even after the last removal must keep the skill whole.
-	// A new local skill or a deleted folder must stay as the owner left it.
+	// A new local skill or a deleted folder must stay as the owner left it, unless this
+	// move brings the skill back, such as after its deletion was rolled back.
 	if !advanced && len(pending) != 0 {
 		edits, err := d.localEdits()
 		if err != nil {
@@ -514,7 +516,7 @@ func (d *Hangar) finishMove(m move, l *local, advanced bool) error {
 			if whole[item] {
 				continue
 			}
-			if edit.Path == item+"/SKILL.md" && edit.Status == "deleted" && !removingSkill(m.Files, item) {
+			if edit.Path == item+"/SKILL.md" && edit.Status == "deleted" && !restores[edit.Path] && !removingSkill(m.Files, item) {
 				_, err := root.Lstat(filepath.FromSlash(item))
 				whole[item] = errors.Is(err, fs.ErrNotExist)
 			} else if _, known := l.Seen[item]; !known && !started[item] && d.rev(m.From+":"+item) == "" {

@@ -436,13 +436,6 @@ func commonFolder(files map[string][]byte) string {
 // clone, records the commit it was copied at, and leaves it waiting for review. link is a
 // repository address, optionally a GitHub page address that points at a folder in it.
 func (d *Hangar) ImportLink(link string) (string, error) {
-	// With one of these set, git would write the import's remote and partial clone settings
-	// into that other repository.
-	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"} {
-		if _, set := os.LookupEnv(name); set {
-			return "", fmt.Errorf("%s is set, which points git at another repository. Unset it, then import the skill again", name)
-		}
-	}
 	repoURL, tree, refType, folder, err := parseLink(link)
 	if err != nil {
 		return "", err

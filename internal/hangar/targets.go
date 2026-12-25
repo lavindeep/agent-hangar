@@ -397,7 +397,7 @@ func (d *Hangar) apply(lib accepted, l local) applyResult {
 			if queuedKeeps == nil {
 				queuedKeeps = map[string]bool{}
 				for _, req := range d.readRequests(d.id.ID) {
-					queuedKeeps[req.Item] = req.Action == "keep-local"
+					queuedKeeps[req.Item] = req.Action == "keep-local" && !l.finished(req)
 				}
 			}
 			if !queuedKeeps[item] {

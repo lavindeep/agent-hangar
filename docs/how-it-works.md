@@ -32,7 +32,7 @@ Run `hangar status` to find the library folder. Its parent holds the machine's r
 | `library/` | This machine's Git clone, including edits waiting for review |
 | `backup.zip` | [Backups](./guide.md#recover-a-file) of local files, settings, and discarded edits, including staged Git changes |
 | `machine.json` | The machine's ID, name, library address, and setup date |
-| `local.json` | Extra tool folders, choices to keep files local, and the versions and times used to track edits |
+| `local.json` | Extra tool folders, choices to keep files local, decisions already carried out for other machines, and the versions and times used to track edits |
 | `state.json` | The last report of this machine's tools, problems, and pending changes |
 | `listed.json` | The numbered list saved by `hangar changes` |
 | `config.json` | The dashboard port if you set one, plus any sharing and pairing records |

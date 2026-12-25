@@ -36,7 +36,7 @@ var secretPatterns = []secretPattern{
 	{"a Slack token", regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)},
 	{"a Tailscale key", regexp.MustCompile(`\btskey-[a-z]+-[A-Za-z0-9-]{16,}`)},
 	{"a Stripe key", regexp.MustCompile(`\b[rs]k_live_[A-Za-z0-9]{20,}`)},
-	{"a password or token assignment", regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["'][A-Za-z0-9+/_\-]{24,}["']`)},
+	{"a password or token assignment", regexp.MustCompile(`(?i)(?:\b|_)(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["'][A-Za-z0-9+/_\-]{24,}["']`)},
 }
 
 // privateKey is a private key's first line followed by key material, so a document that

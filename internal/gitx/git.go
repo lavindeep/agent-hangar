@@ -9,9 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -76,6 +79,30 @@ func (r Repo) tree(ref, path string, flags ...string) ([]Entry, error) {
 		files = append(files, Entry{name, fields[2], fields[0], size})
 	}
 	return files, nil
+}
+
+// On macOS, /usr/bin/git is Apple's launcher. It finds the selected developer tools again on
+// every call, which takes longer than git itself does. Ask for the real git once instead.
+var appleGit = sync.OnceValue(func() string {
+	out, err := exec.Command("/usr/bin/xcrun", "--find", "git").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+})
+
+func program() string {
+	if runtime.GOOS != "darwin" {
+		return "git"
+	}
+	if path, err := exec.LookPath("git"); err != nil || path != "/usr/bin/git" {
+		return "git"
+	}
+	// An Xcode update can move git while the background program runs.
+	if _, err := os.Stat(appleGit()); err != nil {
+		return "git"
+	}
+	return appleGit()
 }
 
 // Cmd supplies options for a git invocation.
@@ -154,9 +181,19 @@ func (r Repo) RunWith(c Cmd, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), err
 }
 
+// timeout is a variable so that a test can shorten it.
+var timeout = 2 * time.Minute
+
+// repositoryVariables point git at a repository, an index or files other than the ones in
+// Dir. A Git hook, git rebase --exec or a dotfiles setup can pass them on, and a sync would
+// then read, change or push the wrong repository. Only the ones set in Cmd.Env count.
+var repositoryVariables = []string{
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX",
+	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_NAMESPACE", "GIT_CONFIG",
+}
+
 // Raw runs git and returns stdout untouched, for blobs and NUL-separated lists.
 func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
-	const timeout = 2 * time.Minute
 	parent := c.Context
 	if parent == nil {
 		parent = context.Background()
@@ -172,16 +209,10 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	// An empty GIT_ASKPASS also stops git from falling back to core.askPass and SSH_ASKPASS.
 	// Every path names a file or folder. A pattern like draft[1].md would also match draft1.md.
 	full = append([]string{"--literal-pathspecs", "-c", "core.autocrlf=false", "-c", "core.quotePath=false"}, full...)
-	cmd := exec.CommandContext(ctx, "git", full...)
-	if c.Context != nil {
-		// An ssh helper can keep the output pipes open after git stops.
-		cmd.WaitDelay = time.Second
-	}
-	// A Git hook or another checkout can supply its own index. Only
-	// Hangar's explicit private indexes belong in library operations.
+	cmd := exec.CommandContext(ctx, program(), full...)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return strings.EqualFold(key, "GIT_INDEX_FILE")
+		return slices.Contains(repositoryVariables, strings.ToUpper(key))
 	})
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never",
 		"GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "LC_ALL=C")
@@ -192,6 +223,20 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	cmd.Env = append(cmd.Env, c.Env...)
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
+	}
+	// An http or ssh helper on a silent connection keeps the output pipes open after git is
+	// stopped. The wait is short only then, because closing the pipes of a git that succeeded
+	// could cut its output short or report a finished push as failed.
+	deadline, _ := ctx.Deadline()
+	cmd.WaitDelay = max(time.Until(deadline), time.Second)
+	cmd.Cancel = func() error {
+		cmd.WaitDelay = time.Second
+		// A git that is asked to stop first removes its lock files, which would block every
+		// later fetch. Windows can only kill it. After WaitDelay, so does Go.
+		if cmd.Process.Signal(syscall.SIGTERM) == nil {
+			return nil
+		}
+		return cmd.Process.Kill()
 	}
 	hideWindow(cmd)
 	var stdout, stderr bytes.Buffer

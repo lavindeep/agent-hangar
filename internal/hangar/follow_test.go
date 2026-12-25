@@ -167,3 +167,59 @@ func TestTwoMachinesCannotAddTheSameSkillInDifferentCase(t *testing.T) {
 	a.accept(first)
 	testutil.ErrorContains(t, a.Accept([]string{second}, nil), "letter case")
 }
+
+func TestEditsAcceptedTogetherEachFollowTheirOwnRollback(t *testing.T) {
+	const agent = "---\nname: helper\ndescription: Helps.\n---\n"
+	a, b := newWorld(t).pair()
+	for _, name := range []string{"edited", "edited-again", "deleted", "deleted-kept"} {
+		a.edit("agents/"+name+".md", agent)
+		a.syncAndAccept("agents/" + name + ".md")
+	}
+	b.sync()
+
+	b.edit("agents/edited.md", agent+"From beta.\n")
+	b.edit("agents/edited-again.md", agent+"From beta.\n")
+	b.edit("agents/added.md", agent)
+	b.edit("agents/added-kept.md", agent)
+	b.must(os.Remove(b.libraryPath("agents/deleted.md")))
+	b.must(os.Remove(b.libraryPath("agents/deleted-kept.md")))
+	modes := runtime.GOOS != "windows"
+	if modes {
+		b.must(os.Chmod(b.libraryPath(reviewEntry), 0o755))
+	}
+	b.sync()
+	a.sync()
+	var ids []string
+	for id := range a.changes() {
+		ids = append(ids, id)
+	}
+	a.accept(ids...)
+
+	undo := map[string]bool{"agents/edited.md": true, "agents/edited-again.md": true, "agents/added.md": true, "agents/deleted.md": true, reviewDir: true}
+	for _, entry := range a.Overview().History[:len(ids)] {
+		if undo[entry.Items[0]] {
+			a.must(a.Rollback(entry.Commit))
+		}
+	}
+	// Beta hasn't synced since the accept, and edits one file again.
+	b.edit("agents/edited-again.md", agent+"Newer.\n")
+	b.sync()
+
+	for name, want := range map[string]string{
+		"edited": agent, "edited-again": agent + "Newer.\n", "added": "", "added-kept": agent, "deleted": agent, "deleted-kept": "",
+	} {
+		got, err := os.ReadFile(b.libraryPath("agents/" + name + ".md"))
+		if string(got) != want || (err != nil) != (want == "") {
+			t.Errorf("agents/%s.md is %q, %v, want %q", name, got, err, want)
+		}
+	}
+	if modes {
+		info, err := os.Stat(b.libraryPath(reviewEntry))
+		b.must(err)
+		testutil.Require(t, info.Mode()&0o111 == 0, "the rolled back chmod +x stayed: %v", info.Mode())
+	}
+	changes := b.changes()
+	if _, waiting := changes[b.changeID("agents/edited-again.md")]; !waiting || len(changes) != 1 {
+		t.Errorf("only beta's newer edit should wait, got %+v", changes)
+	}
+}

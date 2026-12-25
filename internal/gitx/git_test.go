@@ -86,13 +86,13 @@ func TestMacSkipsApplesGitLauncher(t *testing.T) {
 	}
 	// A Homebrew git earlier in PATH would hide the launcher.
 	t.Setenv("PATH", "/usr/bin:/bin")
-	path := program()
+	path := findAppleGit()
 	if !filepath.IsAbs(path) || path == "/usr/bin/git" {
-		t.Fatalf("git still runs through the launcher: %s", path)
+		t.Fatalf("git still runs through the launcher: %q", path)
 	}
 	want, err := exec.Command("/usr/bin/git", "version").Output()
 	testutil.NoError(t, err)
-	got, err := Repo{}.Raw(Cmd{}, "version")
+	got, err := exec.Command(path, "version").Output()
 	testutil.NoError(t, err)
 	testutil.Equal(t, string(got), string(want))
 }

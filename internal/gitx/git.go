@@ -67,7 +67,9 @@ func (r Repo) Tree(ref, path string) ([]Entry, error) {
 
 // On macOS, /usr/bin/git is Apple's launcher. It finds the selected developer tools again on
 // every call, which takes longer than git itself does. Ask for the real git once instead.
-var appleGit = sync.OnceValue(func() string {
+var appleGit = sync.OnceValue(findAppleGit)
+
+func findAppleGit() string {
 	if path, err := exec.LookPath("git"); err != nil || path != "/usr/bin/git" {
 		return ""
 	}
@@ -76,7 +78,7 @@ var appleGit = sync.OnceValue(func() string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
-})
+}
 
 func program() string {
 	if runtime.GOOS == "darwin" {

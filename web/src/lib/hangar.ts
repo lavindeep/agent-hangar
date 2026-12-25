@@ -1,6 +1,7 @@
-import { createContext, type ReactNode, use, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, type ReactNode, use, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type Api, unpaired } from "../api/client";
-import type { Overview } from "../api/types";
+import { kept, keepDiff } from "../api/kept";
+import type { Diff, Overview } from "../api/types";
 import type { Index, Report } from "./words";
 
 export interface Hangar extends Index {
@@ -150,6 +151,23 @@ export function useLoaded<T>(key: string, load: () => Promise<T>, refreshOn?: st
   }, [key, attempt, refreshOn]);
 
   return result?.key === key ? result.loaded : { status: "loading" };
+}
+
+/** Loads a diff whose key names fixed content, or shows it at once if this page had it open before. */
+export function useDiff(key: string, load: () => Promise<Diff>): Loaded<Diff> {
+  // Held for as long as the key is shown, because another diff can push this one out of the store.
+  const again = useMemo(() => {
+    const value = kept.get(key);
+    return value && { status: "ready" as const, value };
+  }, [key]);
+  const loaded = useLoaded(key, async () => {
+    if (again) return again.value;
+    const store = kept;
+    const diff = await load();
+    keepDiff(store, key, diff);
+    return diff;
+  });
+  return again ?? loaded;
 }
 
 export const tabs = ["changes", "library", "machines", "history", "settings"] as const;

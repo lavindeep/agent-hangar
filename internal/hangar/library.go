@@ -466,29 +466,43 @@ func (d *Hangar) advance(to string, l *local) error {
 			checkout = append(checkout, path)
 		}
 	}
+	// remaining holds every path in the new library. A path outside every item has no name
+	// here and is never saved.
+	remaining := map[string]bool{"": true}
+	if len(remove) > 0 {
+		// The folders count too, because an item's file can become a folder.
+		names, err := d.repo.TreeNames("-r", "-t", to)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			remaining[name] = true
+		}
+	}
 	// An item the library deleted keeps all of its files while one of them has an edit
 	// here, so the edit waits as the whole item and not as a broken part of it.
 	remove = slices.DeleteFunc(remove, func(path string) bool {
 		item := itemOf(path)
-		return keptItems[item] && d.rev(to+":"+item) == ""
+		return keptItems[item] && !remaining[item]
 	})
 	// A tool that reads an item the library dropped, such as by rolling back its add, loses
 	// it now. Its copy goes to backup.zip first, as a discarded one does.
-	saved := map[string]bool{}
+	var links []string
+	checked, linkedItem := map[string]bool{}, map[string]string{}
 	for _, path := range remove {
 		item := itemOf(path)
-		if saved[item] || d.rev(to+":"+item) != "" {
+		if checked[item] || remaining[item] {
 			continue
 		}
-		saved[item] = true
+		checked[item] = true
 		for _, dest := range d.destinations(item, *l) {
-			if d.placer.Inspect(dest, d.libraryPath(item)) != place.Linked {
-				continue
-			}
-			if err := d.placer.SaveLinked(dest); err != nil {
-				return fmt.Errorf("the library no longer has %s, and %s couldn't be backed up before it goes: %w", item, d.placer.Show(dest), err)
+			if d.placer.Inspect(dest, d.libraryPath(item)) == place.Linked {
+				links, linkedItem[dest] = append(links, dest), item
 			}
 		}
+	}
+	if dest, err := d.placer.SaveLinked(links); err != nil {
+		return fmt.Errorf("the library no longer has %s, and %s couldn't be backed up before it goes: %w", linkedItem[dest], d.placer.Show(dest), err)
 	}
 	// On a disk that ignores case, a library file or item whose name differs only by case
 	// from one that waits here is the same file, and the library's would land over it.

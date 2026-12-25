@@ -432,7 +432,8 @@ func freeName(name string, saved []*zip.File) string {
 }
 
 // A retry needs no new copy when a numbered backup already holds the same files.
-func holdsCopy(files []*zip.File, name string, want []savedEntry) bool {
+// A file that this write adds can't be read back yet, so added has its checksum.
+func holdsCopy(files []*zip.File, added map[*zip.File][sha256.Size]byte, name string, want []savedEntry) bool {
 	dir, _ := path.Split(name)
 	groups := map[string][]*zip.File{}
 	for _, file := range files {
@@ -450,6 +451,9 @@ func holdsCopy(files []*zip.File, name string, want []savedEntry) bool {
 		if slices.EqualFunc(group, want, func(item *zip.File, file savedEntry) bool {
 			if item.Name != base+file.suffix || item.Mode() != file.mode {
 				return false
+			}
+			if sum, ok := added[item]; ok {
+				return sum == file.sum
 			}
 			reader, err := item.Open()
 			if err != nil {
@@ -526,9 +530,26 @@ func Ignored(name string) bool {
 // to this user.
 func (p Placer) Save(path string) error { return p.SaveAs(path, p.backupName(path)) }
 
-// SaveLinked saves what a link points at, under the link's own name.
-func (p Placer) SaveLinked(link string) error {
-	return p.SaveAs(LinkTarget(link), p.backupName(link))
+// SaveLinked saves what each link points at, under the link's own name, and writes the
+// archive once. If that fails, it saves them one at a time. The copies before the first one
+// that can't be saved then stay in the archive, and the error comes with that one's link.
+func (p Placer) SaveLinked(links []string) (string, error) {
+	if len(links) == 0 {
+		return "", nil
+	}
+	copies := make([]archiveCopy, len(links))
+	for i, link := range links {
+		copies[i] = treeCopy(LinkTarget(link), p.backupName(link), nil)
+	}
+	if _, err := p.saveArchive(copies...); err == nil {
+		return "", nil
+	}
+	for i, link := range links {
+		if _, err := p.saveArchive(copies[i]); err != nil {
+			return link, err
+		}
+	}
+	return "", nil
 }
 
 func (p Placer) backupName(path string) string {
@@ -574,27 +595,29 @@ func (p Placer) HasFiles(name string, files []SavedFile) bool {
 		return false
 	}
 	defer archive.Close()
-	return holdsCopy(archive.File, name, fileEntries(files))
+	return holdsCopy(archive.File, nil, name, fileEntries(files))
 }
 
 // SaveFiles keeps the files under one numbered name, like SaveAs for a folder.
 func (p Placer) SaveFiles(name string, files []SavedFile) error {
-	return p.saveArchive(name, func(old []*zip.File) bool {
-		return holdsCopy(old, name, fileEntries(files))
-	}, func(writer *zip.Writer, name string) error {
+	_, err := p.saveArchive(archiveCopy{name, func(writer *zip.Writer, name string) ([]savedEntry, error) {
+		if writer == nil {
+			return fileEntries(files), nil
+		}
 		for _, file := range files {
 			header := &zip.FileHeader{Name: name + file.Suffix, Method: zip.Deflate}
 			header.SetMode(file.Mode)
 			entry, err := writer.CreateHeader(header)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if _, err := entry.Write(file.Data); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		return nil
-	})
+		return fileEntries(files), nil
+	}})
+	return err
 }
 
 // SavedEdit lists exactly the files that reached the archive, including
@@ -644,73 +667,101 @@ func SavedVersion(path string) (string, error) {
 }
 
 func (p Placer) SaveEdit(path, name string, skip func(string) bool) (SavedEdit, error) {
-	var saved []savedEntry
-	err := p.saveArchive(name, func(old []*zip.File) bool {
-		var err error
-		saved, err = readTree(path, skip, nil, "")
-		return err == nil && holdsCopy(old, name, saved)
-	}, func(writer *zip.Writer, name string) error {
-		var err error
-		saved, err = readTree(path, skip, writer, name)
-		return err
-	})
-	return SavedEdit{entries: saved, skip: skip}, err
+	saved, err := p.saveArchive(treeCopy(path, name, skip))
+	if err != nil {
+		return SavedEdit{}, err
+	}
+	return SavedEdit{entries: saved[0], skip: skip}, nil
 }
 
-func (p Placer) saveArchive(name string, savedAlready func([]*zip.File) bool, add func(*zip.Writer, string) error) error {
+// archiveCopy is one item to save. Its read lists the item's files, and also writes them
+// under the name it is given when it gets a writer.
+type archiveCopy struct {
+	name string
+	read func(*zip.Writer, string) ([]savedEntry, error)
+}
+
+func treeCopy(path, name string, skip func(string) bool) archiveCopy {
+	return archiveCopy{name, func(writer *zip.Writer, name string) ([]savedEntry, error) {
+		return readTree(path, skip, writer, name)
+	}}
+}
+
+// saveArchive adds the copies in order with one write of the archive, and returns the files
+// of each. A copy sees the ones before it as if they were already saved. After an error the
+// archive is as it was.
+func (p Placer) saveArchive(copies ...archiveCopy) ([][]savedEntry, error) {
 	old, err := zip.OpenReader(p.Backup)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("the existing backup at %s can't be read: %w", p.Show(p.Backup), err)
+		return nil, fmt.Errorf("the existing backup at %s can't be read: %w", p.Show(p.Backup), err)
 	}
-	closeOld := func() {
-		if old != nil {
-			old.Close()
-			old = nil
-		}
-	}
-	defer closeOld()
-	dest := name
+	var files []*zip.File
 	if old != nil {
-		dest = freeName(name, old.File)
-		if dest != name && savedAlready(old.File) {
-			return nil
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(p.Backup), 0o700); err != nil {
-		return err
+		defer old.Close()
+		files = old.File
 	}
 	partial := p.Backup + ".tmp"
-	out, err := os.OpenFile(partial, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(partial)
-	writer := zip.NewWriter(out)
-	fail := func(err error) error {
-		writer.Close()
-		out.Close()
-		return err
-	}
-	if old != nil {
-		for _, item := range old.File {
+	var out *os.File
+	var writer *zip.Writer
+	start := func() error {
+		if err := os.MkdirAll(filepath.Dir(p.Backup), 0o700); err != nil {
+			return err
+		}
+		if out, err = os.OpenFile(partial, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err != nil {
+			return err
+		}
+		writer = zip.NewWriter(out)
+		for _, item := range files {
 			if err := writer.Copy(item); err != nil {
-				return fail(err)
+				return err
 			}
 		}
+		return nil
 	}
-	closeOld()
-	err = add(writer, dest)
-	if err != nil {
-		return fail(err)
+	defer func() {
+		if out != nil {
+			out.Close()
+			os.Remove(partial)
+		}
+	}()
+	saved := make([][]savedEntry, len(copies))
+	added := map[*zip.File][sha256.Size]byte{}
+	for i, item := range copies {
+		dest := freeName(item.name, files)
+		if dest != item.name {
+			if saved[i], err = item.read(nil, ""); err == nil && holdsCopy(files, added, item.name, saved[i]) {
+				continue
+			}
+		}
+		// Nothing is added before the first copy that needs a write, so files is still the old archive.
+		if writer == nil {
+			if err := start(); err != nil {
+				return nil, err
+			}
+		}
+		if saved[i], err = item.read(writer, dest); err != nil {
+			return nil, err
+		}
+		for _, entry := range saved[i] {
+			file := &zip.File{FileHeader: zip.FileHeader{Name: dest + entry.suffix}}
+			file.SetMode(entry.mode)
+			files, added[file] = append(files, file), entry.sum
+		}
+	}
+	if writer == nil {
+		return saved, nil
 	}
 	if err := writer.Close(); err != nil {
-		out.Close()
-		return err
+		return nil, err
 	}
 	if err := out.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	return os.Rename(partial, p.Backup)
+	// Windows can't replace an open file.
+	if old != nil {
+		old.Close()
+	}
+	return saved, os.Rename(partial, p.Backup)
 }
 
 // Keep one digest per entry so a batch needn't keep whole skills in memory.

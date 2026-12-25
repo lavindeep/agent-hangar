@@ -139,6 +139,14 @@ func (r Repo) RunWith(c Cmd, args ...string) (string, error) {
 // timeout is a variable so that a test can shorten it.
 var timeout = 2 * time.Minute
 
+// repositoryVariables point git at a repository, an index or files other than the ones in
+// Dir. A Git hook, git rebase --exec or a dotfiles setup can pass them on, and a sync would
+// then read, change or push the wrong repository. Only the ones set in Cmd.Env count.
+var repositoryVariables = []string{
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX",
+	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_NAMESPACE", "GIT_CONFIG",
+}
+
 // Raw runs git and returns stdout untouched, for blobs and NUL-separated lists.
 func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	parent := c.Context
@@ -159,9 +167,14 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", full...)
 	// A Git hook or another checkout can supply its own index. Only
 	// Hangar's explicit private indexes belong in library operations.
+
+	if c.Context != nil {
+		// An ssh helper can keep the output pipes open after git stops.
+		cmd.WaitDelay = time.Second
+	}
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return strings.EqualFold(key, "GIT_INDEX_FILE")
+		return slices.Contains(repositoryVariables, strings.ToUpper(key))
 	})
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never",
 		"GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "LC_ALL=C")

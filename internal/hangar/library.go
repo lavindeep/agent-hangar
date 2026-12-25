@@ -3,6 +3,7 @@ package hangar
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -694,41 +695,93 @@ func (ix *index) run(stdin []byte, args ...string) (string, error) {
 	return ix.d.repo.RunWith(ix.cmd(stdin), args...)
 }
 
-// addItem records item as it is in the clone. git add -A would leave out the files an ignore
-// rule hides, and fail when a rule hides the whole item.
-func (ix *index) addItem(item string) error {
-	if tracked, err := ix.run(nil, "ls-files", "--", item); err != nil {
-		return err
-	} else if tracked != "" {
-		if _, err := ix.run(nil, "add", "-u", "--", item); err != nil {
-			return err
-		}
+// onPaths runs a git command on paths, which go through stdin because Windows limits the
+// length of a command line.
+func (ix *index) onPaths(paths []string, args ...string) error {
+	if len(paths) == 0 {
+		return nil
 	}
-	files, err := ix.d.untracked(ix.cmd(nil), item)
-	if err != nil || len(files) == 0 {
-		return err
-	}
-	_, err = ix.run([]byte(strings.Join(files, "\x00")), "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul")
+	_, err := ix.run([]byte(strings.Join(paths, "\x00")), append(args, "--pathspec-from-file=-", "--pathspec-file-nul")...)
 	return err
 }
 
-// drop removes everything at or under path.
-func (ix *index) drop(path string) error {
-	_, err := ix.run(nil, "rm", "--cached", "-r", "-q", "-f", "--ignore-unmatch", "--", path)
-	return err
+// itemsAbove returns the items that path is, or is inside, as git matches a path to them.
+// There can be two: agents/a.md, once it is a folder, and agents/a.md/b.md.
+func itemsAbove(items map[string]bool, path string) []string {
+	var above []string
+	for at := path; at != "."; at = pathpkg.Dir(at) {
+		if items[at] {
+			above = append(above, at)
+		}
+	}
+	return above
+}
+
+// addItems records items as they are in the clone. git add -A would leave out the files an
+// ignore rule hides, and fail when a rule hides a whole item.
+func (ix *index) addItems(items []string) error {
+	if len(items) == 0 {
+		return nil
+	}
+	listing, err := ix.d.repo.Raw(ix.cmd(nil), "ls-files", "-z")
+	if err != nil {
+		return err
+	}
+	wanted, tracked, roots := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, item := range items {
+		root, _, _ := strings.Cut(item, "/")
+		wanted[item], roots[root] = true, true
+	}
+	for path := range strings.SplitSeq(string(listing), "\x00") {
+		for _, item := range itemsAbove(wanted, path) {
+			tracked[item] = true
+		}
+	}
+	if err := ix.onPaths(sortedKeys(tracked), "add", "-u"); err != nil {
+		return err
+	}
+	// Ignore rules count everywhere but in skills/, so it is listed by itself.
+	var untracked []string
+	if roots["skills"] {
+		if untracked, err = ix.d.untracked(ix.cmd(nil), "skills"); err != nil {
+			return err
+		}
+		delete(roots, "skills")
+	}
+	if len(roots) > 0 {
+		others, err := ix.d.untracked(ix.cmd(nil), sortedKeys(roots)...)
+		if err != nil {
+			return err
+		}
+		untracked = append(untracked, others...)
+	}
+	untracked = slices.DeleteFunc(untracked, func(path string) bool { return len(itemsAbove(wanted, path)) == 0 })
+	return ix.onPaths(untracked, "add", "-f")
+}
+
+// drop removes everything at or under paths.
+func (ix *index) drop(paths ...string) error {
+	return ix.onPaths(paths, "rm", "--cached", "-r", "-q", "-f", "--ignore-unmatch")
+}
+
+func (d *Hangar) storeBlob(content []byte) (string, error) {
+	return d.repo.RunWith(gitx.Cmd{Stdin: content}, "hash-object", "-w", "--stdin")
+}
+
+func fileMode(executable bool) string {
+	if executable {
+		return "100755"
+	}
+	return "100644"
 }
 
 // put writes one file's content at path.
 func (ix *index) put(path string, content []byte, executable bool) error {
-	oid, err := ix.d.repo.RunWith(gitx.Cmd{Stdin: content}, "hash-object", "-w", "--stdin")
+	oid, err := ix.d.storeBlob(content)
 	if err != nil {
 		return err
 	}
-	mode := "100644"
-	if executable {
-		mode = "100755"
-	}
-	_, err = ix.run(nil, "update-index", "--add", "--cacheinfo", mode+","+oid+","+path)
+	_, err = ix.run(nil, "update-index", "--add", "--cacheinfo", fileMode(executable)+","+oid+","+path)
 	return err
 }
 
@@ -793,19 +846,113 @@ func (d *Hangar) snapshotComparison(source string, p pendingItem) string {
 	return hex.EncodeToString(comparison.Sum(nil))
 }
 
-// addFolder writes a real file or folder from outside the clone at item.
-func (ix *index) addFolder(p *pendingItem) error {
+// foundFile is one file of a found item: its library path, and the content read from source.
+type foundFile struct {
+	path, source string
+	content      []byte
+	executable   bool
+}
+
+// quotePath keeps a path with a line break on one line of git's stdin.
+var quotePath = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`)
+
+// storeFiles stores the content already read from files and returns the blob ids. One git
+// process reads the files again, and a file it reads differently has changed since. The
+// content read here is what Hangar compared, so then git gets that content instead.
+func (d *Hangar) storeFiles(files []foundFile) ([]string, error) {
+	var ids []string
+	for len(ids) < len(files) {
+		rest := files[len(ids):]
+		var paths strings.Builder
+		for _, f := range rest {
+			paths.WriteString(`"` + quotePath.Replace(f.source) + "\"\n")
+		}
+		// Git stops at a file it can't open. That one is stored alone, and git goes on after it.
+		out, _ := d.repo.RunWith(gitx.Cmd{Stdin: []byte(paths.String())}, "hash-object", "-w", "--no-filters", "--stdin-paths")
+		hashed := strings.Fields(out)
+		for i, f := range rest {
+			if i < len(hashed) && isBlob(hashed[i], f.content) {
+				ids = append(ids, hashed[i])
+				continue
+			}
+			id, err := d.storeBlob(f.content)
+			if err != nil {
+				return nil, fmt.Errorf("couldn't store %s: %w", f.path, err)
+			}
+			ids = append(ids, id)
+			if i >= len(hashed) {
+				break
+			}
+		}
+	}
+	return ids, nil
+}
+
+// isBlob says whether id is the one git gives content, in a SHA-1 or a SHA-256 repository.
+func isBlob(id string, content []byte) bool {
+	hash := sha1.New()
+	if len(id) == sha256.Size*2 {
+		hash = sha256.New()
+	}
+	fmt.Fprintf(hash, "blob %d\x00", len(content))
+	hash.Write(content)
+	return hex.EncodeToString(hash.Sum(nil)) == id
+}
+
+// addFound writes the real files and folders of found items, from outside the clone. It
+// holds at most scanLimit of their content at a time, or one larger file.
+func (ix *index) addFound(found []*pendingItem) error {
+	items := make([]string, len(found))
+	for i, p := range found {
+		items[i] = p.Item
+	}
+	if err := ix.drop(items...); err != nil {
+		return err
+	}
+	var entries bytes.Buffer
+	var batch []foundFile
+	size := 0
+	store := func() error {
+		ids, err := ix.d.storeFiles(batch)
+		if err != nil {
+			return err
+		}
+		for i, f := range batch {
+			fmt.Fprintf(&entries, "%s %s\t%s\x00", fileMode(f.executable), ids[i], f.path)
+		}
+		batch, size = nil, 0
+		return nil
+	}
+	for _, p := range found {
+		if err := ix.d.readFound(p, func(f foundFile) error {
+			if size+len(f.content) > scanLimit {
+				if err := store(); err != nil {
+					return err
+				}
+			}
+			batch, size = append(batch, f), size+len(f.content)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("couldn't record %s: %w", p.Item, err)
+		}
+	}
+	if err := store(); err != nil || entries.Len() == 0 {
+		return err
+	}
+	_, err := ix.run(entries.Bytes(), "update-index", "-z", "--index-info")
+	return err
+}
+
+// readFound passes each file of a found item to add, and notes what the snapshot compares.
+func (d *Hangar) readFound(p *pendingItem, add func(foundFile) error) error {
 	source, item := p.source, p.Item
 	p.Incomplete, p.Comparison, p.Skipped = false, "", ""
 	skipped := sha256.New()
 	// Hash the same bytes the snapshot uses, without reading the files a second time.
 	comparison := sha256.New()
-	put := func(name string, content []byte, executable bool) error {
-		compareFile(comparison, name, executable, content)
-		return ix.put(name, content, executable)
-	}
-	if err := ix.drop(item); err != nil {
-		return err
+	put := func(f foundFile) error {
+		compareFile(comparison, f.path, f.executable, f.content)
+		return add(f)
 	}
 	info, err := os.Stat(source)
 	if err != nil {
@@ -816,8 +963,8 @@ func (ix *index) addFolder(p *pendingItem) error {
 		if err != nil {
 			return err
 		}
-		executable := ix.d.env.OS != "windows" && info.Mode()&0o100 != 0
-		if err := put(item, content, executable); err != nil {
+		executable := d.env.OS != "windows" && info.Mode()&0o100 != 0
+		if err := put(foundFile{item, source, content, executable}); err != nil {
 			return err
 		}
 	} else if err := filepath.WalkDir(source, func(path string, entry os.DirEntry, err error) error {
@@ -856,8 +1003,8 @@ func (ix *index) addFolder(p *pendingItem) error {
 		}
 		rel, _ := filepath.Rel(source, path)
 		info, _ := entry.Info()
-		executable := info != nil && info.Mode()&0o111 != 0 && ix.d.env.OS != "windows"
-		return put(item+"/"+filepath.ToSlash(rel), content, executable)
+		executable := info != nil && info.Mode()&0o111 != 0 && d.env.OS != "windows"
+		return put(foundFile{item + "/" + filepath.ToSlash(rel), path, content, executable})
 	}); err != nil {
 		return err
 	}

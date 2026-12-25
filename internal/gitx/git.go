@@ -249,3 +249,22 @@ func (r Repo) BlobsContext(ctx context.Context, names []string) (map[string][]by
 	}
 	return files, nil
 }
+
+// Sizes reads the byte counts of blobs, by id. A blob git can't read is left out.
+func (r Repo) Sizes(ids []string) map[string]int {
+	sizes := map[string]int{}
+	if len(ids) == 0 {
+		return sizes
+	}
+	out, _ := r.RunWith(Cmd{Stdin: []byte(strings.Join(ids, "\n") + "\n")}, "cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)")
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[1] != "blob" {
+			continue
+		}
+		if size, err := strconv.Atoi(fields[2]); err == nil {
+			sizes[fields[0]] = size
+		}
+	}
+	return sizes
+}

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,7 @@ type pendingItem struct {
 	Skipped    string `json:"skipped,omitempty"` // fingerprint of local entries the Git snapshot omits
 
 	source string    // for a found item, the real path
+	stale  bool      // the library's copy no longer matches Base
 	latest time.Time // when this machine first saw its current version
 }
 
@@ -431,6 +433,12 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 	if err != nil {
 		return nil, err
 	}
+	var accepted map[string]string
+	if len(edits)+len(applied.Found) > 0 {
+		if accepted, err = d.itemVersions(head); err != nil {
+			return nil, err
+		}
+	}
 	byItem := map[string]*pendingItem{}
 	for _, entry := range edits {
 		item := itemOf(entry.Path)
@@ -439,7 +447,7 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		}
 		p, seen := byItem[item]
 		if !seen {
-			p = &pendingItem{Item: item, Origin: "edit", InLibrary: d.rev(head+":"+item) != ""}
+			p = &pendingItem{Item: item, Origin: "edit", InLibrary: accepted[item] != ""}
 			byItem[item] = p
 		}
 		p.Files = append(p.Files, api.FileChange{Path: entry.Path, Status: entry.Status})
@@ -473,9 +481,10 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		// A found file's record says when the machine's own copy was seen. An edit in the
 		// clone is a different change, so it starts its own.
 		if !known || first.Origin == "found" && p.Origin == "edit" {
-			first = noticed{At: now, Base: d.itemVersion(head, item)}
+			first = noticed{At: now, Base: accepted[item]}
 		}
 		p.Since, p.Base = first.At, first.Base
+		p.stale = accepted[item] != first.Base
 		seen[item] = first
 		files := readFiles(root, item)
 		// An edit is judged on the files it touched. An accepted file is not judged again.
@@ -604,22 +613,25 @@ func readFiles(root, item string) []checks.File {
 // nothing waits. A held change is left out, so a secret never reaches the repository.
 func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	commit, err := d.commitOn(head, "waiting changes", machineSignature, func(ix *index) error {
+		var found []*pendingItem
+		var edited []string
 		for i := range pending {
 			p := &pending[i]
-			if p.Held {
+			switch {
+			case p.Held:
 				p.Comparison = ""
 				p.Version = d.heldVersion(*p)
-				continue
+			case p.Origin == "found":
+				found = append(found, p)
+			default:
+				edited = append(edited, p.Item)
 			}
-			var err error
-			if p.Origin == "found" {
-				err = ix.addFolder(p)
-			} else {
-				err = ix.addItem(p.Item)
-			}
-			if err != nil {
-				return fmt.Errorf("couldn't record %s: %w", p.Item, err)
-			}
+		}
+		if err := ix.addFound(found); err != nil {
+			return err
+		}
+		if err := ix.addItems(edited); err != nil {
+			return fmt.Errorf("couldn't record the edits on this machine: %w", err)
 		}
 		return nil
 	})
@@ -629,9 +641,16 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	if commit == "" {
 		// A queued Keep still needs to match the machine's exact copy.
 		var snapshot string
+		if !slices.ContainsFunc(pending, func(p pendingItem) bool { return !p.Held && p.Origin == "found" }) {
+			return "", nil
+		}
+		versions, err := d.itemVersions(head)
+		if err != nil {
+			return "", err
+		}
 		for i, p := range pending {
 			if !p.Held && p.Origin == "found" {
-				pending[i].Version = d.itemVersion(head, p.Item)
+				pending[i].Version = versions[p.Item]
 				if p.Incomplete {
 					// The files match, but a skipped entry keeps this offer open for review.
 					snapshot = head
@@ -642,13 +661,17 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	}
 	// The check that counts is on the exact bytes about to be uploaded. A file can change
 	// after the first look, and the first look skips large files.
+	var items []string
+	for _, p := range pending {
+		if !p.Held {
+			items = append(items, p.Item)
+		}
+	}
+	changed, reasons := d.secretsIn(head, commit, items)
 	heldMore := false
 	for index := range pending {
 		p := &pending[index]
-		if p.Held {
-			continue
-		}
-		if reason := d.secretIn(head, commit, p.Item); reason != "" {
+		if reason := reasons[p.Item]; reason != "" {
 			p.Held, heldMore = true, true
 			for at := range p.Checks {
 				if p.Checks[at].Name == "secrets" {
@@ -674,7 +697,10 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 			p.Version = "deleted"
 		}
 		if p.Origin == "found" {
-			p.Files, _ = d.diffFiles(head, commit, p.Item)
+			p.Files = []api.FileChange{}
+			for _, file := range changed[p.Item] {
+				p.Files = append(p.Files, file.FileChange)
+			}
 		}
 	}
 	return commit, nil
@@ -707,90 +733,137 @@ func (d *Hangar) secretWarning(reason string) string {
 	return reason + ". Remove the possible secret on " + d.id.Name + " before sharing this file."
 }
 
-// secretIn checks what commit changes in item against head, reading the committed bytes.
-func (d *Hangar) secretIn(head, commit, item string) string {
+// secretsIn lists the files commit changes in each item against head, and checks the
+// committed bytes. It returns a reason for each item that has to be held.
+func (d *Hangar) secretsIn(head, commit string, items []string) (changed map[string][]fileDiff, reasons map[string]string) {
 	// What can't be read can't be called clean, so every failure here holds the item.
 	unreadable := " couldn't be checked for secrets. Check that Hangar can read it on " + d.id.Name + "."
-	changed, err := d.diffFiles(head, commit, item)
-	if err != nil {
-		return item + unreadable
-	}
-	if len(changed) == 0 {
-		return ""
-	}
-	listing, err := d.repo.Tree(commit, item)
-	if err != nil {
-		return item + unreadable
-	}
-	files := make(map[string]gitx.Entry, len(listing))
-	for _, e := range listing {
-		if e.Mode != "160000" {
-			files[e.Path] = e
-		}
-	}
-	// Check the same blobs Git listed. Bound each batch by the size we
-	// already allow for one file, even for a skill with many large assets.
-	var paths, ids []string
-	check := func() string {
-		blobs, err := d.repo.Blobs(ids)
+	changed, reasons = map[string][]fileDiff{}, map[string]string{}
+	files, err := d.diffFiles(head, commit)
+	wanted := map[string]bool{}
+	for _, item := range items {
+		wanted[item] = true
 		if err != nil {
-			return paths[0] + unreadable
+			reasons[item] = item + unreadable
 		}
-		for i, path := range paths {
-			content, ok := blobs[ids[i]]
-			if !ok || len(content) != files[path].Size {
-				return path + unreadable
-			}
-			if reason := checks.Secret([]checks.File{{Path: path, Content: content}}); reason != "" {
-				return d.secretWarning(reason)
-			}
-		}
-		return ""
 	}
+	var ids []string
+	for _, file := range files {
+		for _, item := range itemsAbove(wanted, file.Path) {
+			changed[item] = append(changed[item], file)
+		}
+		if file.Status != "deleted" {
+			ids = append(ids, file.oid)
+		}
+	}
+	sizes := d.repo.Sizes(ids)
+
+	type blob struct {
+		item, path, oid string
+		size            int
+		reason          string // why it can't be checked
+	}
+	var check func([]blob)
+	check = func(batch []blob) {
+		var ids []string
+		for _, b := range batch {
+			if b.reason == "" {
+				ids = append(ids, b.oid)
+			}
+		}
+		blobs, err := d.repo.Blobs(ids)
+		// One object git can't read ends the whole batch, so each item is then read alone.
+		if err != nil && batch[0].item != batch[len(batch)-1].item {
+			for len(batch) > 0 {
+				next := slices.IndexFunc(batch, func(b blob) bool { return b.item != batch[0].item })
+				if next < 0 {
+					next = len(batch)
+				}
+				check(batch[:next])
+				batch = batch[next:]
+			}
+			return
+		}
+		for _, b := range batch {
+			if reasons[b.item] != "" {
+				continue
+			}
+			content, ok := blobs[b.oid]
+			if b.reason != "" {
+				reasons[b.item] = b.reason
+			} else if !ok || len(content) != b.size {
+				reasons[b.item] = b.path + unreadable
+			} else if reason := checks.Secret([]checks.File{{Path: b.path, Content: content}}); reason != "" {
+				reasons[b.item] = d.secretWarning(reason)
+			}
+		}
+	}
+	// Check the same blobs Git listed. Bound each batch by the size we already allow for
+	// one file, even for many items or a skill with many large assets.
+	var batch []blob
 	total := 0
-	for _, file := range changed {
-		if file.Status == "deleted" {
-			continue
-		}
-		e, listed := files[file.Path]
-		if !listed {
-			return cmp.Or(check(), file.Path+unreadable)
-		}
-		if e.Mode == "120000" {
-			return cmp.Or(check(), file.Path+" is a link. Replace it with a regular file on "+d.id.Name+" so Hangar can check it for secrets.")
-		}
-		if e.Size > scanLimit {
-			return cmp.Or(check(), fmt.Sprintf("%s is too large to check for secrets. Reduce it to %d MiB or less on %s.", file.Path, scanLimit>>20, d.id.Name))
-		}
-		if total+e.Size > scanLimit {
-			if reason := check(); reason != "" {
-				return reason
+	for _, item := range items {
+		for _, file := range changed[item] {
+			if file.Status == "deleted" {
+				continue
 			}
-			paths, ids, total = paths[:0], ids[:0], 0
+			size, known := sizes[file.oid]
+			b := blob{item: item, path: file.Path, oid: file.oid, size: size}
+			switch {
+			case file.mode == "120000":
+				b.reason = file.Path + " is a link. Replace it with a regular file on " + d.id.Name + " so Hangar can check it for secrets."
+			case file.mode == "160000" || !known:
+				b.reason = file.Path + unreadable
+			case size > scanLimit:
+				b.reason = fmt.Sprintf("%s is too large to check for secrets. Reduce it to %d MiB or less on %s.", file.Path, scanLimit>>20, d.id.Name)
+			}
+			if b.reason != "" {
+				b.size = 0
+			}
+			if total+b.size > scanLimit {
+				check(batch)
+				batch, total = nil, 0
+			}
+			if reasons[item] != "" {
+				break
+			}
+			batch, total = append(batch, b), total+b.size
+			if b.reason != "" {
+				break
+			}
 		}
-		paths = append(paths, file.Path)
-		ids = append(ids, e.OID)
-		total += e.Size
 	}
-	return check()
+	check(batch)
+	return changed, reasons
 }
 
-func (d *Hangar) diffFiles(from, to, item string) ([]api.FileChange, error) {
-	out, err := d.repo.Raw(gitx.Cmd{}, "diff", "--name-status", "-z", "--no-renames", from, to, "--", item)
+// fileDiff is a file that differs between two commits, with its mode and blob in the second.
+type fileDiff struct {
+	api.FileChange
+	mode, oid string
+}
+
+func (d *Hangar) diffFiles(from, to string, paths ...string) ([]fileDiff, error) {
+	args := []string{"diff", "--raw", "--no-abbrev", "-z", "--no-renames", from, to, "--"}
+	out, err := d.repo.Raw(gitx.Cmd{}, append(args, paths...)...)
 	if err != nil {
 		return nil, err
 	}
-	fields := bytes.Split(bytes.TrimRight(out, "\x00"), []byte{0})
-	files := []api.FileChange{}
+	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	var files []fileDiff
 	for index := 0; index+1 < len(fields); index += 2 {
+		meta := strings.Fields(fields[index])
+		if len(meta) != 5 {
+			return nil, fmt.Errorf("couldn't read Git's change for %s", fields[index+1])
+		}
 		status := "modified"
-		switch string(fields[index]) {
+		switch meta[4] {
 		case "A":
 			status = "added"
 		case "D":
 			status = "deleted"
 		}
-		files = append(files, api.FileChange{Path: string(fields[index+1]), Status: status})
+		files = append(files, fileDiff{api.FileChange{Path: fields[index+1], Status: status}, meta[1], meta[3]})
 	}
 	return files, nil
 }

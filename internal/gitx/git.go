@@ -67,29 +67,26 @@ func (r Repo) Tree(ref, path string) ([]Entry, error) {
 
 // On macOS, /usr/bin/git is Apple's launcher. It finds the selected developer tools again on
 // every call, which takes longer than git itself does. Ask for the real git once instead.
-var appleGit = sync.OnceValue(findAppleGit)
-
-func findAppleGit() string {
-	if path, err := exec.LookPath("git"); err != nil || path != "/usr/bin/git" {
-		return ""
-	}
+var appleGit = sync.OnceValue(func() string {
 	out, err := exec.Command("/usr/bin/xcrun", "--find", "git").Output()
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
-}
+})
 
 func program() string {
-	if runtime.GOOS == "darwin" {
-		// An Xcode update can move git while the background program runs.
-		if path := appleGit(); path != "" {
-			if _, err := os.Stat(path); err == nil {
-				return path
-			}
-		}
+	if runtime.GOOS != "darwin" {
+		return "git"
 	}
-	return "git"
+	if path, err := exec.LookPath("git"); err != nil || path != "/usr/bin/git" {
+		return "git"
+	}
+	// An Xcode update can move git while the background program runs.
+	if _, err := os.Stat(appleGit()); err != nil {
+		return "git"
+	}
+	return appleGit()
 }
 
 // Cmd supplies options for a git invocation.

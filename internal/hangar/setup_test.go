@@ -179,3 +179,18 @@ func TestCleanURLKeepsAnSSHUserAndDropsTokens(t *testing.T) {
 		testutil.CheckEqual(t, cleanURL(raw), want)
 	}
 }
+
+// A template that only shares hooks gives a clone no info folder, and a clone can name its remote
+// something other than origin.
+func TestInitWorksWithTheOwnersCloneSettings(t *testing.T) {
+	w := newSerialWorld(t).seedLibrary()
+	config := filepath.Join(w.root, "clone.gitconfig")
+	write(t, filepath.Join(w.root, "template", "hooks", "x"), "")
+	write(t, config, "[init]\n\ttemplateDir = "+filepath.ToSlash(filepath.Join(w.root, "template"))+"\n[clone]\n\tdefaultRemoteName = upstream\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	a := w.claude("alpha")
+	a.cleanSync()
+	data, err := os.ReadFile(a.libraryPath(".git/info/exclude"))
+	testutil.NoError(t, err)
+	testutil.CheckContains(t, string(data), "node_modules/")
+}

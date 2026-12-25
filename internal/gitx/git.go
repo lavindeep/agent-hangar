@@ -231,25 +231,6 @@ func CheckVersion() error {
 	return nil
 }
 
-// Sizes returns the size of each blob, in the order of ids. A missing one is an error.
-func (r Repo) Sizes(ids []string) ([]int, error) {
-	out, err := r.RunWith(Cmd{Stdin: []byte(strings.Join(ids, "\n") + "\n")}, "cat-file", "--batch-check=%(objectsize)")
-	if err != nil {
-		return nil, err
-	}
-	lines := strings.Split(out, "\n")
-	if len(lines) != len(ids) {
-		return nil, errors.New("git cat-file returned an incomplete list of sizes")
-	}
-	sizes := make([]int, len(ids))
-	for i, line := range lines {
-		if sizes[i], err = strconv.Atoi(line); err != nil {
-			return nil, fmt.Errorf("git doesn't have the file %s", ids[i])
-		}
-	}
-	return sizes, nil
-}
-
 // Blobs reads named files in one Git process. Git echoes a missing name,
 // which can itself contain a newline. Existing blobs are framed by their byte count.
 func (r Repo) Blobs(names []string) (map[string][]byte, error) {
@@ -283,4 +264,23 @@ func (r Repo) BlobsContext(ctx context.Context, names []string) (map[string][]by
 		out = body[n+1:]
 	}
 	return files, nil
+}
+
+// Sizes reads the byte counts of blobs, by id. A blob git can't read is left out.
+func (r Repo) Sizes(ids []string) map[string]int {
+	sizes := map[string]int{}
+	if len(ids) == 0 {
+		return sizes
+	}
+	out, _ := r.RunWith(Cmd{Stdin: []byte(strings.Join(ids, "\n") + "\n")}, "cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)")
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[1] != "blob" {
+			continue
+		}
+		if size, err := strconv.Atoi(fields[2]); err == nil {
+			sizes[fields[0]] = size
+		}
+	}
+	return sizes
 }

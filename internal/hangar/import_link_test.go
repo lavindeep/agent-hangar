@@ -240,3 +240,13 @@ func TestASuggestedLinkKeepsASpaceAtTheEndOfAFolder(t *testing.T) {
 	}
 	testutil.Check(t, err == nil && folder == "skills/pdf ", "the suggested link read back as folder %q, %v, want %q", folder, err, "skills/pdf ")
 }
+
+func TestALinkCantPassGitAnOption(t *testing.T) {
+	w, a := testLibrary(t)
+	repo := w.sourceRepo(map[string]string{"SKILL.md": "---\nname: root\ndescription: At the top.\n---\n"})
+	site := fakeSite(t, repo, "https://github.com/hangar-test/")
+	// Git runs --upload-pack as a command. Taken as an option, this one would import the skill.
+	if _, err := a.ImportLink(site + "/tree/--upload-pack=git-upload-pack"); err == nil {
+		t.Fatal("git read part of the link as an option")
+	}
+}

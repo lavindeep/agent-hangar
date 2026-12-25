@@ -471,7 +471,7 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 		// git clone --branch takes neither a commit nor a full ref, so a page link's ref is
 		// fetched, into a repository of the same object format as the one it comes from.
 		rev = "FETCH_HEAD"
-		_, err := src.Run("fetch", "--quiet", "--depth", "1", filter, "--no-tags", importRemote, ref)
+		_, err := src.Run("fetch", "--quiet", "--depth", "1", filter, "--no-tags", "--", importRemote, ref)
 		return err
 	}
 	if ref != "" {
@@ -563,12 +563,12 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if err := fetchFiles(src, commit+":"+folder, cmp.Or(ref, "HEAD"), ids); err != nil {
 		return "", fetchFailed(repoURL, err)
 	}
-	sizes, err := src.Sizes(ids)
-	if err != nil {
-		return "", fmt.Errorf("couldn't read the skill from %s: %w", repoURL, err)
-	}
-	total := 0
-	for _, size := range sizes {
+	sizes, total := src.Sizes(ids), 0
+	for _, file := range files {
+		size, known := sizes[file.OID]
+		if !known {
+			return "", fmt.Errorf("couldn't read %s from %s", file.Path, repoURL)
+		}
 		total += size
 	}
 	if total > scanLimit {
@@ -653,7 +653,7 @@ func fetchFiles(src gitx.Repo, tree, ref string, ids []string) error {
 	_, err = src.RunWith(gitx.Cmd{Stdin: []byte(want.String())}, append(fetch, "--filter=blob:none", "--stdin", importRemote)...)
 	if err != nil && gitx.Code(err) != gitx.TimedOut {
 		// Some servers send files only as part of a commit, so ask for the whole commit.
-		_, err = src.Run(append(fetch, "--no-filter", "--depth", "1", importRemote, ref)...)
+		_, err = src.Run(append(fetch, "--no-filter", "--depth", "1", "--", importRemote, ref)...)
 	}
 	return err
 }

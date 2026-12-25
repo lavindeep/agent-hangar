@@ -979,8 +979,10 @@ func (d *Hangar) acceptSeparate(base, source, machine, from string, p pendingIte
 }
 
 // autoAccept takes eligible edits after the quiet period. It reports why any was refused and
-// the next time to check.
+// the next time to check. It publishes the due edits together. When that fails, it tries them
+// one by one, so an edit that is refused holds back no other and is reported with its own reason.
 func (d *Hangar) autoAccept(s survey) (accepted bool, refused []string, recheck time.Time, err error) {
+	var due []pick
 	for _, p := range s.State.Pending {
 		if p.Origin != "edit" || p.Held || p.Item == manifest.File {
 			continue
@@ -992,14 +994,32 @@ func (d *Hangar) autoAccept(s survey) (accepted bool, refused []string, recheck 
 		if !passed || p.stale {
 			continue
 		}
-		if due := p.latest.Add(d.env.Quiet); d.env.Now().Before(due) {
-			if recheck.IsZero() || due.Before(recheck) {
-				recheck = due
+		if at := p.latest.Add(d.env.Quiet); d.env.Now().Before(at) {
+			if recheck.IsZero() || at.Before(recheck) {
+				recheck = at
 			}
 			continue
 		}
 		// Bound to the accepted version the edit was made on, so a newer one is never replaced.
-		err := d.accept([]pick{{d.id.ID, p.Item, offerVersion(p.Version, p.Base)}}, Auto, false, "")
+		due = append(due, pick{d.id.ID, p.Item, offerVersion(p.Version, p.Base)})
+	}
+	if len(due) > 1 {
+		err := d.accept(due, Auto, false, "")
+		if err == nil || errors.Is(err, errApplying) {
+			return err == nil, nil, recheck, err
+		}
+	}
+	var unreachable error
+	for _, pk := range due {
+		// Once the repository can't be reached, the rest are refused for that too, because
+		// each would wait for the same connection.
+		err := unreachable
+		if err == nil {
+			err = d.accept([]pick{pk}, Auto, false, "")
+		}
+		if errors.Is(err, errUnreachable) {
+			unreachable = err
+		}
 		var changed *StaleChangeError
 		switch {
 		case err == nil:
@@ -1013,7 +1033,7 @@ func (d *Hangar) autoAccept(s survey) (accepted bool, refused []string, recheck 
 			if errors.As(err, &git) {
 				err = errors.New("Git couldn't update the repository. Accept it yourself to see why")
 			}
-			refused = append(refused, fmt.Sprintf("Auto mode couldn't accept %s: %v.", p.Item, err))
+			refused = append(refused, fmt.Sprintf("Auto mode couldn't accept %s: %v.", pk.item, err))
 		}
 	}
 	return accepted, refused, recheck, nil

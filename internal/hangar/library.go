@@ -1101,6 +1101,7 @@ func (d *Hangar) fileCommit(name string, content []byte) (string, error) {
 
 var errMoved = errors.New("the library changed while Agent Hangar was working")
 var errModeChanged = errors.New("the mode changed")
+var errUnreachable = errors.New("couldn't reach the repository, so nothing was changed")
 var errApplying = errors.New("the library took it, but this machine couldn't catch up yet")
 
 // publish builds a commit on top of the newest accepted commit and pushes it to main.
@@ -1109,7 +1110,7 @@ var errApplying = errors.New("the library took it, but this machine couldn't cat
 func (d *Hangar) publish(l *local, build func(base string) (string, error)) error {
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := d.fetch(); err != nil {
-			return fmt.Errorf("couldn't reach the repository, so nothing was changed: %w", err)
+			return fmt.Errorf("%w: %w", errUnreachable, err)
 		}
 		base := d.rev(originRef)
 		if base == "" {

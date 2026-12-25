@@ -120,3 +120,19 @@ func TestTwoMachinesOwnInstructionsCanBothBeAddedAsSeparateFiles(t *testing.T) {
 		t.Fatalf("both machines' files should be in the library:\n%s", files)
 	}
 }
+
+// Each push needs a fetch and a checkout of its own, so auto mode publishes the edits that
+// are due in one push. Each keeps its own commit, so the owner can roll one back alone.
+func TestAutoModePublishesDueEditsInOnePush(t *testing.T) {
+	w, a := testLibrary(t)
+	a.must(a.SetMode("auto"))
+	a.edit(defaultRules, "Draft.\n")
+	a.edit(reviewEntry, skill+"Draft.\n")
+	before := a.head()
+	w.git("config", "core.logAllRefUpdates", "true")
+	a.cleanSync()
+	testutil.Equal(t, w.git("rev-list", "--walk-reflogs", "--count", "main"), "1")
+	testutil.Equal(t, w.git("log", "--reverse", "--format=%an: %s", before+"..main"),
+		"Agent Hangar (auto): Accept instructions/default.md from alpha\nAgent Hangar (auto): Accept skills/review from alpha")
+	a.noChanges()
+}

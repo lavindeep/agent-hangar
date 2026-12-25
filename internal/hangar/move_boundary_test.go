@@ -63,21 +63,33 @@ func TestMoveNeverSurveysAnIncompleteCheckout(t *testing.T) {
 	}
 }
 
+// Edits accepted together are all in the library before the checkout, as with an owner's
+// selection. One by one, nothing may follow the edit whose checkout failed.
 func TestAutoStopsWhenTheFirstMoveFails(t *testing.T) {
-	w, a := testLibrary(t)
-	a.must(a.SetMode("auto"))
-	a.env.Quiet = time.Minute
-	a.write(claudeEntry, skill+"Edit.\n")
-	a.write(claudeRules, "A new rule.\n")
-	a.sync()
-	a.elapse(a.env.Quiet + time.Second)
-	before := a.head()
-	m := stopAt(t, a, "index")
-	if m.From != before || m.To != w.git("rev-parse", "main") || w.git("rev-list", "--count", before+"..main") != "1" {
-		t.Fatal("auto continued after the first checkout failed")
+	for name, published := range map[string]string{"together": "2", "one by one": "1"} {
+		t.Run(name, func(t *testing.T) {
+			w, a := testLibrary(t)
+			a.must(a.SetMode("auto"))
+			a.env.Quiet = time.Minute
+			a.write(claudeEntry, skill+"Edit.\n")
+			a.write(claudeRules, "A new rule.\n")
+			a.sync()
+			a.elapse(a.env.Quiet + time.Second)
+			if name == "one by one" {
+				w.takeOneCommitAtATime()
+			}
+			before := a.head()
+			m := stopAt(t, a, "index")
+			if m.From != before || m.To != w.git("rev-parse", "main") || w.git("rev-list", "--count", before+"..main") != published {
+				t.Fatal("auto continued after the first checkout failed")
+			}
+			a.sync()
+			testutil.Require(t, a.head() == w.git("rev-parse", "main") && len(a.changes()) == 0, "a retry should finish both changes")
+			testutil.Equal(t, w.git("rev-list", "--count", before+"..main"), "2")
+			testutil.Equal(t, w.git("show", "main:"+defaultRules), "A new rule.")
+			testutil.Equal(t, w.git("show", "main:"+reviewEntry), strings.TrimSpace(skill+"Edit.\n"))
+		})
 	}
-	a.sync()
-	testutil.Require(t, a.head() == w.git("rev-parse", "main") && len(a.changes()) == 0, "a retry should finish both changes")
 }
 
 func TestIndexReplacementIsItsOwnRecoveryMarker(t *testing.T) {

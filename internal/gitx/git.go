@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -176,6 +177,11 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	cmd.WaitDelay = max(time.Until(deadline), time.Second)
 	cmd.Cancel = func() error {
 		cmd.WaitDelay = time.Second
+		// A git that is asked to stop first removes its lock files, which would block every
+		// later fetch. Windows can only kill it. After WaitDelay, so does Go.
+		if cmd.Process.Signal(syscall.SIGTERM) == nil {
+			return nil
+		}
 		return cmd.Process.Kill()
 	}
 	hideWindow(cmd)

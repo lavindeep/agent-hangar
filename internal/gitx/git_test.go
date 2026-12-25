@@ -159,3 +159,39 @@ func TestGitNeverRunsTheOwnersAskpassProgram(t *testing.T) {
 	t.Setenv("SSH_ASKPASS", askpass)
 	testutil.Require(t, !ls(Cmd{}, "-c", "core.askPass="+askpass), "git ran the owner's askpass program")
 }
+
+// The hook holds git at the moment it has every ref it will write locked.
+func TestAGitCutOffWhileItWritesRefsLeavesNoLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows can only kill git")
+	}
+	repo := Repo{Dir: t.TempDir()}
+	git := func(c Cmd, args ...string) (string, error) {
+		return repo.RunWith(c, append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.net"}, args...)...)
+	}
+	_, err := git(Cmd{}, "init", "-q")
+	testutil.NoError(t, err)
+	_, err = git(Cmd{}, "commit", "-q", "--allow-empty", "-m", "Start")
+	testutil.NoError(t, err)
+	hook := "#!/bin/sh\ntest \"$1\" = prepared || exit 0\ntouch locked\nexec sleep 3\n"
+	testutil.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git", "hooks", "reference-transaction"), []byte(hook), 0o755))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lock := filepath.Join(repo.Dir, ".git", "refs", "heads", "new.lock")
+	sawLock := make(chan bool)
+	go func() {
+		for range 200 {
+			if _, err := os.Stat(filepath.Join(repo.Dir, "locked")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		_, err := os.Stat(lock)
+		cancel()
+		sawLock <- err == nil
+	}()
+	_, err = git(Cmd{Context: ctx}, "update-ref", "refs/heads/new", "HEAD")
+	testutil.Require(t, <-sawLock && err != nil, "git wasn't cut off while it held the lock: %v", err)
+	_, err = os.Stat(lock)
+	testutil.Check(t, os.IsNotExist(err), "git left %s", lock)
+}

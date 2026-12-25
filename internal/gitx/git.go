@@ -21,6 +21,9 @@ import (
 // Repo is a git working tree, or a bare path for commands that need none.
 type Repo struct {
 	Dir string
+	// NoFetch keeps git from fetching an object that a partial clone lacks. Reading one
+	// is then an error.
+	NoFetch bool
 }
 
 // TreeNames takes the same revision, recursion flag and path arguments as ls-tree.
@@ -39,7 +42,16 @@ type Entry struct {
 
 // Tree lists the files under path. A Git link points to a commit, with no blob size.
 func (r Repo) Tree(ref, path string) ([]Entry, error) {
-	args := []string{"ls-tree", "-r", "-l", "-z", ref}
+	return r.tree(ref, path, "-l")
+}
+
+// TreeWithoutSizes reads no blobs, so it works before they are fetched. Every Size is 0.
+func (r Repo) TreeWithoutSizes(ref, path string) ([]Entry, error) {
+	return r.tree(ref, path)
+}
+
+func (r Repo) tree(ref, path string, flags ...string) ([]Entry, error) {
+	args := append([]string{"ls-tree", "-r", "-z"}, append(flags, ref)...)
 	if path != "" {
 		args = append(args, "--", path)
 	}
@@ -54,12 +66,15 @@ func (r Repo) Tree(ref, path string) ([]Entry, error) {
 		}
 		meta, name, found := strings.Cut(string(record), "\t")
 		fields := strings.Fields(meta)
-		if !found || len(fields) != 4 {
+		if !found || len(fields) != 3+len(flags) {
 			return nil, errors.New("couldn't read a git ls-tree entry")
 		}
-		size, err := strconv.Atoi(fields[3])
-		if fields[0] != "160000" && (err != nil || size < 0) {
-			return nil, fmt.Errorf("couldn't read the size of %s", name)
+		size := 0
+		if len(flags) > 0 {
+			size, err = strconv.Atoi(fields[3])
+			if fields[0] != "160000" && (err != nil || size < 0) {
+				return nil, fmt.Errorf("couldn't read the size of %s", name)
+			}
 		}
 		files = append(files, Entry{name, fields[2], fields[0], size})
 	}
@@ -108,6 +123,9 @@ type ExitError struct {
 func (e *ExitError) Error() string {
 	return fmt.Sprintf("git %s: %s", e.Args[0], summary(e.Stderr))
 }
+
+// TimedOut is the exit code of a git that was stopped for taking too long.
+const TimedOut = 124
 
 // Code returns git's exit code, or -1 when err is not a git failure.
 func Code(err error) int {
@@ -198,6 +216,10 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	})
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never",
 		"GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "LC_ALL=C")
+	if r.NoFetch {
+		// Git before 2.45 may not know the first. The second allows only a made-up protocol.
+		cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none")
+	}
 	cmd.Env = append(cmd.Env, c.Env...)
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
@@ -227,7 +249,7 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 		return nil, err
 	}
 	if ctx.Err() == context.DeadlineExceeded {
-		return nil, &ExitError{Args: args, Code: 124, Stderr: fmt.Sprintf("timed out after %s", timeout)}
+		return nil, &ExitError{Args: args, Code: TimedOut, Stderr: fmt.Sprintf("timed out after %s", timeout)}
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -293,4 +315,23 @@ func (r Repo) BlobsContext(ctx context.Context, names []string) (map[string][]by
 		out = body[n+1:]
 	}
 	return files, nil
+}
+
+// Sizes reads the byte counts of blobs, by id. A blob git can't read is left out.
+func (r Repo) Sizes(ids []string) map[string]int {
+	sizes := map[string]int{}
+	if len(ids) == 0 {
+		return sizes
+	}
+	out, _ := r.RunWith(Cmd{Stdin: []byte(strings.Join(ids, "\n") + "\n")}, "cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)")
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[1] != "blob" {
+			continue
+		}
+		if size, err := strconv.Atoi(fields[2]); err == nil {
+			sizes[fields[0]] = size
+		}
+	}
+	return sizes
 }

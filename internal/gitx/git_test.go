@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -177,6 +178,30 @@ func TestGitNeverRunsTheOwnersAskpassProgram(t *testing.T) {
 	t.Setenv("GIT_ASKPASS", askpass)
 	t.Setenv("SSH_ASKPASS", askpass)
 	testutil.Require(t, !ls(Cmd{}, "-c", "core.askPass="+askpass), "git ran the owner's askpass program")
+}
+
+func TestNoFetchMakesAFileAPartialCloneLacksMissing(t *testing.T) {
+	source, dir := Repo{Dir: t.TempDir()}, filepath.Join(t.TempDir(), "partial")
+	testutil.NoError(t, os.WriteFile(filepath.Join(source.Dir, "file"), []byte("text"), 0o600))
+	for _, args := range [][]string{
+		{"init", "-q"}, {"config", "uploadpack.allowFilter", "true"}, {"add", "file"},
+		{"-c", "user.name=x", "-c", "user.email=x@example.net", "commit", "-qm", "one"},
+	} {
+		_, err := source.Run(args...)
+		testutil.NoError(t, err)
+	}
+	id, err := source.Run("rev-parse", "HEAD:file")
+	testutil.NoError(t, err)
+	address := "file:///" + strings.TrimPrefix(filepath.ToSlash(source.Dir), "/")
+	_, err = Repo{}.Run("clone", "-q", "--filter=blob:none", "--no-checkout", address, dir)
+	testutil.NoError(t, err)
+
+	local := Repo{Dir: dir, NoFetch: true}
+	blobs, err := local.Blobs([]string{id})
+	testutil.Check(t, err != nil || len(blobs) == 0, "read %q without a fetch", blobs)
+	testutil.CheckEqual(t, len(local.Sizes([]string{id})), 0)
+	// Reading it without NoFetch gets it from the source.
+	testutil.CheckEqual(t, Repo{Dir: dir}.Sizes([]string{id})[id], 4)
 }
 
 func TestMacSkipsApplesGitLauncher(t *testing.T) {

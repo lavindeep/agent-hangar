@@ -281,7 +281,11 @@ func (d *Hangar) tidy(l *local) {
 	if _, err := d.repo.Run("config", "--get-regexp", `^(gc|maintenance)\.auto$`); gitx.Code(err) != 1 {
 		return // one of them is set
 	}
+	// Saved first, so a sync that fails later doesn't start another one at once.
 	l.TidiedAt = d.env.Now()
+	if d.saveLocal(*l) != nil {
+		return
+	}
 	_, _ = d.repo.Run("gc", "--cruft", "--quiet")
 }
 

@@ -34,3 +34,21 @@ func TestAutoModeHoldsAnEditOfAFileAcceptedMeanwhile(t *testing.T) {
 	testutil.Equal(t, w.git("show", "main:"+defaultRules), "From beta.")
 	a.expectPending(a.changeID(defaultRules), true)
 }
+
+// An edit the library already took is settled. The next edit of that file is a new one, so
+// auto mode must accept it.
+func TestAutoModeAcceptsANewEditAfterTheLibraryTookTheLastOne(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.pair()
+	a.edit("skills/broken/notes.md", "No SKILL.md, so auto mode still has a change to look at.\n")
+	for _, m := range []*machine{a, b} {
+		m.edit(defaultRules, "Same on both.\n")
+		m.sync()
+	}
+	b.accept(b.changeID(defaultRules))
+	b.must(b.SetMode("auto"))
+	a.sync()
+	a.edit(defaultRules, "Newer.\n")
+	a.sync()
+	testutil.Equal(t, w.git("show", "main:"+defaultRules), "Newer.")
+}

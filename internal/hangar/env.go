@@ -98,6 +98,11 @@ type local struct {
 	// Consumed maps a file this machine has of its own to the version the library took,
 	// for a file the library no longer has. That version isn't offered again.
 	Consumed map[string]string `json:"consumed,omitempty"`
+	// Finished lists decisions from other machines that ran here and may still be queued.
+	Finished []request `json:"finished,omitempty"`
+	// TakenFrom is the last commit Consumed covers, set while the library can't be read.
+	// Reports made meanwhile name newer commits.
+	TakenFrom string `json:"takenFrom,omitempty"`
 	// Seen is when each waiting change was first noticed, and what the accepted version of
 	// its item was then.
 	Seen      map[string]noticed `json:"seen,omitempty"`

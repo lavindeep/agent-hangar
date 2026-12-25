@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
 )
 
@@ -859,7 +860,7 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 	if by == Auto {
 		// The mode can have changed since this machine looked: fetched again, or on a retry.
 		if m, _ := d.readManifest(base); m.Mode != manifest.ModeAuto {
-			return "", fmt.Errorf("%s now needs a person: the mode changed", item)
+			return "", fmt.Errorf("%s now needs a person: %w", item, errModeChanged)
 		}
 	}
 	// The report can be older than the library, so ask the library itself.
@@ -977,8 +978,9 @@ func (d *Hangar) acceptSeparate(base, source, machine, from string, p pendingIte
 	})
 }
 
-// autoAccept takes eligible edits after the quiet period and reports the next time to check.
-func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time, err error) {
+// autoAccept takes eligible edits after the quiet period. It reports why any was refused and
+// the next time to check.
+func (d *Hangar) autoAccept(s survey) (accepted bool, refused []string, recheck time.Time, err error) {
 	for _, p := range s.State.Pending {
 		if p.Origin != "edit" || p.Held || p.Item == manifest.File {
 			continue
@@ -997,13 +999,24 @@ func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time, err err
 			continue
 		}
 		// Bound to the accepted version the edit was made on, so a newer one is never replaced.
-		if err := d.accept([]pick{{d.id.ID, p.Item, offerVersion(p.Version, p.Base)}}, Auto, false, ""); err == nil {
+		err := d.accept([]pick{{d.id.ID, p.Item, offerVersion(p.Version, p.Base)}}, Auto, false, "")
+		var changed *StaleChangeError
+		switch {
+		case err == nil:
 			accepted = true
-		} else if errors.Is(err, errApplying) {
-			return accepted, recheck, err
+		case errors.Is(err, errApplying):
+			return accepted, refused, recheck, err
+		case !errors.As(err, &changed) && !errors.Is(err, errMoved) && !errors.Is(err, errModeChanged):
+			// The next sync settles those by itself. Anything else needs the owner. The other
+			// machines read this, and Git's own message can hold what a local hook printed.
+			var git *gitx.ExitError
+			if errors.As(err, &git) {
+				err = errors.New("Git couldn't update the repository. Accept it yourself to see why")
+			}
+			refused = append(refused, fmt.Sprintf("Auto mode couldn't accept %s: %v.", p.Item, err))
 		}
 	}
-	return accepted, recheck, nil
+	return accepted, refused, recheck, nil
 }
 
 // readState returns another machine's last report.

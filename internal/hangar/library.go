@@ -1100,6 +1100,7 @@ func (d *Hangar) fileCommit(name string, content []byte) (string, error) {
 }
 
 var errMoved = errors.New("the library changed while Agent Hangar was working")
+var errModeChanged = errors.New("the mode changed")
 var errApplying = errors.New("the library took it, but this machine couldn't catch up yet")
 
 // publish builds a commit on top of the newest accepted commit and pushes it to main.
@@ -1128,7 +1129,10 @@ func (d *Hangar) publish(l *local, build func(base string) (string, error)) erro
 			}
 			return nil
 		}
-		if !strings.Contains(err.Error(), "rejected") && !strings.Contains(err.Error(), "fetch first") && !strings.Contains(err.Error(), "non-fast-forward") {
+		// Try again only if another machine pushed first. A rule on the repository also rejects
+		// a push, and trying again can't help there.
+		var exit *gitx.ExitError
+		if !errors.As(err, &exit) || !strings.Contains(exit.Stderr, "rejected]") || d.fetch() != nil || d.rev(originRef) == base {
 			return fmt.Errorf("couldn't push to the repository, so nothing was changed: %w", err)
 		}
 	}

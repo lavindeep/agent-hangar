@@ -220,9 +220,11 @@ func (d *Hangar) sync() (Report, error) {
 				return Report{}, err
 			}
 			var accepted bool
-			if accepted, recheck, err = d.autoAccept(s); err != nil {
+			var refused []string
+			if accepted, refused, recheck, err = d.autoAccept(s); err != nil {
 				return Report{}, err
 			}
+			problems = append(problems, refused...)
 			if l, err = d.loadLocal(); err != nil {
 				return Report{}, err
 			}

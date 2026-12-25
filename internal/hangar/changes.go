@@ -404,6 +404,10 @@ func (d *Hangar) OfferAgain(machine, item string) error {
 	if err != nil {
 		return err
 	}
+	if s.Unreadable {
+		// The listed targets come from an older report, so they can't show what a review would offer.
+		return errors.Join(fmt.Errorf("the library can't be read, so %s stays on this machine only. Repair the library, then try again", item), d.saveSurvey(&l, s))
+	}
 	if !canOffer(s.State, item) || !d.offerHere(item, &l) {
 		return errors.Join(unavailable, d.saveSurvey(&l, s))
 	}

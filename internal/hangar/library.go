@@ -585,6 +585,7 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string, modes bool) ma
 	if len(commits) == 0 {
 		return nil
 	}
+	touched := d.touched(commits)
 	out := map[string]string{}
 	for _, entry := range edits {
 		local := ""
@@ -605,7 +606,7 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string, modes bool) ma
 				local = mode + " " + oid
 			}
 		}
-		for _, commit := range commits {
+		for _, commit := range touched[entry.Path] {
 			// The commit must have changed the path, or the content came from somewhere else.
 			if d.entryAt(commit, entry.Path, modes) == local && d.entryAt(commit+"^", entry.Path, modes) != local {
 				out[entry.Path] = local
@@ -614,6 +615,36 @@ func (d *Hangar) superseded(edits []statusEntry, from, to string, modes bool) ma
 		}
 	}
 	return out
+}
+
+// touched lists, for each path, the commits that changed it from their first parent. It is
+// empty when git fails, so no edit counts as superseded. The ids go through stdin because
+// Windows limits the length of a command line.
+func (d *Hangar) touched(commits []string) map[string][]string {
+	ids, stdin := map[string]bool{}, ""
+	for _, commit := range commits {
+		// With log.showSignature on, a signed commit's id comes with the signature check's
+		// text, and no lookup finds it.
+		if !strings.Contains(commit, "\n") {
+			ids[commit] = true
+			stdin += commit + "\n"
+		}
+	}
+	out, err := d.repo.Raw(gitx.Cmd{Stdin: []byte(stdin)},
+		"diff-tree", "--stdin", "-r", "--root", "--name-only", "--no-renames", "--diff-merges=first-parent", "-z")
+	if err != nil {
+		return nil
+	}
+	touched, commit := map[string][]string{}, ""
+	for field := range strings.SplitSeq(string(out), "\x00") {
+		// Git prints a commit's id, then the paths it changed.
+		if ids[field] {
+			commit = field
+		} else {
+			touched[field] = append(touched[field], commit)
+		}
+	}
+	return touched
 }
 
 // entryAt is a path's entry in a commit, its mode only when modes is set, or "" when the

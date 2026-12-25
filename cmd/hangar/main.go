@@ -391,17 +391,18 @@ func run(args []string) error {
 		if err := ownerOnly("rollback"); err != nil {
 			return err
 		}
-		if err := d.CanRollBack(rest[0]); err != nil {
+		commit, err := d.CanRollBack(rest[0])
+		if err != nil {
 			return err
 		}
-		diff, err := d.HistoryDiff(rest[0])
+		diff, err := d.HistoryDiff(commit)
 		if err != nil {
 			return err
 		}
 		printDiff(os.Stderr, diff)
 		overview := d.Overview()
 		for _, entry := range overview.History {
-			if strings.HasPrefix(entry.Commit, strings.ToLower(rest[0])) {
+			if entry.Commit == commit {
 				if note := leavingNote(entry, diff, machineNames(overview)); note != "" {
 					fmt.Fprintln(os.Stderr, note)
 				}
@@ -410,7 +411,7 @@ func run(args []string) error {
 		if err := confirm("rollback", "Roll back this change on every machine?"); err != nil {
 			return err
 		}
-		if err := d.Rollback(rest[0]); err != nil {
+		if err := d.Rollback(commit); err != nil {
 			return err
 		}
 		fmt.Println("Rolled back.")

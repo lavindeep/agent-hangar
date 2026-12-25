@@ -225,7 +225,7 @@ func (d *Hangar) RollbackAt(head, commit string) error {
 		if head != "" && head != base {
 			return "", errors.New("the library changed. Refresh History and review the change again")
 		}
-		full, err := d.rollbackTarget(commit)
+		full, err := d.CanRollBack(commit)
 		if err != nil {
 			return "", err
 		}
@@ -265,13 +265,9 @@ func (d *Hangar) RollbackAt(head, commit string) error {
 	})
 }
 
-// CanRollBack says why commit can't be rolled back, so the owner isn't asked first.
-func (d *Hangar) CanRollBack(commit string) error {
-	_, err := d.rollbackTarget(commit)
-	return err
-}
-
-func (d *Hangar) rollbackTarget(commit string) (string, error) {
+// CanRollBack returns commit's full id, or why it can't be rolled back, so the owner isn't
+// asked first. A name such as HEAD can mean a newer commit by the time they answer.
+func (d *Hangar) CanRollBack(commit string) (string, error) {
 	full := d.rev(commit + "^{commit}")
 	if full == "" {
 		return "", fmt.Errorf("%s isn't a commit in the library", commit)

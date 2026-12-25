@@ -145,6 +145,7 @@ func (d *Hangar) sync() (Report, error) {
 		return Report{}, err
 	}
 	var recheck time.Time
+	late := false
 	if online && !s.Unreadable {
 		resurvey, failed := d.runRequests(&l, s)
 		if resurvey {
@@ -156,11 +157,16 @@ func (d *Hangar) sync() (Report, error) {
 			}
 		}
 		problems = append(problems, failed...)
-		if s.Library.Manifest.Mode == manifest.ModeAuto {
+		if s.Library.Manifest.Mode == manifest.ModeAuto && len(s.State.Pending) > 0 {
+			// Each accept fetches again. A decision that arrives with it is too late for this
+			// sync, so the next repository check must see it as new.
+			queue, main := d.rev(requestsRef(d.id.ID)), d.rev(originRef)
 			var accepted bool
 			if accepted, recheck, err = d.autoAccept(s); err != nil {
 				return Report{}, err
 			}
+			newest := d.rev(originRef)
+			late = d.rev(requestsRef(d.id.ID)) != queue || newest != main && newest != d.head()
 			if accepted {
 				if s, err = d.survey(&l); err != nil {
 					return Report{}, err
@@ -178,6 +184,8 @@ func (d *Hangar) sync() (Report, error) {
 			uploadFailed = true
 			s.State.Problems = append(s.State.Problems, fmt.Sprintf("couldn't report this machine's state: %v.", err))
 			_ = writeJSON(d.statePath(), s.State)
+		} else if late {
+			l.RemoteDigest = ""
 		}
 	}
 	if err := d.saveLocal(l); err != nil {

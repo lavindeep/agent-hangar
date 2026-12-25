@@ -35,14 +35,19 @@ func TestOnlyExplicitIndexesOverrideTheLibraryIndex(t *testing.T) {
 	}
 }
 
-func TestACommandIgnoresAnotherRepositorysGitDir(t *testing.T) {
+func TestACommandIgnoresAnotherRepository(t *testing.T) {
 	other, repo := Repo{Dir: t.TempDir()}, Repo{Dir: t.TempDir()}
 	for _, r := range []Repo{other, repo} {
 		_, err := r.Run("init", "-q")
 		testutil.NoError(t, err)
 	}
 	t.Setenv("GIT_DIR", filepath.Join(other.Dir, ".git"))
-	_, err := repo.Run("config", "test.key", "here")
+	t.Setenv("GIT_WORK_TREE", other.Dir)
+	testutil.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "mine"), nil, 0o600))
+	files, err := repo.Run("ls-files", "--others")
+	testutil.NoError(t, err)
+	testutil.CheckEqual(t, files, "mine")
+	_, err = repo.Run("config", "test.key", "here")
 	testutil.NoError(t, err)
 	config, err := os.ReadFile(filepath.Join(repo.Dir, ".git", "config"))
 	testutil.NoError(t, err)

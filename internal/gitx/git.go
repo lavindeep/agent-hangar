@@ -179,7 +179,7 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	// for Dir must not change another repository.
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return strings.EqualFold(key, "GIT_INDEX_FILE") || strings.EqualFold(key, "GIT_DIR")
+		return slices.Contains([]string{"GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE"}, strings.ToUpper(key))
 	})
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never",
 		"GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "LC_ALL=C")

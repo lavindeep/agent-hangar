@@ -38,6 +38,14 @@ type request struct {
 	Review  string    `json:"review,omitempty"`
 }
 
+// finished reports whether a queued decision already ran here. It leaves out Batch and
+// Review, which an older Agent Hangar drops when it adds a decision to the queue.
+func (l local) finished(req request) bool {
+	return slices.ContainsFunc(l.Finished, func(done request) bool {
+		return done.Item == req.Item && done.Action == req.Action && done.Version == req.Version && done.At.Equal(req.At)
+	})
+}
+
 func (d *Hangar) readRequests(machine string) []request {
 	data, _ := d.show(requestsRef(machine), "requests.json")
 	return decodeRequests(data)
@@ -203,6 +211,7 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 	ref := requestsRef(d.id.ID)
 	old := d.rev(ref)
 	if old == "" {
+		l.Finished = nil
 		return false, nil
 	}
 	list := d.readRequests(d.id.ID)
@@ -212,7 +221,10 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 	retry := make(map[string]bool)
 	var batches [][]pendingItem
 	batchIndex := make(map[string]int)
-	for _, req := range list {
+	for i, req := range list {
+		if l.finished(req) {
+			continue
+		}
 		if req.Action == "offer" {
 			if canOffer(s.State, req.Item) {
 				resurvey = d.offerHere(req.Item, l) || resurvey
@@ -225,8 +237,15 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 		}
 		match, err := d.requestMatches(s.State.Head, req, p)
 		if err != nil {
-			// No discards have run yet. Keep the queue intact for the next sync.
-			return resurvey, append(failed, fmt.Sprintf("couldn't check the replacement for %s: %v", p.Item, err))
+			// No discards have run yet. Leave them and the rest of the queue for the next sync.
+			failed = append(failed, fmt.Sprintf("couldn't check the replacement for %s: %v", p.Item, err))
+			for j, waiting := range list {
+				if j >= i || waiting.Action == "discard" {
+					retry[waiting.Item] = true
+				}
+			}
+			batches = nil
+			break
 		}
 		if !match {
 			continue
@@ -264,10 +283,24 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 			failed = append(failed, fmt.Sprintf("couldn't finish the discard requested by another machine: %v.", err))
 		}
 	}
-	// A completed decision must not run again if the same draft reappears.
-	if len(retry) == 0 || len(retry) < len(list) {
-		remaining := slices.DeleteFunc(list, func(r request) bool { return !retry[r.Item] })
-		_, _ = d.pushRequests(ref, old, remaining)
+	// A completed decision must not run again if the same draft reappears. The push fails
+	// if the queue grew or the network is down, so save what ran before trying it.
+	var remaining, done []request
+	for _, req := range list {
+		if retry[req.Item] && !l.finished(req) {
+			remaining = append(remaining, req)
+		} else {
+			done = append(done, req)
+		}
+	}
+	l.Finished = done
+	if err := d.saveLocal(*l); err != nil {
+		return resurvey, append(failed, fmt.Sprintf("couldn't save the decisions this machine carried out: %v.", err))
+	}
+	if len(remaining) == 0 || len(done) > 0 {
+		if sent, _ := d.pushRequests(ref, old, remaining); sent {
+			l.Finished = nil
+		}
 	}
 	return resurvey, failed
 }

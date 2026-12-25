@@ -2,7 +2,6 @@ package hangar
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -461,35 +460,23 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	// The skill is read from git's own records, not from checked out files. A link in the
 	// repository then can't lead the copy elsewhere on this machine, and sizes are known
 	// before anything is read.
-	src := gitx.Repo{Dir: temp}
-	rev := "HEAD"
-	fetch := func(filter string) error {
-		if ref == "" {
-			_, err := (gitx.Repo{}).Run("clone", "--quiet", "--depth", "1", filter, "--no-checkout", "--origin", importRemote, "--", repoURL, temp)
-			return err
-		}
-		// git clone --branch takes neither a commit nor a full ref, so a page link's ref is
-		// fetched, into a repository of the same object format as the one it comes from.
-		rev = "FETCH_HEAD"
-		_, err := src.Run("fetch", "--quiet", "--depth", "1", filter, "--no-tags", "--", importRemote, ref)
-		return err
+	src := gitx.Repo{Dir: filepath.Join(temp, "partial"), NoFetch: true}
+	err = fetchCommit(src.Dir, repoURL, ref, format, "--filter=blob:none")
+	// Whatever stops the short way, except a server too slow for either, the whole commit
+	// is the other way to get the skill.
+	whole := func() error {
+		src.Dir = filepath.Join(temp, "whole")
+		return fetchCommit(src.Dir, repoURL, ref, format)
 	}
-	if ref != "" {
-		if _, err = src.Run("init", "--quiet", "--object-format="+format); err == nil {
-			_, err = src.Run("remote", "add", "--", importRemote, repoURL)
-		}
-	}
-	if err == nil {
-		// Only the commit and its folders come first, without the files in them. A server
-		// that doesn't know the filter sends everything. One that forbids it names it.
-		err = fetch("--filter=blob:none")
-		var exit *gitx.ExitError
-		if errors.As(err, &exit) && strings.Contains(exit.Stderr, "blob:none") {
-			err = fetch("--no-filter")
-		}
+	if err != nil && gitx.Code(err) != gitx.TimedOut {
+		err = whole()
 	}
 	if err != nil {
 		return "", fetchFailed(repoURL, err)
+	}
+	rev := "HEAD"
+	if ref != "" {
+		rev = "FETCH_HEAD"
 	}
 	commit, err := src.Run("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
@@ -560,10 +547,19 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 	if pathErr != nil {
 		return "", pathErr
 	}
-	if err := fetchFiles(src, commit+":"+folder, cmp.Or(ref, "HEAD"), ids); err != nil {
-		return "", fetchFailed(repoURL, err)
-	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
 	sizes, total := src.Sizes(ids), 0
+	// A server without the filter has sent everything already.
+	if len(sizes) < len(ids) {
+		if err = fetchFiles(src.Dir, ids); err != nil && gitx.Code(err) != gitx.TimedOut {
+			err = whole()
+		}
+		if err != nil {
+			return "", fetchFailed(repoURL, err)
+		}
+		sizes = src.Sizes(ids)
+	}
 	for _, file := range files {
 		size, known := sizes[file.OID]
 		if !known {
@@ -624,37 +620,35 @@ func (d *Hangar) ImportLink(link string) (string, error) {
 // importRemote is a name no owner's git settings are likely to hold settings for.
 const importRemote = "hangar-import"
 
-// fetchFiles gets the contents of a skill's files in one trip. Git would otherwise fetch
-// each missing one alone when it is read. ids are the files to have, all inside tree.
-func fetchFiles(src gitx.Repo, tree, ref string, ids []string) error {
-	list, err := src.Run("rev-list", "--objects", "--missing=print", tree)
-	if err != nil {
+// fetchCommit fetches one commit into a new repository at dir. An empty ref is the default
+// branch.
+func fetchCommit(dir, repoURL, ref, format string, filter ...string) error {
+	git, fresh := gitx.Repo{Dir: dir}, gitx.Repo{}
+	if ref == "" {
+		args := append([]string{"clone", "--quiet", "--depth", "1", "--no-checkout", "--origin", importRemote}, filter...)
+		_, err := fresh.Run(append(args, "--", repoURL, dir)...)
 		return err
 	}
-	missing := map[string]bool{}
-	for line := range strings.SplitSeq(list, "\n") {
-		if id, found := strings.CutPrefix(line, "?"); found {
-			missing[id] = true
-		}
+	// git clone --branch takes neither a commit nor a full ref, so a page link's ref is
+	// fetched, into a repository of the same object format as the one it comes from.
+	if _, err := fresh.Run("init", "--quiet", "--object-format="+format, "--", dir); err != nil {
+		return err
 	}
-	var want strings.Builder
-	for _, id := range ids {
-		if missing[id] {
-			delete(missing, id)
-			want.WriteString(id + "\n")
-		}
+	if _, err := git.Run("remote", "add", "--", importRemote, repoURL); err != nil {
+		return err
 	}
-	if want.Len() == 0 {
-		return nil
-	}
-	// --refetch stops git from telling the server it has the commit, and so all its files.
-	// A check for submodules would fetch .gitmodules alone.
-	fetch := []string{"fetch", "--quiet", "--refetch", "--recurse-submodules=no", "--no-auto-maintenance", "--no-tags", "--no-write-fetch-head"}
-	_, err = src.RunWith(gitx.Cmd{Stdin: []byte(want.String())}, append(fetch, "--filter=blob:none", "--stdin", importRemote)...)
-	if err != nil && gitx.Code(err) != gitx.TimedOut {
-		// Some servers send files only as part of a commit, so ask for the whole commit.
-		_, err = src.Run(append(fetch, "--no-filter", "--depth", "1", "--", importRemote, ref)...)
-	}
+	args := append([]string{"fetch", "--quiet", "--depth", "1", "--no-tags"}, filter...)
+	_, err := git.Run(append(args, "--", importRemote, ref)...)
+	return err
+}
+
+// fetchFiles gets files by id in one trip, into a repository that has their commit.
+// --refetch stops git from telling the server it has the commit, and so all its files. A
+// check for submodules would fetch .gitmodules alone.
+func fetchFiles(dir string, ids []string) error {
+	_, err := gitx.Repo{Dir: dir}.RunWith(gitx.Cmd{Stdin: []byte(strings.Join(ids, "\n") + "\n")},
+		"fetch", "--quiet", "--refetch", "--recurse-submodules=no", "--no-auto-maintenance", "--no-tags",
+		"--no-write-fetch-head", "--filter=blob:none", "--stdin", importRemote)
 	return err
 }
 

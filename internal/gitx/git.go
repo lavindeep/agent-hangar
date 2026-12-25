@@ -18,6 +18,9 @@ import (
 // Repo is a git working tree, or a bare path for commands that need none.
 type Repo struct {
 	Dir string
+	// NoFetch keeps git from fetching an object that a partial clone lacks. Reading one
+	// is then an error.
+	NoFetch bool
 }
 
 // TreeNames takes the same revision, recursion flag and path arguments as ls-tree.
@@ -183,6 +186,10 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	})
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never",
 		"GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "LC_ALL=C")
+	if r.NoFetch {
+		// Git before 2.45 may not know the first. The second allows only a made-up protocol.
+		cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none")
+	}
 	cmd.Env = append(cmd.Env, c.Env...)
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)

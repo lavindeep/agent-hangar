@@ -104,10 +104,7 @@ func TestAnImportFetchesOnlyTheSkillsFiles(t *testing.T) {
 		"skills/pdf/two.txt":    "same",
 		"skills/pdf/.venv/tool": "left out",
 	})
-	address := "file://" + filepath.ToSlash(repo)
-	if !strings.HasPrefix(filepath.ToSlash(repo), "/") {
-		address = "file:///" + filepath.ToSlash(repo)
-	}
+	address := fileAddress(repo)
 	site := fakeSite(t, address, "https://github.com/hangar-test/")
 	links := []string{address + "#skills/pdf", site + "/tree/main/skills/pdf"}
 	imports := func(when string) {

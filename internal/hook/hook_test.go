@@ -2,6 +2,7 @@ package hook
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -171,5 +172,19 @@ func TestASessionLeavesOutProblemsOnlyTheOwnerCanFix(t *testing.T) {
 	text := strings.Join(notice(report, nil), "\n")
 	if strings.Contains(text, "only the owner") || !strings.Contains(text, "an agent can help") {
 		t.Errorf("the notice should carry every problem but the quiet ones: %q", text)
+	}
+}
+
+func TestGuardReadsLongHeredocsWithoutRecopyingThem(t *testing.T) {
+	allocated := func(lines int) uint64 {
+		command := "cat > notes <<EOF\n" + strings.Repeat("Run `go test`, then $(date).\n", lines) + "EOF"
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		commands(command, 0)
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	if short, long := allocated(500), allocated(4000); long > 16*short {
+		t.Errorf("a heredoc 8 times as long allocated %d times the memory", long/short)
 	}
 }

@@ -206,7 +206,7 @@ func commands(line string, quote rune) [][]string {
 	type frame struct {
 		quote, close rune
 		words        []string
-		word         string
+		word         *strings.Builder
 	}
 	type heredoc struct {
 		name           string
@@ -215,7 +215,7 @@ func commands(line string, quote rune) [][]string {
 	var (
 		all       [][]string
 		words     []string
-		word      strings.Builder
+		word      = &strings.Builder{}
 		in        bool // a word has started, even an empty quoted one
 		outer     []frame
 		delimiter []heredoc // here-documents whose bodies start at the next line
@@ -261,15 +261,14 @@ func commands(line string, quote rune) [][]string {
 			} else {
 				i++
 			}
-			outer = append(outer, frame{quote, close, words, word.String()})
+			outer = append(outer, frame{quote, close, words, word})
 			words, quote, in = nil, 0, false
-			word.Reset()
+			word = &strings.Builder{}
 		case quote == 0 && len(outer) > 0 && c == outer[len(outer)-1].close:
 			endCommand()
 			f := outer[len(outer)-1]
 			outer = outer[:len(outer)-1]
-			quote, words, in = f.quote, f.words, true
-			word.WriteString(f.word)
+			quote, words, word, in = f.quote, f.words, f.word, true
 		case quote == '"' || quote == hereBody:
 			if c == quote {
 				quote = 0

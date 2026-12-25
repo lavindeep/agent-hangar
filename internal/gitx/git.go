@@ -165,13 +165,6 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	// Every path names a file or folder. A pattern like draft[1].md would also match draft1.md.
 	full = append([]string{"--literal-pathspecs", "-c", "core.autocrlf=false", "-c", "core.quotePath=false"}, full...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	// A Git hook or another checkout can supply its own index. Only
-	// Hangar's explicit private indexes belong in library operations.
-
-	if c.Context != nil {
-		// An ssh helper can keep the output pipes open after git stops.
-		cmd.WaitDelay = time.Second
-	}
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return slices.Contains(repositoryVariables, strings.ToUpper(key))

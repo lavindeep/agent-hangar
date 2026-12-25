@@ -526,9 +526,73 @@ func Ignored(name string) bool {
 // to this user.
 func (p Placer) Save(path string) error { return p.SaveAs(path, p.backupName(path)) }
 
-// SaveLinked saves what a link points at, under the link's own name.
-func (p Placer) SaveLinked(link string) error {
-	return p.SaveAs(LinkTarget(link), p.backupName(link))
+// SaveLinked saves what each link points at, under the link's own name. It writes the
+// archive once when it can, and otherwise once for each link. After an error, the copies
+// before the failing link stay in the archive, and that link is returned.
+func (p Placer) SaveLinked(links []string) (string, error) {
+	if len(links) > 1 && p.saveTogether(links) {
+		return "", nil
+	}
+	for _, link := range links {
+		if err := p.SaveAs(LinkTarget(link), p.backupName(link)); err != nil {
+			return link, err
+		}
+	}
+	return "", nil
+}
+
+// saveTogether reports whether one write of the archive saved every link. If not, the
+// archive is as it was. It names each copy from the old archive alone, so it refuses links
+// where a copy in this write could change the name of a later one.
+func (p Placer) saveTogether(links []string) bool {
+	old, err := zip.OpenReader(p.Backup)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	var saved []*zip.File
+	if old != nil {
+		defer old.Close()
+		saved = old.File
+	}
+	type linkedCopy struct{ target, name, dest string }
+	var copies []linkedCopy
+	for _, link := range links {
+		item := linkedCopy{LinkTarget(link), p.backupName(link), ""}
+		item.dest = freeName(item.name, saved)
+		for number, tried := 1, ""; tried != item.dest; number++ {
+			tried = numbered(item.name, number)
+			if slices.ContainsFunc(copies, func(other linkedCopy) bool {
+				return strings.HasPrefix(other.dest+"/", tried+"/") || strings.HasPrefix(tried, other.dest+"/")
+			}) {
+				return false
+			}
+		}
+		if item.dest != item.name {
+			files, err := readTree(item.target, nil, nil, "")
+			if err != nil {
+				return false
+			}
+			if holdsCopy(saved, item.name, files) {
+				continue
+			}
+		}
+		copies = append(copies, item)
+	}
+	if old != nil {
+		// Windows can't replace an open file.
+		old.Close()
+	}
+	if len(copies) == 0 {
+		return true
+	}
+	return p.saveArchive(copies[0].name, func([]*zip.File) bool { return false }, func(writer *zip.Writer, _ string) error {
+		for _, item := range copies {
+			if _, err := readTree(item.target, nil, writer, item.dest); err != nil {
+				return err
+			}
+		}
+		return nil
+	}) == nil
 }
 
 func (p Placer) backupName(path string) string {

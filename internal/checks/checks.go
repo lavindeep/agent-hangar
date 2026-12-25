@@ -41,7 +41,7 @@ var secretPatterns = []secretPattern{
 	{"a Slack token", anyOf("xox"), regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)},
 	{"a Tailscale key", anyOf("tskey-"), regexp.MustCompile(`\btskey-[a-z]+-[A-Za-z0-9-]{16,}`)},
 	{"a Stripe key", anyOf("k_live_"), regexp.MustCompile(`\b[rs]k_live_[A-Za-z0-9]{20,}`)},
-	{"a password or token assignment", hasLongQuotedValue, regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["'][A-Za-z0-9+/_\-]{24,}["']`)},
+	{"a password or token assignment", hasLongQuotedValue, regexp.MustCompile(`(?i)(?:\b|_)(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["'][A-Za-z0-9+/_\-]{24,}["']`)},
 }
 
 func anyOf(literals ...string) func(string) bool {

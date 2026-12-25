@@ -23,6 +23,7 @@ func TestSecretFlagsKeysAndNamesTheLineWithoutQuotingIt(t *testing.T) {
 		"gitlab":            "glpat-" + strings.Repeat("Ab3_", 5),
 		"npm":               "//registry.npmjs.org/:_authToken=npm_" + strings.Repeat("aB3", 12),
 		"assignment":        `api_key = "` + strings.Repeat("x9", 16) + `"`,
+		"prefixed name":     `export DB_PASSWORD="` + strings.Repeat("x9", 16) + `"`,
 		"aws":               "AKIAIOSFODNN7EXAMPLE",
 		"tailscale":         "tskey-auth-" + strings.Repeat("k", 20),
 	} {
@@ -47,6 +48,7 @@ func TestSecretLeavesOrdinarySkillTextAlone(t *testing.T) {
 		"commit 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432 fixed it",
 		"token: ${{ secrets.GITHUB_TOKEN }}",
 		`password = os.environ["DB_PASSWORD"]`,
+		`GITHUB_TOKEN="$(gh auth token)"`,
 		"Use sk-ant-... as the key format.",
 	}
 	for _, line := range ordinary {

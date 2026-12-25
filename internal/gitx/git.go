@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -61,6 +63,31 @@ func (r Repo) Tree(ref, path string) ([]Entry, error) {
 		files = append(files, Entry{name, fields[2], fields[0], size})
 	}
 	return files, nil
+}
+
+// On macOS, /usr/bin/git is Apple's launcher. It finds the selected developer tools again on
+// every call, which takes longer than git itself does. Ask for the real git once instead.
+var appleGit = sync.OnceValue(func() string {
+	if path, err := exec.LookPath("git"); err != nil || path != "/usr/bin/git" {
+		return ""
+	}
+	out, err := exec.Command("/usr/bin/xcrun", "--find", "git").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+})
+
+func program() string {
+	if runtime.GOOS == "darwin" {
+		// An Xcode update can move git while the background program runs.
+		if path := appleGit(); path != "" {
+			if _, err := os.Stat(path); err == nil {
+				return path
+			}
+		}
+	}
+	return "git"
 }
 
 // Cmd supplies options for a git invocation.
@@ -154,7 +181,7 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	// An empty GIT_ASKPASS also stops git from falling back to core.askPass and SSH_ASKPASS.
 	// Every path names a file or folder. A pattern like draft[1].md would also match draft1.md.
 	full = append([]string{"--literal-pathspecs", "-c", "core.autocrlf=false", "-c", "core.quotePath=false"}, full...)
-	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd := exec.CommandContext(ctx, program(), full...)
 	if c.Context != nil {
 		// An ssh helper can keep the output pipes open after git stops.
 		cmd.WaitDelay = time.Second

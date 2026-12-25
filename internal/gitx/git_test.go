@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/lavindeep/agent-hangar/internal/testutil"
@@ -76,4 +78,21 @@ func TestGitNeverRunsTheOwnersAskpassProgram(t *testing.T) {
 	t.Setenv("GIT_ASKPASS", askpass)
 	t.Setenv("SSH_ASKPASS", askpass)
 	testutil.Require(t, !ls(Cmd{}, "-c", "core.askPass="+askpass), "git ran the owner's askpass program")
+}
+
+func TestMacSkipsApplesGitLauncher(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only macOS has the launcher")
+	}
+	// A Homebrew git earlier in PATH would hide the launcher.
+	t.Setenv("PATH", "/usr/bin:/bin")
+	path := program()
+	if !filepath.IsAbs(path) || path == "/usr/bin/git" {
+		t.Fatalf("git still runs through the launcher: %s", path)
+	}
+	want, err := exec.Command("/usr/bin/git", "version").Output()
+	testutil.NoError(t, err)
+	got, err := Repo{}.Raw(Cmd{}, "version")
+	testutil.NoError(t, err)
+	testutil.Equal(t, string(got), string(want))
 }

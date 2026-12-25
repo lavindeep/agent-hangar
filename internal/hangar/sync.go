@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
@@ -433,12 +432,6 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 	if err != nil {
 		return nil, err
 	}
-	var accepted map[string]string
-	if len(edits)+len(applied.Found) > 0 {
-		if accepted, err = d.itemVersions(head); err != nil {
-			return nil, err
-		}
-	}
 	byItem := map[string]*pendingItem{}
 	for _, entry := range edits {
 		item := itemOf(entry.Path)
@@ -447,7 +440,7 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 		}
 		p, seen := byItem[item]
 		if !seen {
-			p = &pendingItem{Item: item, Origin: "edit", InLibrary: accepted[item] != ""}
+			p = &pendingItem{Item: item, Origin: "edit"}
 			byItem[item] = p
 		}
 		p.Files = append(p.Files, api.FileChange{Path: entry.Path, Status: entry.Status})
@@ -464,13 +457,19 @@ func (d *Hangar) pending(head string, applied applyResult, l *local) ([]pendingI
 	now := d.env.Now()
 	seen := map[string]noticed{}
 	out := make([]pendingItem, 0, len(byItem))
-	for _, item := range sortedKeys(byItem) {
+	items := sortedKeys(byItem)
+	accepted, err := d.versionsOf(head, items)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
 		p := byItem[item]
 		kind, name := kindOf(item)
 		root := d.libraryPath(item)
 		if p.Origin == "found" {
 			root = p.source
 		} else {
+			p.InLibrary = accepted[item] != ""
 			for _, t := range applied.Placements {
 				if readsItem(t, kind, name) {
 					p.LiveOn = append(p.LiveOn, t.ID)
@@ -612,9 +611,17 @@ func readFiles(root, item string) []checks.File {
 // leave this machine, and fills in each change's version and files. It returns "" when
 // nothing waits. A held change is left out, so a secret never reaches the repository.
 func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
+	var items, edited []string // what isn't held, and the edits among it
+	for _, p := range pending {
+		if !p.Held {
+			items = append(items, p.Item)
+			if p.Origin != "found" {
+				edited = append(edited, p.Item)
+			}
+		}
+	}
 	commit, err := d.commitOn(head, "waiting changes", machineSignature, func(ix *index) error {
 		var found []*pendingItem
-		var edited []string
 		for i := range pending {
 			p := &pending[i]
 			switch {
@@ -623,8 +630,6 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 				p.Version = d.heldVersion(*p)
 			case p.Origin == "found":
 				found = append(found, p)
-			default:
-				edited = append(edited, p.Item)
 			}
 		}
 		if err := ix.addFound(found); err != nil {
@@ -641,10 +646,7 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	if commit == "" {
 		// A queued Keep still needs to match the machine's exact copy.
 		var snapshot string
-		if !slices.ContainsFunc(pending, func(p pendingItem) bool { return !p.Held && p.Origin == "found" }) {
-			return "", nil
-		}
-		versions, err := d.itemVersions(head)
+		versions, err := d.versionsOf(head, items)
 		if err != nil {
 			return "", err
 		}
@@ -661,12 +663,6 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	}
 	// The check that counts is on the exact bytes about to be uploaded. A file can change
 	// after the first look, and the first look skips large files.
-	var items []string
-	for _, p := range pending {
-		if !p.Held {
-			items = append(items, p.Item)
-		}
-	}
 	changed, reasons := d.secretsIn(head, commit, items)
 	heldMore := false
 	for index := range pending {
@@ -683,7 +679,7 @@ func (d *Hangar) snapshot(head string, pending []pendingItem) (string, error) {
 	if heldMore {
 		return d.snapshot(head, pending)
 	}
-	versions, err := d.itemVersions(commit)
+	versions, err := d.versionsOf(commit, items)
 	if err != nil {
 		return "", err
 	}
@@ -739,101 +735,86 @@ func (d *Hangar) secretsIn(head, commit string, items []string) (changed map[str
 	// What can't be read can't be called clean, so every failure here holds the item.
 	unreadable := " couldn't be checked for secrets. Check that Hangar can read it on " + d.id.Name + "."
 	changed, reasons = map[string][]fileDiff{}, map[string]string{}
-	files, err := d.diffFiles(head, commit)
 	wanted := map[string]bool{}
 	for _, item := range items {
 		wanted[item] = true
-		if err != nil {
+	}
+	files, err := d.diffFiles(head, commit)
+	if err != nil {
+		for _, item := range items {
 			reasons[item] = item + unreadable
 		}
+		return changed, reasons
 	}
 	var ids []string
 	for _, file := range files {
 		for _, item := range itemsAbove(wanted, file.Path) {
 			changed[item] = append(changed[item], file)
 		}
-		if file.Status != "deleted" {
-			ids = append(ids, file.oid)
-		}
+		ids = append(ids, file.oid)
 	}
 	sizes := d.repo.Sizes(ids)
 
 	type blob struct {
 		item, path, oid string
 		size            int
-		reason          string // why it can't be checked
 	}
-	var check func([]blob)
-	check = func(batch []blob) {
-		var ids []string
-		for _, b := range batch {
-			if b.reason == "" {
-				ids = append(ids, b.oid)
+	var blobs []blob
+	// blocked says why an item's first file that can't be read holds it. The files before
+	// that one are still checked, because a secret in them is the reason to show.
+	blocked := map[string]string{}
+	for _, item := range items {
+		for _, file := range changed[item] {
+			size, known := sizes[file.oid]
+			switch {
+			case file.Status == "deleted":
+				continue
+			case file.mode == "120000":
+				blocked[item] = file.Path + " is a link. Replace it with a regular file on " + d.id.Name + " so Hangar can check it for secrets."
+			case !known: // a submodule, or an object git can't read
+				blocked[item] = file.Path + unreadable
+			case size > scanLimit:
+				blocked[item] = fmt.Sprintf("%s is too large to check for secrets. Reduce it to %d MiB or less on %s.", file.Path, scanLimit>>20, d.id.Name)
 			}
+			if blocked[item] != "" {
+				break
+			}
+			blobs = append(blobs, blob{item, file.Path, file.oid, size})
 		}
-		blobs, err := d.repo.Blobs(ids)
-		// One object git can't read ends the whole batch, so each item is then read alone.
-		if err != nil && batch[0].item != batch[len(batch)-1].item {
-			for len(batch) > 0 {
-				next := slices.IndexFunc(batch, func(b blob) bool { return b.item != batch[0].item })
-				if next < 0 {
-					next = len(batch)
-				}
-				check(batch[:next])
-				batch = batch[next:]
+	}
+	// Bound each batch by the size we already allow for one file. One object git can't read
+	// ends its whole batch, so from then on each item is read alone.
+	alone := false
+	for len(blobs) > 0 {
+		var ids []string
+		total := 0
+		for _, b := range blobs {
+			if total += b.size; total > scanLimit || alone && b.item != blobs[0].item {
+				break
 			}
-			return
+			ids = append(ids, b.oid)
+		}
+		batch := blobs[:len(ids)]
+		contents, err := d.repo.Blobs(ids)
+		if err != nil && batch[0].item != batch[len(batch)-1].item {
+			alone = true
+			continue
 		}
 		for _, b := range batch {
 			if reasons[b.item] != "" {
 				continue
 			}
-			content, ok := blobs[b.oid]
-			if b.reason != "" {
-				reasons[b.item] = b.reason
-			} else if !ok || len(content) != b.size {
+			if content, ok := contents[b.oid]; !ok || len(content) != b.size {
 				reasons[b.item] = b.path + unreadable
 			} else if reason := checks.Secret([]checks.File{{Path: b.path, Content: content}}); reason != "" {
 				reasons[b.item] = d.secretWarning(reason)
 			}
 		}
+		blobs = blobs[len(batch):]
 	}
-	// Check the same blobs Git listed. Bound each batch by the size we already allow for
-	// one file, even for many items or a skill with many large assets.
-	var batch []blob
-	total := 0
-	for _, item := range items {
-		for _, file := range changed[item] {
-			if file.Status == "deleted" {
-				continue
-			}
-			size, known := sizes[file.oid]
-			b := blob{item: item, path: file.Path, oid: file.oid, size: size}
-			switch {
-			case file.mode == "120000":
-				b.reason = file.Path + " is a link. Replace it with a regular file on " + d.id.Name + " so Hangar can check it for secrets."
-			case file.mode == "160000" || !known:
-				b.reason = file.Path + unreadable
-			case size > scanLimit:
-				b.reason = fmt.Sprintf("%s is too large to check for secrets. Reduce it to %d MiB or less on %s.", file.Path, scanLimit>>20, d.id.Name)
-			}
-			if b.reason != "" {
-				b.size = 0
-			}
-			if total+b.size > scanLimit {
-				check(batch)
-				batch, total = nil, 0
-			}
-			if reasons[item] != "" {
-				break
-			}
-			batch, total = append(batch, b), total+b.size
-			if b.reason != "" {
-				break
-			}
-		}
+	for item, reason := range blocked {
+		reasons[item] = cmp.Or(reasons[item], reason)
 	}
-	check(batch)
 	return changed, reasons
 }
 

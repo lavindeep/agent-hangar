@@ -705,6 +705,10 @@ func (ix *index) onPaths(paths []string, args ...string) error {
 	return err
 }
 
+// maxNamed is how many items a git command names in its arguments, so git reads only those.
+// For more, it lists the whole library, because Windows limits a command line's length.
+const maxNamed = 100
+
 // itemsAbove returns the items that path is, or is inside, as git matches a path to them.
 // There can be two: agents/a.md, once it is a folder, and agents/a.md/b.md.
 func itemsAbove(items map[string]bool, path string) []string {
@@ -727,10 +731,16 @@ func (ix *index) addItems(items []string) error {
 	if err != nil {
 		return err
 	}
-	wanted, tracked, roots := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	wanted, tracked := map[string]bool{}, map[string]bool{}
+	// Ignore rules count everywhere but in skills/, so its items are listed by themselves.
+	var skills, others []string
 	for _, item := range items {
-		root, _, _ := strings.Cut(item, "/")
-		wanted[item], roots[root] = true, true
+		wanted[item] = true
+		if strings.HasPrefix(item, "skills/") {
+			skills = append(skills, item)
+		} else {
+			others = append(others, item)
+		}
 	}
 	for path := range strings.SplitSeq(string(listing), "\x00") {
 		for _, item := range itemsAbove(wanted, path) {
@@ -740,20 +750,22 @@ func (ix *index) addItems(items []string) error {
 	if err := ix.onPaths(sortedKeys(tracked), "add", "-u"); err != nil {
 		return err
 	}
-	// Ignore rules count everywhere but in skills/, so it is listed by itself.
-	var untracked []string
-	if roots["skills"] {
-		if untracked, err = ix.d.untracked(ix.cmd(nil), "skills"); err != nil {
-			return err
-		}
-		delete(roots, "skills")
+	if len(skills) > maxNamed {
+		skills = []string{"skills"}
 	}
-	if len(roots) > 0 {
-		others, err := ix.d.untracked(ix.cmd(nil), sortedKeys(roots)...)
+	if len(others) > maxNamed {
+		others = []string{"instructions", "agents", "settings", "hangar.toml"}
+	}
+	var untracked []string
+	for _, paths := range [][]string{skills, others} {
+		if len(paths) == 0 {
+			continue
+		}
+		files, err := ix.d.untracked(ix.cmd(nil), paths...)
 		if err != nil {
 			return err
 		}
-		untracked = append(untracked, others...)
+		untracked = append(untracked, files...)
 	}
 	untracked = slices.DeleteFunc(untracked, func(path string) bool { return len(itemsAbove(wanted, path)) == 0 })
 	return ix.onPaths(untracked, "add", "-f")
@@ -857,33 +869,24 @@ type foundFile struct {
 var quotePath = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`)
 
 // storeFiles stores the content already read from files and returns the blob ids. One git
-// process reads the files again, and a file it reads differently has changed since. The
-// content read here is what Hangar compared, so then git gets that content instead.
+// process reads the files again. Where its id differs, the file has changed since, and where
+// it gave none, it couldn't open that file or one before it. Git then gets the content.
 func (d *Hangar) storeFiles(files []foundFile) ([]string, error) {
-	var ids []string
-	for len(ids) < len(files) {
-		rest := files[len(ids):]
-		var paths strings.Builder
-		for _, f := range rest {
-			paths.WriteString(`"` + quotePath.Replace(f.source) + "\"\n")
+	var paths strings.Builder
+	for _, f := range files {
+		paths.WriteString(`"` + quotePath.Replace(f.source) + "\"\n")
+	}
+	out, _ := d.repo.RunWith(gitx.Cmd{Stdin: []byte(paths.String())}, "hash-object", "-w", "--no-filters", "--stdin-paths")
+	ids := append(strings.Fields(out), make([]string, len(files))...)[:len(files)]
+	for i, f := range files {
+		if isBlob(ids[i], f.content) {
+			continue
 		}
-		// Git stops at a file it can't open. That one is stored alone, and git goes on after it.
-		out, _ := d.repo.RunWith(gitx.Cmd{Stdin: []byte(paths.String())}, "hash-object", "-w", "--no-filters", "--stdin-paths")
-		hashed := strings.Fields(out)
-		for i, f := range rest {
-			if i < len(hashed) && isBlob(hashed[i], f.content) {
-				ids = append(ids, hashed[i])
-				continue
-			}
-			id, err := d.storeBlob(f.content)
-			if err != nil {
-				return nil, fmt.Errorf("couldn't store %s: %w", f.path, err)
-			}
-			ids = append(ids, id)
-			if i >= len(hashed) {
-				break
-			}
+		id, err := d.storeBlob(f.content)
+		if err != nil {
+			return nil, fmt.Errorf("couldn't store %s: %w", f.path, err)
 		}
+		ids[i] = id
 	}
 	return ids, nil
 }
@@ -902,6 +905,9 @@ func isBlob(id string, content []byte) bool {
 // addFound writes the real files and folders of found items, from outside the clone. It
 // holds at most scanLimit of their content at a time, or one larger file.
 func (ix *index) addFound(found []*pendingItem) error {
+	if len(found) == 0 {
+		return nil
+	}
 	items := make([]string, len(found))
 	for i, p := range found {
 		items[i] = p.Item

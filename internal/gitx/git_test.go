@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -63,7 +64,7 @@ func TestGitEndsAtTheLimitWhileItsHelperHoldsThePipes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		name = "git.exe"
 	}
-	run := func(command string, limit time.Duration) (out string, err error, helperFinished bool) {
+	run := func(ctx context.Context, command string, limit time.Duration) (out string, err error, helperFinished bool) {
 		dir := t.TempDir()
 		hold := filepath.Join(dir, "hold")
 		testutil.NoError(t, os.WriteFile(filepath.Join(dir, name), program, 0o755))
@@ -72,19 +73,23 @@ func TestGitEndsAtTheLimitWhileItsHelperHoldsThePipes(t *testing.T) {
 		t.Setenv("GITX_STAND_IN", dir)
 		defer func(limit time.Duration) { timeout = limit }(timeout)
 		timeout = limit
-		out, err = Repo{}.Run(command)
+		out, err = Repo{}.RunWith(Cmd{Context: ctx}, command)
 		_, missing := os.Stat(filepath.Join(dir, "helper-finished"))
 		testutil.NoError(t, os.Remove(hold))
 		return out, err, missing == nil
 	}
 
-	_, err, helperFinished := run("stall", time.Second)
+	_, err, helperFinished := run(nil, "stall", time.Second)
 	testutil.CheckEqual(t, Code(err), 124)
 	testutil.Check(t, !helperFinished, "git's caller waited for the helper")
 
-	out, err, _ := run("finish", timeout)
-	testutil.NoError(t, err)
-	testutil.Equal(t, out, "git finished, helper finished")
+	limited, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for _, ctx := range []context.Context{nil, limited} {
+		out, err, _ := run(ctx, "finish", timeout)
+		testutil.NoError(t, err)
+		testutil.CheckEqual(t, out, "git finished, helper finished")
+	}
 }
 
 func TestOnlyExplicitIndexesOverrideTheLibraryIndex(t *testing.T) {

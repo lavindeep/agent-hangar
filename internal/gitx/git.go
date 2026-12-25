@@ -157,10 +157,6 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	// Every path names a file or folder. A pattern like draft[1].md would also match draft1.md.
 	full = append([]string{"--literal-pathspecs", "-c", "core.autocrlf=false", "-c", "core.quotePath=false"}, full...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	if c.Context != nil {
-		// An ssh helper can keep the output pipes open after git stops.
-		cmd.WaitDelay = time.Second
-	}
 	// A Git hook or another checkout can supply its own index. Only
 	// Hangar's explicit private indexes belong in library operations.
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
@@ -173,15 +169,14 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
 	}
-	if c.Context == nil {
-		// An http or ssh helper on a silent connection keeps the output pipes open after git
-		// stops at the limit. The wait is short only then, because closing the pipes of a git
-		// that succeeded could cut its output short.
-		cmd.WaitDelay = timeout
-		cmd.Cancel = func() error {
-			cmd.WaitDelay = time.Second
-			return cmd.Process.Kill()
-		}
+	// An http or ssh helper on a silent connection keeps the output pipes open after git is
+	// stopped. The wait is short only then, because closing the pipes of a git that succeeded
+	// could cut its output short or report a finished push as failed.
+	deadline, _ := ctx.Deadline()
+	cmd.WaitDelay = max(time.Until(deadline), time.Second)
+	cmd.Cancel = func() error {
+		cmd.WaitDelay = time.Second
+		return cmd.Process.Kill()
 	}
 	hideWindow(cmd)
 	var stdout, stderr bytes.Buffer

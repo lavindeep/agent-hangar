@@ -118,11 +118,14 @@ func (d *Hangar) SyncContext(ctx context.Context) (Report, error) {
 func (d *Hangar) sync() (Report, error) { return d.syncWith(true) }
 
 // syncPublished syncs right after publish, under the same lock, and relies on publish's
-// fetch in review mode. Auto mode fetches again: accepting an edit fetches after requests
-// have run, so a request that arrived since publish's fetch would be seen but never run.
+// fetch in review mode when no decision is queued for this machine. It fetches again:
+//   - with a queue, because emptying it fails if it grew since publish's fetch, and the
+//     decisions that already ran would run again at the next sync.
+//   - in auto mode, because accepting an edit fetches after requests have run, so a request
+//     that arrived since publish's fetch would be seen but never run.
 func (d *Hangar) syncPublished() (Report, error) {
 	m, err := d.readManifest(originRef)
-	return d.syncWith(err != nil || m.Mode != manifest.ModeReview)
+	return d.syncWith(err != nil || m.Mode != manifest.ModeReview || d.rev(requestsRef(d.id.ID)) != "")
 }
 
 func (d *Hangar) syncWith(fetch bool) (Report, error) {

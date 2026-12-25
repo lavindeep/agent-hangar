@@ -3,6 +3,7 @@ package hangar
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,20 +12,29 @@ import (
 
 const keptSkill = "skills/deploy"
 
-// requestDuringPush leaves alpha with a draft and a skill of its own, and has beta's
-// decision to keep that skill on alpha reach the repository while alpha pushes to main.
-func requestDuringPush(t *testing.T) *machine {
+// requestDuringPush leaves alpha with a draft and skills of its own, and has beta's decision
+// to keep one skill on alpha reach the repository while alpha pushes to main. Beta's
+// decisions to keep the queued skills are there before the push.
+func requestDuringPush(t *testing.T, queued ...string) *machine {
 	t.Helper()
 	w := newWorld(t)
 	a, b := w.pair()
 	a.edit(defaultRules, "Draft.\n")
-	a.write(".claude/skills/deploy/SKILL.md", "---\nname: deploy\ndescription: Deploy.\n---\n")
+	for _, item := range append(queued, keptSkill) {
+		name := strings.TrimPrefix(item, "skills/")
+		a.write(".claude/"+item+"/SKILL.md", "---\nname: "+name+"\ndescription: Test.\n---\n")
+	}
 	a.sync()
 	b.sync()
-	b.keep(a.changeID(keptSkill))
 	ref := requestsRef(a.MachineID())
+	before := []string{"update-ref", "-d", ref}
+	for _, item := range queued {
+		b.keep(a.changeID(item))
+		before = []string{"update-ref", ref, w.git("rev-parse", ref)}
+	}
+	b.keep(a.changeID(keptSkill))
 	sent := w.git("rev-parse", ref)
-	w.git("update-ref", "-d", ref)
+	w.git(before...)
 	hook := filepath.Join(w.remote, "hooks", "post-receive")
 	write(t, hook, "#!/bin/sh\ntest -f sent && exit\ntouch sent\ngit update-ref "+ref+" "+sent+"\n")
 	a.must(os.Chmod(hook, 0o755))
@@ -42,6 +52,18 @@ func TestADecisionSentDuringAnAcceptRunsAtTheNextCheck(t *testing.T) {
 	a.cleanSync()
 	a.expectPending(a.changeID(keptSkill), false)
 	testutil.Check(t, !a.RemoteChanged(t.Context()), "the finished decision triggered another sync")
+}
+
+// Without a second fetch, alpha can't empty a queue that grew during the push, so the
+// decision it already ran would run again and undo the owner's newer choice.
+func TestAFinishedDecisionStaysFinishedWhenAnotherArrivesDuringAnAccept(t *testing.T) {
+	const queued = "skills/queued"
+	a := requestDuringPush(t, queued)
+	a.accept(a.changeID(defaultRules))
+	a.must(a.OfferAgain(a.MachineID(), queued))
+	a.cleanSync()
+	a.expectPending(a.changeID(queued), true)
+	a.expectPending(a.changeID(keptSkill), false)
 }
 
 // The draft is old enough for auto mode to accept in the same sync, which fetches again

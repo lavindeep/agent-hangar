@@ -300,7 +300,7 @@ func (d *Hangar) recall(l *local) {
 		}
 	}
 	d.restoreReportModes(&last)
-	head := d.head()
+	head := "" // Most calls need no commit, so it is looked up on first use.
 	for _, p := range last.Pending {
 		if !known || p.Origin != "edit" {
 			continue
@@ -319,11 +319,16 @@ func (d *Hangar) recall(l *local) {
 		// counts only while the library still holds what it wrote: the newest commit that
 		// touched the item is that take.
 		base := p.Base
-		if base == "" && d.rev(head+":"+p.Item) != "" {
-			out, _ := d.repo.Run("log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
-			machine, took, _ := strings.Cut(out, "\x1f")
-			if strings.TrimSpace(machine) == d.id.ID && strings.TrimSpace(took) == p.Item+"@"+p.Version {
-				base = d.itemVersion(head, p.Item)
+		if base == "" {
+			if head == "" {
+				head = d.head()
+			}
+			if d.rev(head+":"+p.Item) != "" {
+				out, _ := d.repo.Run("log", "-1", "--format="+trailer("Machine")+"%x1f"+trailer("Took"), head, "--", p.Item)
+				machine, took, _ := strings.Cut(out, "\x1f")
+				if strings.TrimSpace(machine) == d.id.ID && strings.TrimSpace(took) == p.Item+"@"+p.Version {
+					base = d.itemVersion(head, p.Item)
+				}
 			}
 		}
 		l.Seen[p.Item] = noticed{At: p.Since, Base: base}

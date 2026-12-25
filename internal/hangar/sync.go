@@ -115,19 +115,31 @@ func (d *Hangar) SyncContext(ctx context.Context) (Report, error) {
 	return d.sync()
 }
 
-func (d *Hangar) sync() (Report, error) {
+func (d *Hangar) sync() (Report, error) { return d.syncWith(true) }
+
+// syncPublished syncs right after publish, under the same lock, and relies on publish's
+// fetch in review mode. Auto mode fetches again: accepting an edit fetches after requests
+// have run, so a request that arrived since publish's fetch would be seen but never run.
+func (d *Hangar) syncPublished() (Report, error) {
+	m, err := d.readManifest(originRef)
+	return d.syncWith(err != nil || m.Mode != manifest.ModeReview)
+}
+
+func (d *Hangar) syncWith(fetch bool) (Report, error) {
 	l, err := d.loadLocal()
 	if err != nil {
 		return Report{}, err
 	}
 	var problems []string
 	online := true
-	if err := d.fetch(); err != nil {
-		online = false
-		problems = append(problems, fmt.Sprintf("couldn't reach the repository, so this machine may be behind: %v.", err))
-	} else {
-		now := d.env.Now()
-		l.CheckedAt = &now
+	if fetch {
+		if err := d.fetch(); err != nil {
+			online = false
+			problems = append(problems, fmt.Sprintf("couldn't reach the repository, so this machine may be behind: %v.", err))
+		} else {
+			now := d.env.Now()
+			l.CheckedAt = &now
+		}
 	}
 	if origin := d.rev(originRef); origin != "" {
 		if err := d.advance(origin, &l); err != nil {

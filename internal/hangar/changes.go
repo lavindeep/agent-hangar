@@ -703,7 +703,7 @@ func (d *Hangar) acceptAll(ids []string, versions map[string]string, separate bo
 	if err := d.accept(picks, Owner, separate, reviewed); err != nil {
 		return err
 	}
-	_, err = d.sync()
+	_, err = d.syncPublished()
 	return err
 }
 

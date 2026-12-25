@@ -43,7 +43,7 @@ func (d *Hangar) editLibrary(build func(base string) (string, error)) error {
 	if err := d.saveLocal(l); err != nil {
 		return err
 	}
-	_, err = d.sync()
+	_, err = d.syncPublished()
 	return err
 }
 

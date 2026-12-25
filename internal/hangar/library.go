@@ -899,6 +899,8 @@ func (d *Hangar) publish(l *local, build func(base string) (string, error)) erro
 		if err := d.fetch(); err != nil {
 			return fmt.Errorf("couldn't reach the repository, so nothing was changed: %w", err)
 		}
+		now := d.env.Now()
+		l.CheckedAt = &now
 		base := d.rev(originRef)
 		if base == "" {
 			return errors.New("the repository has no main branch")

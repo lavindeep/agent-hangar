@@ -425,6 +425,15 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request, token string) {
 			// The build puts a content hash in each name under assets/, so those never change.
 			if strings.HasPrefix(name, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				if kind := zipped[path.Ext(name)]; kind != "" && takesGzip(w, r) {
+					if content, err := fs.ReadFile(s.assets, name); err == nil {
+						w.Header().Set("Content-Type", kind)
+						zip := newGzipWriter(w, r)
+						defer zip.Close()
+						zip.Write(content)
+						return
+					}
+				}
 			}
 			http.ServeFileFS(w, r, s.assets, name)
 			return
@@ -474,6 +483,11 @@ func (s *Server) stale(w http.ResponseWriter) bool {
 
 func (s *Server) respond(w http.ResponseWriter, handle func(r *http.Request) (any, error), r *http.Request) {
 	value, err := handle(r)
+	if takesGzip(w, r) {
+		zip := newGzipWriter(w, r)
+		defer zip.Close()
+		w = zip
+	}
 	// An unlocked read may have seen the clone of a replacement setup.
 	if s.stale(w) {
 		return

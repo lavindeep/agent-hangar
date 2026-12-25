@@ -62,6 +62,8 @@ The `share` record in that machine's `config.json` holds its tailnet name, the H
 
 The background program looks for local edits every 2 seconds and checks the repository for changes every 60 seconds. A new agent session also triggers a sync. You can run `hangar sync` at any time.
 
+A new session waits up to 8 seconds for the repository and for any other Agent Hangar run on that machine. Then it starts with the files the machine has, and a line in the session says they may be old. The next sync catches up.
+
 The `main` branch holds the accepted library. Each machine publishes a report under `refs/hangar/`. Agent Hangar creates the other refs as needed.
 
 | Git ref | Contents |

@@ -194,7 +194,7 @@ func (d *Hangar) pushRequests(ref, old string, list []request) (bool, error) {
 			return false, err
 		}
 	}
-	if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err != nil {
+	if err := d.push("--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err != nil {
 		return false, nil
 	}
 	if commit == "" {

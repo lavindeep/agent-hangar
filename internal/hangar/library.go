@@ -188,12 +188,25 @@ func (d *Hangar) show(commit, path string) ([]byte, bool) {
 
 // fetch brings main and every machine's refs up to date.
 func (d *Hangar) fetch() error {
-	return d.fetchContext(nil)
+	return d.fetchContext(d.network)
 }
 
 func (d *Hangar) fetchContext(ctx context.Context) error {
 	_, err := d.repo.RunWith(gitx.Cmd{Context: ctx}, "fetch", "--prune", "--quiet", "origin",
 		"+refs/heads/main:"+originRef, "+refs/hangar/*:refs/hangar/*")
+	return d.outOfTime(err)
+}
+
+func (d *Hangar) push(args ...string) error {
+	_, err := d.repo.RunWith(gitx.Cmd{Context: d.network}, append([]string{"push", "--quiet"}, args...)...)
+	return d.outOfTime(err)
+}
+
+// outOfTime words an error the owner reads when a session start stops waiting.
+func (d *Hangar) outOfTime(err error) error {
+	if d.network != nil && errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("it didn't answer in the time a session start waits")
+	}
 	return err
 }
 
@@ -1091,7 +1104,7 @@ func (d *Hangar) publish(l *local, build func(base string) (string, error)) erro
 		if err != nil || commit == "" {
 			return err
 		}
-		_, err = d.repo.Run("push", "--quiet", "origin", commit+":"+mainRef)
+		err = d.push("origin", commit+":"+mainRef)
 		if err == nil {
 			if _, err := d.repo.Run("update-ref", originRef, commit); err != nil {
 				return fmt.Errorf("%w: %w", errApplying, err)

@@ -161,8 +161,16 @@ func (d *Hangar) sync() (Report, error) {
 			// Each accept fetches again. A decision that arrives with it is too late for this
 			// sync, so the next repository check must see it as new.
 			queue, main := d.rev(requestsRef(d.id.ID)), d.rev(originRef)
+			// Accepting loads and saves these records too. Share them, or saving this copy later
+			// would forget which edits accepting found out of date.
+			if err := d.saveLocal(l); err != nil {
+				return Report{}, err
+			}
 			var accepted bool
 			if accepted, recheck, err = d.autoAccept(s); err != nil {
+				return Report{}, err
+			}
+			if l, err = d.loadLocal(); err != nil {
 				return Report{}, err
 			}
 			newest := d.rev(originRef)

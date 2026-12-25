@@ -174,9 +174,9 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 		// An ssh helper can keep the output pipes open after git stops.
 		cmd.WaitDelay = time.Second
 	}
-	// A Git hook or another checkout can supply its own index or repository. Only
-	// Hangar's explicit private indexes belong in library operations, and a command
-	// for Dir must not change another repository.
+	// A Git hook or another checkout can supply its own index. Only
+	// Hangar's explicit private indexes belong in library operations.
+	// An inherited repository or work tree would make git read or change that one, not Dir.
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return slices.Contains([]string{"GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE"}, strings.ToUpper(key))

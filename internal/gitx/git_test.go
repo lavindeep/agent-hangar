@@ -35,6 +35,23 @@ func TestOnlyExplicitIndexesOverrideTheLibraryIndex(t *testing.T) {
 	}
 }
 
+// A Git hook in a linked worktree passes GIT_DIR on, and some dotfiles setups export both.
+// A sync that followed them would push the library to, or empty it from, another folder.
+func TestInheritedVariablesDoNotChooseTheRepository(t *testing.T) {
+	repo, other := Repo{Dir: t.TempDir()}, Repo{Dir: t.TempDir()}
+	for _, r := range []Repo{repo, other} {
+		_, err := r.Run("init", "-q")
+		testutil.NoError(t, err)
+	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "rules.md"), nil, 0o644))
+	t.Setenv("GIT_DIR", filepath.Join(other.Dir, ".git"))
+	t.Setenv("GIT_WORK_TREE", other.Dir)
+	t.Setenv("GIT_NAMESPACE", "other")
+	out, err := repo.Run("status", "--porcelain")
+	testutil.NoError(t, err)
+	testutil.Equal(t, out, "?? rules.md")
+}
+
 func TestSummaryNamesTheCause(t *testing.T) {
 	const advice = "fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n"
 	for _, c := range []struct{ stderr, want string }{

@@ -102,8 +102,11 @@ func TestTheFirstCommitIsRefusedBeforeTheOwnerIsAsked(t *testing.T) {
 	history := a.Overview().History
 	first := history[len(history)-1]
 	testutil.Require(t, first.First && !history[0].First, "history should mark only the first commit: %+v", history)
-	testutil.Require(t, a.CanRollBack(first.Commit) != nil, "the first commit looked like it could be rolled back")
-	testutil.NoError(t, a.CanRollBack(history[0].Commit))
+	_, err := a.CanRollBack(first.Commit)
+	testutil.Require(t, err != nil, "the first commit looked like it could be rolled back")
+	full, err := a.CanRollBack("HEAD")
+	testutil.NoError(t, err)
+	testutil.Equal(t, full, history[0].Commit)
 }
 
 // Rolling back the add of a machine's own skill takes it out of every tool that linked it.

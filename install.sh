@@ -114,9 +114,11 @@ if [ -z "$found" ] || ! [ "$found" -ef "$dir/hangar" ]; then
 	esac
 fi
 
-# The background program keeps running the old version until it restarts.
+# The background program keeps running the old version until it restarts. Its service file
+# holds the folder's real path, without links or a trailing slash.
+real=$(cd "$dir" && pwd -P)
 for service in "$HOME/.config/systemd/user/hangar.service" "$HOME/Library/LaunchAgents/dev.hangar.serve.plist"; do
-	if [ -f "$service" ] && grep -qF "$dir/hangar" "$service"; then
+	if [ -f "$service" ] && grep -qF "$real/hangar" "$service"; then
 		if "$dir/hangar" service install > /dev/null; then
 			echo "Restarted Agent Hangar on the new version."
 		else

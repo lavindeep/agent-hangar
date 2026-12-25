@@ -35,6 +35,20 @@ func TestOnlyExplicitIndexesOverrideTheLibraryIndex(t *testing.T) {
 	}
 }
 
+func TestACommandIgnoresAnotherRepositorysGitDir(t *testing.T) {
+	other, repo := Repo{Dir: t.TempDir()}, Repo{Dir: t.TempDir()}
+	for _, r := range []Repo{other, repo} {
+		_, err := r.Run("init", "-q")
+		testutil.NoError(t, err)
+	}
+	t.Setenv("GIT_DIR", filepath.Join(other.Dir, ".git"))
+	_, err := repo.Run("config", "test.key", "here")
+	testutil.NoError(t, err)
+	config, err := os.ReadFile(filepath.Join(repo.Dir, ".git", "config"))
+	testutil.NoError(t, err)
+	testutil.Contains(t, string(config), "here")
+}
+
 func TestSummaryNamesTheCause(t *testing.T) {
 	const advice = "fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n"
 	for _, c := range []struct{ stderr, want string }{

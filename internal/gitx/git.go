@@ -36,7 +36,16 @@ type Entry struct {
 
 // Tree lists the files under path. A Git link points to a commit, with no blob size.
 func (r Repo) Tree(ref, path string) ([]Entry, error) {
-	args := []string{"ls-tree", "-r", "-l", "-z", ref}
+	return r.tree(ref, path, "-l")
+}
+
+// TreeWithoutSizes reads no blobs, so it works before they are fetched. Every Size is 0.
+func (r Repo) TreeWithoutSizes(ref, path string) ([]Entry, error) {
+	return r.tree(ref, path)
+}
+
+func (r Repo) tree(ref, path string, flags ...string) ([]Entry, error) {
+	args := append([]string{"ls-tree", "-r", "-z"}, append(flags, ref)...)
 	if path != "" {
 		args = append(args, "--", path)
 	}
@@ -51,12 +60,15 @@ func (r Repo) Tree(ref, path string) ([]Entry, error) {
 		}
 		meta, name, found := strings.Cut(string(record), "\t")
 		fields := strings.Fields(meta)
-		if !found || len(fields) != 4 {
+		if !found || len(fields) != 3+len(flags) {
 			return nil, errors.New("couldn't read a git ls-tree entry")
 		}
-		size, err := strconv.Atoi(fields[3])
-		if fields[0] != "160000" && (err != nil || size < 0) {
-			return nil, fmt.Errorf("couldn't read the size of %s", name)
+		size := 0
+		if len(flags) > 0 {
+			size, err = strconv.Atoi(fields[3])
+			if fields[0] != "160000" && (err != nil || size < 0) {
+				return nil, fmt.Errorf("couldn't read the size of %s", name)
+			}
 		}
 		files = append(files, Entry{name, fields[2], fields[0], size})
 	}
@@ -81,6 +93,9 @@ type ExitError struct {
 func (e *ExitError) Error() string {
 	return fmt.Sprintf("git %s: %s", e.Args[0], summary(e.Stderr))
 }
+
+// TimedOut is the exit code of a git that was stopped for taking too long.
+const TimedOut = 124
 
 // Code returns git's exit code, or -1 when err is not a git failure.
 func Code(err error) int {
@@ -159,11 +174,12 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 		// An ssh helper can keep the output pipes open after git stops.
 		cmd.WaitDelay = time.Second
 	}
-	// A Git hook or another checkout can supply its own index. Only
-	// Hangar's explicit private indexes belong in library operations.
+	// A Git hook or another checkout can supply its own index or repository. Only
+	// Hangar's explicit private indexes belong in library operations, and a command
+	// for Dir must not change another repository.
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return strings.EqualFold(key, "GIT_INDEX_FILE")
+		return strings.EqualFold(key, "GIT_INDEX_FILE") || strings.EqualFold(key, "GIT_DIR")
 	})
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never",
 		"GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "LC_ALL=C")
@@ -182,7 +198,7 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 		return nil, err
 	}
 	if ctx.Err() == context.DeadlineExceeded {
-		return nil, &ExitError{Args: args, Code: 124, Stderr: fmt.Sprintf("timed out after %s", timeout)}
+		return nil, &ExitError{Args: args, Code: TimedOut, Stderr: fmt.Sprintf("timed out after %s", timeout)}
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -213,6 +229,25 @@ func CheckVersion() error {
 		return fmt.Errorf("Agent Hangar needs git 2.40 or newer, and this machine has %s.%s", match[1], match[2])
 	}
 	return nil
+}
+
+// Sizes returns the size of each blob, in the order of ids. A missing one is an error.
+func (r Repo) Sizes(ids []string) ([]int, error) {
+	out, err := r.RunWith(Cmd{Stdin: []byte(strings.Join(ids, "\n") + "\n")}, "cat-file", "--batch-check=%(objectsize)")
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) != len(ids) {
+		return nil, errors.New("git cat-file returned an incomplete list of sizes")
+	}
+	sizes := make([]int, len(ids))
+	for i, line := range lines {
+		if sizes[i], err = strconv.Atoi(line); err != nil {
+			return nil, fmt.Errorf("git doesn't have the file %s", ids[i])
+		}
+	}
+	return sizes, nil
 }
 
 // Blobs reads named files in one Git process. Git echoes a missing name,

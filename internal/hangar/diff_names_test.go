@@ -1,6 +1,7 @@
 package hangar
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/lavindeep/agent-hangar/internal/testutil"
@@ -9,7 +10,11 @@ import (
 // The names come from Git's text, which the owner's Git settings and the names themselves change.
 func TestADiffNamesEveryFile(t *testing.T) {
 	a := newWorld(t).library()
-	names := []string{"plain.md", "with a space.md", "a b/c b/d.md", `say "hi".md`, "tab\there.md", "café.md"}
+	names := []string{"plain.md", "with a space.md", "a b/c b/d.md", "café.md"}
+	if runtime.GOOS != "windows" {
+		// Git on Windows refuses these names.
+		names = append(names, `say "hi".md`, "tab\there.md")
+	}
 	base, err := a.commitOn(a.head(), "Add", a.owner(), func(ix *index) error {
 		for _, name := range names {
 			a.must(ix.put(name, []byte("text\n"), false))

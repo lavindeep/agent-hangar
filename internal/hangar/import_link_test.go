@@ -200,13 +200,13 @@ func TestAnImportErrorSaysWhatToDoNext(t *testing.T) {
 // siteLock keeps parallel tests from writing the test home's git config at once.
 var siteLock sync.Mutex
 
-// fakeSite makes git read a made-up address under base as the local repository repo.
+// fakeSite makes git read a made-up address under base as repo, a local path or address.
 func fakeSite(t *testing.T, repo, base string) string {
 	t.Helper()
 	siteLock.Lock()
 	defer siteLock.Unlock()
 	site := base + strconv.FormatInt(time.Now().UnixNano(), 36)
-	run(t, repo, "git", "config", "--global", "--add", "url."+repo+".insteadOf", site)
+	run(t, t.TempDir(), "git", "config", "--global", "--add", "url."+repo+".insteadOf", site)
 	return site
 }
 
@@ -239,4 +239,56 @@ func TestASuggestedLinkKeepsASpaceAtTheEndOfAFolder(t *testing.T) {
 		folder, err = insideRepository(folder)
 	}
 	testutil.Check(t, err == nil && folder == "skills/pdf ", "the suggested link read back as folder %q, %v, want %q", folder, err, "skills/pdf ")
+}
+
+func TestALinkCantRunACommandOrLeaveItsFolder(t *testing.T) {
+	w, a := testLibrary(t)
+	repo := w.sourceRepo(map[string]string{"SKILL.md": "---\nname: root\ndescription: At the top.\n---\n"})
+	site := fakeSite(t, repo, "https://github.com/hangar-test/")
+	ran := filepath.ToSlash(filepath.Join(t.TempDir(), "ran"))
+	config := run(t, a.repo.Dir, "git", "config", "--local", "--list")
+
+	for _, link := range []string{
+		// Taken as an option, the first of these would import the skill.
+		site + "/tree/--upload-pack=git-upload-pack",
+		site + "/tree/--upload-pack=touch%20" + ran + "/x",
+		site + "/tree/--output=" + ran,
+		"--upload-pack=touch " + ran,
+		"--config=core.sshCommand=touch " + ran,
+		"ext::touch " + ran,
+		"ssh://-oProxyCommand=touch%20" + ran + "/x",
+		"-oProxyCommand=touch " + ran + ":x",
+		repo + "#--output=" + ran,
+		repo + "#../source",
+		site + "/tree/main/../../source",
+	} {
+		if name, err := a.ImportLink(link); err == nil {
+			t.Errorf("importing %q should fail, but it copied %s", link, name)
+		}
+	}
+	testutil.Missing(t, ran)
+	testutil.CheckEqual(t, run(t, a.repo.Dir, "git", "config", "--local", "--list"), config)
+}
+
+func TestAFolderNamedLikeAGitRevisionStillImports(t *testing.T) {
+	w, a := testLibrary(t)
+	files := map[string]string{}
+	folders := []string{"a..HEAD", "-x", "a^{tree}", "a~1", "@{0}", "[a]", "a/b..c"}
+	for _, folder := range folders {
+		files[folder+"/SKILL.md"] = "---\nname: odd\ndescription: Odd.\n---\n" + folder
+	}
+	repo := w.sourceRepo(files)
+	run(t, repo, "git", "config", "uploadpack.allowFilter", "true")
+	address := fileAddress(repo)
+	for _, folder := range folders {
+		name := a.importLink(address + "#" + folder)
+		got, err := os.ReadFile(a.libraryPath("skills/" + name + "/SKILL.md"))
+		testutil.Check(t, err == nil && strings.HasSuffix(string(got), folder), "importing %s copied %q, %v", folder, got, err)
+		a.discard(a.changeID("skills/" + name))
+	}
+}
+
+// fileAddress makes git use its network protocol for a local repository, as a server would.
+func fileAddress(repo string) string {
+	return "file:///" + strings.TrimPrefix(filepath.ToSlash(repo), "/")
 }

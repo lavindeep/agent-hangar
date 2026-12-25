@@ -1,6 +1,7 @@
 package hangar
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -91,6 +92,55 @@ func TestAnImportOverTheSizeBudgetIsRefused(t *testing.T) {
 		t.Fatalf("an import over the size budget should be refused, got %v", err)
 	}
 	testutil.Missing(t, a.libraryPath("skills/big"))
+}
+
+func TestAnImportFetchesOnlyTheSkillsFiles(t *testing.T) {
+	w, a := testLibrary(t)
+	repo := w.sourceRepo(map[string]string{
+		".gitmodules":           "[submodule \"lib\"]\n\tpath = lib\n\turl = https://example.invalid/lib\n",
+		"other/large.bin":       "not part of the skill",
+		"skills/pdf/SKILL.md":   "---\nname: pdf\ndescription: Read PDFs.\n---\n",
+		"skills/pdf/one.txt":    "same",
+		"skills/pdf/two.txt":    "same",
+		"skills/pdf/.venv/tool": "left out",
+	})
+	address := fileAddress(repo)
+	site := fakeSite(t, address, "https://github.com/hangar-test/")
+	links := []string{address + "#skills/pdf", site + "/tree/main/skills/pdf"}
+	imports := func(when string) {
+		t.Helper()
+		for _, link := range links {
+			testutil.CheckEqual(t, a.importLink(link), "pdf")
+			for _, file := range []string{"one.txt", "two.txt"} {
+				got, err := os.ReadFile(a.libraryPath("skills/pdf/" + file))
+				testutil.Check(t, err == nil && string(got) == "same", "%s: %s holds %q, %v", when, file, got, err)
+			}
+			a.discard(a.changeID("skills/pdf"))
+		}
+	}
+
+	run(t, repo, "git", "config", "uploadpack.allowFilter", "true")
+	run(t, repo, "git", "config", "uploadpackfilter.allow", "false")
+	imports("a server that forbids the filter")
+
+	// The server can't send these, so an import that asks for them fails.
+	run(t, repo, "git", "config", "uploadpackfilter.allow", "true")
+	lose := func(file string) {
+		id := run(t, repo, "git", "rev-parse", "HEAD:"+file)
+		testutil.NoError(t, os.Remove(filepath.Join(repo, ".git", "objects", id[:2], id[2:])))
+	}
+	lose(".gitmodules")
+	lose("other/large.bin")
+	lose("skills/pdf/.venv/tool")
+	imports("a server that can't send the other files")
+
+	lose("skills/pdf/one.txt")
+	for _, link := range links {
+		if _, err := a.ImportLink(link); err == nil {
+			t.Errorf("importing %s should fail when one of the skill's files can't be fetched", link)
+		}
+		testutil.Missing(t, a.libraryPath("skills/pdf"))
+	}
 }
 
 func TestAnImportLeavesOutNamesThatCouldHideFilesFromReview(t *testing.T) {

@@ -32,7 +32,7 @@ Run `hangar status` to find the library folder. Its parent holds the machine's r
 | `library/` | This machine's Git clone, including edits waiting for review |
 | `backup.zip` | [Backups](./guide.md#recover-a-file) of local files, settings, and discarded edits, including staged Git changes |
 | `machine.json` | The machine's ID, name, library address, and setup date |
-| `local.json` | Extra tool folders, choices to keep files local, decisions already carried out for other machines, and the versions and times used to track edits |
+| `local.json` | Extra tool folders, choices to keep files local, decisions already carried out for other machines, the versions and times used to track edits, and the time of the last cleanup |
 | `state.json` | The last report of this machine's tools, problems, and pending changes |
 | `listed.json` | The numbered list saved by `hangar changes` |
 | `config.json` | The dashboard port if you set one, plus any sharing and pairing records |
@@ -75,6 +75,8 @@ The `main` branch holds the accepted library. Each machine publishes a report un
 When a machine has no more drafts to send, it removes its pending ref. A draft the [secret check](../SECURITY.md#what-each-protection-covers) flags stays on that machine. Its report can name the file and line. Binary files can reach the repository without a scan.
 
 Accepting an edit writes a commit to `main`. Agent Hangar builds that commit separately from your working files so unrelated edits stay out of it. **Undo** and **Redo** add commits to the same history.
+
+Each report replaces the one before it, and the old ones pile up in the clone. When they reach about 5,000 objects, a sync packs them with `git gc`, at most once every 6 hours. Git deletes dropped work there only once it is older than your `gc.pruneExpire`, which is two weeks unless you set it. If you set `gc.auto` or `maintenance.auto`, Agent Hangar leaves the cleanup to Git.
 
 Keeping or discarding another machine's file sends a request to that machine. The file stays in use until the machine syncs. It checks the request against the current copy before it acts. [Review changes](./guide.md#review-changes) explains what to do if the copy or its destination changed.
 

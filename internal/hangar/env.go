@@ -117,6 +117,8 @@ type local struct {
 	ReportedAt   time.Time         `json:"reportedAt,omitempty"`
 	ReportDigest string            `json:"reportDigest,omitempty"`
 	Session      *dashboardSession `json:"session,omitempty"`
+	// TidiedAt is when this machine last tried to pack its clone's leftover objects.
+	TidiedAt time.Time `json:"tidiedAt,omitzero"`
 }
 
 type Hangar struct {

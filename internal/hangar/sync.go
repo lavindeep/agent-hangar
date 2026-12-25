@@ -81,6 +81,9 @@ type survey struct {
 	Library   accepted
 	Snapshot  string // commit holding main plus every waiting change that may leave the machine
 	OwnerOnly []string
+	// Unreadable means the accepted library couldn't be read, so State leaves out this
+	// machine's own files. A decision on one isn't stale because its file isn't listed.
+	Unreadable bool
 }
 
 // Report is what one sync did, for the command line.
@@ -142,7 +145,7 @@ func (d *Hangar) sync() (Report, error) {
 		return Report{}, err
 	}
 	var recheck time.Time
-	if online {
+	if online && !s.Unreadable {
 		resurvey, failed := d.runRequests(&l, s)
 		if resurvey {
 			if s, err = d.survey(&l); err != nil {
@@ -270,10 +273,16 @@ func (d *Hangar) survey(l *local) (survey, error) {
 	}
 	var problems []string
 	lib, err := d.accepted(head)
+	unreadable := err != nil
+	noticedBefore := l.Seen
 	applied := applyResult{}
-	if err != nil {
-		// A broken manifest must not unlink everything. Leave the machine as it is.
-		problems = append(problems, fmt.Sprintf("%v, so Agent Hangar changed nothing on this machine.", err))
+	if unreadable {
+		// A broken manifest must not unlink everything. Leave the machine as it is. Edits in
+		// the clone are still listed, because one of them can be the repair.
+		problems = append(problems, fmt.Sprintf("%v, so Agent Hangar changed nothing on this machine. This machine's own files and the decisions sent to it wait until the library can be read.", err))
+		last, _ := d.readState(d.id.ID)
+		applied.Placements, applied.LeftAlone = last.Targets, last.LeftAlone
+		l.TakenFrom = cmp.Or(l.TakenFrom, last.Head)
 	} else {
 		applied = d.apply(lib, *l)
 		problems = append(problems, applied.Problems...)
@@ -287,7 +296,13 @@ func (d *Hangar) survey(l *local) (survey, error) {
 	if err != nil {
 		return survey{}, err
 	}
-	if kept := d.dropConsumed(head, pending, l); len(kept) != len(pending) {
+	if unreadable {
+		for item, seen := range noticedBefore {
+			if _, listed := l.Seen[item]; !listed && seen.Origin == "found" {
+				l.Seen[item] = seen
+			}
+		}
+	} else if kept := d.dropConsumed(head, pending, l); len(kept) != len(pending) {
 		pending = kept
 		if snapshot, err = d.snapshot(head, pending); err != nil {
 			return survey{}, err
@@ -311,7 +326,7 @@ func (d *Hangar) survey(l *local) (survey, error) {
 		Targets: orEmpty(applied.Placements), Problems: orEmpty(problems), Pending: pending, Kept: l.KeepLocal, Snapshot: snapshot,
 		LeftAlone: applied.LeftAlone,
 	}
-	return survey{State: state, Library: lib, Snapshot: snapshot, OwnerOnly: applied.OwnerOnly}, nil
+	return survey{State: state, Library: lib, Snapshot: snapshot, OwnerOnly: applied.OwnerOnly, Unreadable: unreadable}, nil
 }
 
 func orEmpty[T any](list []T) []T {
@@ -327,7 +342,7 @@ func orEmpty[T any](list []T) []T {
 func (d *Hangar) dropConsumed(head string, pending []pendingItem, l *local) []pendingItem {
 	took := map[string]bool{}
 	if last, known := d.readState(d.id.ID); known {
-		took = d.taken(d.id.ID, last.Head, head).offers
+		took = d.taken(d.id.ID, cmp.Or(l.TakenFrom, last.Head), head).offers
 	}
 	consumed := map[string]string{}
 	kept := []pendingItem{}
@@ -339,7 +354,7 @@ func (d *Hangar) dropConsumed(head string, pending []pendingItem, l *local) []pe
 		}
 		kept = append(kept, p)
 	}
-	l.Consumed = consumed
+	l.Consumed, l.TakenFrom = consumed, ""
 	return kept
 }
 

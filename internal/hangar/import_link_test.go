@@ -270,6 +270,20 @@ func TestALinkCantRunACommandOrLeaveItsFolder(t *testing.T) {
 	testutil.CheckEqual(t, run(t, a.repo.Dir, "git", "config", "--local", "--list"), config)
 }
 
+func TestAnImportLeavesARepositoryTheEnvironmentNamesAlone(t *testing.T) {
+	other := t.TempDir()
+	run(t, other, "git", "init", "--quiet")
+	config := run(t, other, "git", "config", "--local", "--list")
+	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, filepath.Join(other, ".git"))
+			_, err := (&Hangar{}).ImportLink("https://github.com/hangar-test/none/tree/" + strings.Repeat("a", 40))
+			testutil.CheckError(t, err, name+" is set")
+		})
+	}
+	testutil.CheckEqual(t, run(t, other, "git", "config", "--local", "--list"), config)
+}
+
 func TestAFolderNamedLikeAGitRevisionStillImports(t *testing.T) {
 	w, a := testLibrary(t)
 	files := map[string]string{}

@@ -36,25 +36,6 @@ func TestOnlyExplicitIndexesOverrideTheLibraryIndex(t *testing.T) {
 	}
 }
 
-func TestACommandIgnoresAnotherRepository(t *testing.T) {
-	other, repo := Repo{Dir: t.TempDir()}, Repo{Dir: t.TempDir()}
-	for _, r := range []Repo{other, repo} {
-		_, err := r.Run("init", "-q")
-		testutil.NoError(t, err)
-	}
-	t.Setenv("GIT_DIR", filepath.Join(other.Dir, ".git"))
-	t.Setenv("GIT_WORK_TREE", other.Dir)
-	testutil.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "mine"), nil, 0o600))
-	files, err := repo.Run("ls-files", "--others")
-	testutil.NoError(t, err)
-	testutil.CheckEqual(t, files, "mine")
-	_, err = repo.Run("config", "test.key", "here")
-	testutil.NoError(t, err)
-	config, err := os.ReadFile(filepath.Join(repo.Dir, ".git", "config"))
-	testutil.NoError(t, err)
-	testutil.Contains(t, string(config), "here")
-}
-
 func TestNoFetchMakesAFileAPartialCloneLacksMissing(t *testing.T) {
 	source, dir := Repo{Dir: t.TempDir()}, filepath.Join(t.TempDir(), "partial")
 	testutil.NoError(t, os.WriteFile(filepath.Join(source.Dir, "file"), []byte("text"), 0o600))

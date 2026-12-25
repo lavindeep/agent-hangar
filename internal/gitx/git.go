@@ -179,10 +179,9 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	}
 	// A Git hook or another checkout can supply its own index. Only
 	// Hangar's explicit private indexes belong in library operations.
-	// An inherited repository or work tree would make git read or change that one, not Dir.
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return slices.Contains([]string{"GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE"}, strings.ToUpper(key))
+		return strings.EqualFold(key, "GIT_INDEX_FILE")
 	})
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never",
 		"GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "LC_ALL=C")

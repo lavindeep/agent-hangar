@@ -136,6 +136,9 @@ func (r Repo) RunWith(c Cmd, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), err
 }
 
+// timeout is a variable so that a test can shorten it.
+var timeout = 2 * time.Minute
+
 // repositoryVariables point git at a repository, an index or files other than the ones in
 // Dir. A Git hook, git rebase --exec or a dotfiles setup can pass them on, and a sync would
 // then read, change or push the wrong repository. Only the ones set in Cmd.Env count.
@@ -146,7 +149,6 @@ var repositoryVariables = []string{
 
 // Raw runs git and returns stdout untouched, for blobs and NUL-separated lists.
 func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
-	const timeout = 2 * time.Minute
 	parent := c.Context
 	if parent == nil {
 		parent = context.Background()
@@ -163,10 +165,6 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	// Every path names a file or folder. A pattern like draft[1].md would also match draft1.md.
 	full = append([]string{"--literal-pathspecs", "-c", "core.autocrlf=false", "-c", "core.quotePath=false"}, full...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	if c.Context != nil {
-		// An ssh helper can keep the output pipes open after git stops.
-		cmd.WaitDelay = time.Second
-	}
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return slices.Contains(repositoryVariables, strings.ToUpper(key))
@@ -176,6 +174,15 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	cmd.Env = append(cmd.Env, c.Env...)
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
+	}
+	// An http or ssh helper on a silent connection keeps the output pipes open after git is
+	// stopped. The wait is short only then, because closing the pipes of a git that succeeded
+	// could cut its output short or report a finished push as failed.
+	deadline, _ := ctx.Deadline()
+	cmd.WaitDelay = max(time.Until(deadline), time.Second)
+	cmd.Cancel = func() error {
+		cmd.WaitDelay = time.Second
+		return cmd.Process.Kill()
 	}
 	hideWindow(cmd)
 	var stdout, stderr bytes.Buffer

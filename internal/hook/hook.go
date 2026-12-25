@@ -20,10 +20,11 @@ import (
 // the work on this machine's files.
 const sessionWait = 8 * time.Second
 
-// SessionStart syncs, so a session starts on the newest instructions or on a line that says
-// they may be old. It returns the lines the agent reads: one per thing that needs the owner,
-// and the decisions it must leave to them. Codex and Antigravity sessions carry no marker the
-// command line can see, so this notice is how their agents learn the rule.
+// SessionStart syncs, so a session starts on instructions this machine knew to be the newest
+// at most 90 seconds ago, or on a line that says they may be old. It returns the lines the
+// agent reads: one per thing that needs the owner, and the decisions it must leave to them.
+// Codex and Antigravity sessions carry no marker the command line can see, so this notice is
+// how their agents learn the rule.
 func SessionStart(d *hangar.Hangar) []string {
 	return notice(d.SyncSession(sessionWait))
 }

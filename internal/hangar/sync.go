@@ -121,10 +121,16 @@ func (d *Hangar) SyncContext(ctx context.Context) (Report, error) {
 	return d.sync()
 }
 
-// SyncSession is Sync for an agent session that waits for it. The setup lock and the
+// SyncSession is Sync for an agent session that waits for it. When this machine was up to
+// date moments ago, it only reads the last report. Otherwise the setup lock and the
 // repository share the limit. When it runs out, the session starts with what this machine
 // has, and the report says so. Work on this machine's files always runs to completion.
 func (d *Hangar) SyncSession(limit time.Duration) (Report, error) {
+	if d.checkedRecently() {
+		if report, ok := d.finishedReport(); ok {
+			return report, nil
+		}
+	}
 	began := d.env.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
@@ -962,5 +968,45 @@ func (d *Hangar) RemoteChanged(ctx context.Context) bool {
 	if d.live != nil {
 		refs = d.checkUpdate(ctx, refs)
 	}
-	return due || refDigest(refs) != l.RemoteDigest
+	digest := refDigest(refs)
+	// The setup folder may be gone by now. If this record is lost, sessions rely on the one
+	// before it, and only until that is 90 seconds old.
+	_ = ReplaceJSON(d.checkPath(), remoteCheck{At: d.env.Now(), Digest: digest})
+	return due || digest != l.RemoteDigest
+}
+
+// remoteCheck is check.json: what the background program's last look at the repository saw.
+// It has its own file because that look doesn't take the setup lock local.json needs.
+type remoteCheck struct {
+	At     time.Time `json:"at"`
+	Digest string    `json:"digest"`
+}
+
+func (d *Hangar) checkPath() string { return filepath.Join(d.env.Dir, "check.json") }
+
+// recentCheck leaves the background program's 60-second check room to be late.
+const recentCheck = 90 * time.Second
+
+// checkedRecently reports whether the last sync, or a later background check that saw the
+// same refs, was moments ago. A session that relies on it must change nothing: a sync that
+// hasn't seen the newest decisions could link over a file the owner chose to keep.
+func (d *Hangar) checkedRecently() bool {
+	l := d.readLocal()
+	if l.CheckedAt == nil {
+		return false
+	}
+	at := *l.CheckedAt
+	var check remoteCheck
+	if err := readJSON(d.checkPath(), &check); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if check.At.After(at) {
+		if check.Digest != l.RemoteDigest {
+			return false
+		}
+		at = check.At
+	}
+	// After the clock goes back, a time in the future proves nothing.
+	age := d.env.Now().Sub(at)
+	return age >= 0 && age < recentCheck
 }

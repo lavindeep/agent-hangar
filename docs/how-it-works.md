@@ -13,7 +13,7 @@ Your private Git repository holds the library. Each machine has a copy. Tools re
 | `settings/codex.toml` | `~/.codex/config.toml` | Sets the library's keys and leaves the rest |
 | `hangar.toml` | Nothing | Records the mode and who gets what |
 
-Agent Hangar installs two hooks in each tool. One syncs when a session starts. The other [reserves decisions for you](./guide.md#agents-cannot-accept). Claude Code stores them in `~/.claude/settings.json`, Codex in `~/.codex/hooks.json`, and Antigravity in `~/.gemini/config/hooks.json`. Codex also needs trust records in `~/.codex/config.toml`. A second install uses the same paths relative to the folder you registered with `hangar target add`.
+Agent Hangar installs two hooks in each tool. One [syncs when a session starts](#how-syncing-works). The other [reserves decisions for you](./guide.md#agents-cannot-accept). Claude Code stores them in `~/.claude/settings.json`, Codex in `~/.codex/hooks.json`, and Antigravity in `~/.gemini/config/hooks.json`. Codex also needs trust records in `~/.codex/config.toml`. A second install uses the same paths relative to the folder you registered with `hangar target add`.
 
 Agent Hangar doesn't upload your tool settings files. It shares only the keys you [put in the library](./guide.md#share-settings).
 
@@ -33,6 +33,7 @@ Run `hangar status` to find the library folder. Its parent holds the machine's r
 | `backup.zip` | [Backups](./guide.md#recover-a-file) of local files, settings, and discarded edits, including staged Git changes |
 | `machine.json` | The machine's ID, name, library address, and setup date |
 | `local.json` | Extra tool folders, choices to keep files local, decisions already carried out for other machines, and the versions and times used to track edits |
+| `check.json` | When the background program last asked the repository for changes, and a fingerprint of what it saw |
 | `state.json` | The last report of this machine's tools, problems, and pending changes |
 | `listed.json` | The numbered list saved by `hangar changes` |
 | `config.json` | The dashboard port if you set one, plus any sharing and pairing records |
@@ -60,9 +61,11 @@ The `share` record in that machine's `config.json` holds its tailnet name, the H
 
 ## How syncing works
 
-The background program looks for local edits every 2 seconds and checks the repository for changes every 60 seconds. A new agent session also triggers a sync. You can run `hangar sync` at any time.
+The background program looks for local edits every 2 seconds and checks the repository for changes every 60 seconds. A new agent session also triggers a sync if the last check is old. You can run `hangar sync` at any time.
 
-A new session waits up to 8 seconds for the repository and for any other Agent Hangar run on that machine. Then it starts with the files the machine has, and a line in the session says they may be old. The next sync catches up.
+If the background program or a sync found this machine up to date in the last 90 seconds, a new session starts without a sync. It can miss a change you accepted on another machine since then. The background program still puts that change in place, usually within a minute, but a running session may keep the instructions it started with. Repairs on this machine, such as restoring a shared setting that a tool removed, wait for the next sync.
+
+Otherwise, a new session waits up to 8 seconds for the repository and for any other Agent Hangar run on that machine. Then it starts with the files the machine has, and a line in the session says they may be old. The next sync catches up.
 
 The `main` branch holds the accepted library. Each machine publishes a report under `refs/hangar/`. Agent Hangar creates the other refs as needed.
 

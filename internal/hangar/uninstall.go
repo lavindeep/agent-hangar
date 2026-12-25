@@ -250,7 +250,7 @@ func (d *Hangar) ignoredFiles() ([]string, error) {
 
 // removeIdentity goes last, so a run that stops early can be run again.
 func (d *Hangar) removeIdentity() error {
-	for _, name := range []string{"state.json", "local.json", "machine.json"} {
+	for _, name := range []string{"check.json", "state.json", "local.json", "machine.json"} {
 		if err := os.Remove(filepath.Join(d.env.Dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

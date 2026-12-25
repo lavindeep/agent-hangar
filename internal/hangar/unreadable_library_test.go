@@ -95,3 +95,27 @@ func TestAcceptingARepairedManifestResumesTheMachine(t *testing.T) {
 	change, waiting := b.changes()[id]
 	testutil.Require(t, waiting && change.Since.Equal(since), "the waiting file should return as it was: %+v", change)
 }
+
+// Offer Again needs a current look at the library. Otherwise a kept copy the library took
+// meanwhile becomes a link after the repair, without a review.
+func TestOfferAgainWaitsWhileTheLibraryIsUnreadable(t *testing.T) {
+	const item = "skills/mine"
+	const file = ".claude/" + item + "/SKILL.md"
+	a, b := newWorld(t).pair()
+	for _, m := range []*machine{a, b} {
+		m.write(file, strings.ReplaceAll(skill, "review", "mine"))
+		m.sync()
+	}
+	b.keep(b.changeID(item))
+	a.accept(a.changeID(item))
+	good, _ := a.show(a.head(), manifest.File)
+	a.pushManifest("not [ toml")
+	b.sync()
+	err := b.OfferAgain(b.MachineID(), item)
+	testutil.Require(t, err != nil && strings.Contains(err.Error(), "library can't be read"), "Offer Again should wait for the repair: %v", err)
+
+	a.pushManifest(string(good))
+	b.sync()
+	testutil.Check(t, slices.Contains(b.readLocal().KeepLocal, item), "the Keep was lost")
+	testutil.Check(t, !b.isLink(".claude/"+item), "the kept skill became a library link")
+}

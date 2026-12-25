@@ -136,9 +136,11 @@ func (r Repo) RunWith(c Cmd, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), err
 }
 
+// timeout is a variable so that a test can shorten it.
+var timeout = 2 * time.Minute
+
 // Raw runs git and returns stdout untouched, for blobs and NUL-separated lists.
 func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
-	const timeout = 2 * time.Minute
 	parent := c.Context
 	if parent == nil {
 		parent = context.Background()
@@ -170,6 +172,16 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	cmd.Env = append(cmd.Env, c.Env...)
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
+	}
+	if c.Context == nil {
+		// An http or ssh helper on a silent connection keeps the output pipes open after git
+		// stops at the limit. The wait is short only then, because closing the pipes of a git
+		// that succeeded could cut its output short.
+		cmd.WaitDelay = timeout
+		cmd.Cancel = func() error {
+			cmd.WaitDelay = time.Second
+			return cmd.Process.Kill()
+		}
 	}
 	hideWindow(cmd)
 	var stdout, stderr bytes.Buffer

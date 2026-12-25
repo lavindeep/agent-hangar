@@ -170,11 +170,9 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
 	}
-	// An http or ssh helper on a silent connection keeps the output pipes open after git is
-	// stopped. The wait is short only then, because closing the pipes of a git that succeeded
-	// could cut its output short or report a finished push as failed.
-	deadline, _ := ctx.Deadline()
-	cmd.WaitDelay = max(time.Until(deadline), time.Second)
+	// An http or ssh helper can keep the output pipes open after git ends. A git that was
+	// stopped has nothing more to say. One that finished gets time to hand over its output.
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Cancel = func() error {
 		cmd.WaitDelay = time.Second
 		// A git that is asked to stop first removes its lock files, which would block every
@@ -191,6 +189,11 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	if c.Stderr != nil {
 		c.Stderr.Write(stderr.Bytes())
 	}
+	// ErrWaitDelay means git succeeded and only a helper held on. A push that landed must not
+	// read as a failure, even when the limit passed meanwhile.
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
+		return stdout.Bytes(), nil
+	}
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -201,10 +204,7 @@ func (r Repo) Raw(c Cmd, args ...string) ([]byte, error) {
 	if errors.As(err, &exit) {
 		return stdout.Bytes(), &ExitError{Args: args, Code: exit.ExitCode(), Stderr: stderr.String()}
 	}
-	if err != nil {
-		return nil, fmt.Errorf("couldn't run git: %w", err)
-	}
-	return stdout.Bytes(), nil
+	return nil, fmt.Errorf("couldn't run git: %w", err)
 }
 
 var versionRe = regexp.MustCompile(`(\d+)\.(\d+)`)

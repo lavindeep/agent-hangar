@@ -38,9 +38,9 @@ var secretPatterns = []secretPattern{
 	{"a GitHub token", anyOf("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"), regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})`)},
 	{"an AWS access key", anyOf("AKIA", "ASIA"), regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)},
 	{"a Google API key", anyOf("AIza"), regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{35}\b`)},
-	{"a Slack token", anyOf("xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"), regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)},
+	{"a Slack token", anyOf("xox"), regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)},
 	{"a Tailscale key", anyOf("tskey-"), regexp.MustCompile(`\btskey-[a-z]+-[A-Za-z0-9-]{16,}`)},
-	{"a Stripe key", anyOf("rk_live_", "sk_live_"), regexp.MustCompile(`\b[rs]k_live_[A-Za-z0-9]{20,}`)},
+	{"a Stripe key", anyOf("k_live_"), regexp.MustCompile(`\b[rs]k_live_[A-Za-z0-9]{20,}`)},
 	{"a password or token assignment", hasLongQuotedValue, regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["'][A-Za-z0-9+/_\-]{24,}["']`)},
 }
 

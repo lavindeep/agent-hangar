@@ -1,8 +1,10 @@
 package checks
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"regexp/syntax"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -54,25 +56,57 @@ func TestSecretLeavesOrdinarySkillTextAlone(t *testing.T) {
 	}
 }
 
-// A pattern whose mayMatch is false for something its expression matches lets a secret out.
-func TestMayMatchIsTrueForEverythingAPatternMatches(t *testing.T) {
+// everyPatternOnEveryLine is what Secret must agree with. It never asks mayMatch.
+func everyPatternOnEveryLine(text string) string {
+	if at := privateKey.FindStringIndex(text); at != nil {
+		return fmt.Sprintf("f line %d looks like a private key", strings.Count(text[:at[0]], "\n")+1)
+	}
+	for number, line := range strings.Split(text, "\n") {
+		for _, pattern := range secretPatterns {
+			if pattern.re.MatchString(line) {
+				return fmt.Sprintf("f line %d looks like %s", number+1, pattern.what)
+			}
+		}
+	}
+	return ""
+}
+
+// Secret skips expressions that mayMatch rules out. A wrong skip lets a secret leave the
+// machine, so this compares it with the slow way on keys and near misses built from every
+// expression. A new pattern is covered without a change here.
+func TestSecretAgreesWithEveryPatternOnEveryLine(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
-	for _, pattern := range secretPatterns {
+	pick := func(from ...string) string { return from[random.IntN(len(from))] }
+	for _, pattern := range append(slices.Clone(secretPatterns), secretPattern{"a private key", nil, privateKey}) {
 		tree, err := syntax.Parse(pattern.re.String(), syntax.Perl)
 		testutil.NoError(t, err)
-		matched := 0
-		for range 2000 {
+		flagged, passed := 0, 0
+		for range 600 {
 			var out strings.Builder
 			writeMatch(random, tree, &out)
-			text := strings.ReplaceAll(out.String(), "\n", " ") // Secret reads one line at a time
-			if !pattern.re.MatchString(text) {
-				continue // a random last character can break a closing \b
+			key := strings.ReplaceAll(out.String(), "\x00", " ") // Secret skips binary files
+			// Half keep to one byte per letter, so the shortest keys come up too.
+			if random.IntN(2) == 0 {
+				key = strings.NewReplacer("\u017f", "s", "\u212a", "k").Replace(key)
 			}
-			matched++
-			testutil.Require(t, pattern.mayMatch(text), "mayMatch misses %s: %q", pattern.what, text)
-			testutil.Require(t, Secret([]File{{Content: []byte("first\n" + text)}}) != "", "%s wasn't flagged: %q", pattern.what, text)
+			if random.IntN(2) == 0 { // damage it, which often leaves a near miss
+				at := random.IntN(len(key))
+				key = key[:at] + pick("", "\n", "\r\n", " ", "\"", "\xff", "\xe2\x84", "\u017f", "\u212a", "é") + key[at+random.IntN(2):]
+			}
+			before := pick("", "\n", "\r\n", "x", "é", "\xff", "'")
+			if random.IntN(4) == 0 { // reach past a block, in short lines or in one long one
+				before = strings.Repeat(pick("\n", "ab\r\n", "é", "x "), random.IntN(1100)) + before
+			}
+			text := before + key + pick("", "\n", "\r\n", " x\nlast line")
+			want := everyPatternOnEveryLine(text)
+			testutil.Require(t, Secret([]File{{Path: "f", Content: []byte(text)}}) == want, "want %q for %q", want, text)
+			if strings.HasSuffix(want, "looks like "+pattern.what) {
+				flagged++
+			} else if want == "" {
+				passed++
+			}
 		}
-		testutil.Check(t, matched > 1000, "only %d samples matched %s", matched, pattern.what)
+		testutil.Check(t, flagged > 100 && passed > 100, "%s: %d flagged and %d passed is too few to compare", pattern.what, flagged, passed)
 	}
 }
 
@@ -113,7 +147,7 @@ func writeMatch(random *rand.Rand, tree *syntax.Regexp, out *strings.Builder) {
 	case syntax.OpRepeat:
 		high := tree.Max
 		if high < 0 {
-			high = tree.Min + 3
+			high = tree.Min + 12 // long enough for one key to fit two patterns
 		}
 		repeat(tree.Min, high)
 	case syntax.OpWordBoundary:

@@ -46,6 +46,32 @@ func TestTheNextRepositoryCheckRetriesAnUnreportedEdit(t *testing.T) {
 	}
 }
 
+func TestAnIdleSyncRepairsThePublishedReport(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		upset func(w *world, a *machine, ref, old string)
+	}{
+		{"remote rewound", func(w *world, _ *machine, ref, old string) { w.git("update-ref", ref, old) }},
+		{"remote deleted", func(w *world, _ *machine, ref, _ string) { w.git("update-ref", "-d", ref) }},
+		{"local deleted", func(_ *world, a *machine, ref, _ string) { a.git("update-ref", "-d", ref) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w, a := testLibrary(t)
+			ref := stateRef(a.MachineID())
+			old := w.git("rev-parse", ref)
+			a.elapse(5 * time.Minute)
+			a.sync()
+			current := w.git("rev-parse", ref)
+			testutil.Require(t, current != old, "the 5-minute heartbeat wasn't sent")
+
+			test.upset(w, a, ref, old)
+			a.cleanSync()
+			testutil.CheckEqual(t, w.git("rev-parse", ref), current)
+			testutil.CheckEqual(t, a.git("rev-parse", ref), current)
+		})
+	}
+}
+
 // Auto mode waits the quiet period from when the machine first saw an edit, so an edit
 // restored with an old modification time still waits.
 func TestAutoModeWaitsForAnEditRestoredWithAnOldTime(t *testing.T) {

@@ -29,9 +29,9 @@ import {
   type Hangar,
   href,
   moveOn,
+  useDiff,
   useFocusWhenLost,
   useHangar,
-  useLoaded,
   useMedia,
 } from "../lib/hangar";
 import {
@@ -961,7 +961,7 @@ function ChangeDetail({ change, options, picked, selecting, tick, guarded, guard
   const machine = machines.get(change.machine);
   const origin = machine?.name ?? change.machine;
   // Keyed on the version too, so an edit made while the owner reads brings the new diff.
-  const diff = useLoaded(change.held ? "" : `${change.id}@${change.version}`, () =>
+  const diff = useDiff(change.held ? "" : `${change.id}@${change.version}`, () =>
     change.held ? Promise.resolve({ files: [] }) : api.changeDiff(change),
   );
   // The change as it was when its dialog opened, so a newer version is refused rather than decided unseen.

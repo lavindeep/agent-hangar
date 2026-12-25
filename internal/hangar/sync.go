@@ -118,6 +118,29 @@ func (d *Hangar) SyncContext(ctx context.Context) (Report, error) {
 	return d.sync()
 }
 
+// SyncSession is Sync for an agent session that waits for it. The setup lock and the
+// repository share the limit. When it runs out, the session starts with what this machine
+// has, and the report says so. Work on this machine's files always runs to completion.
+func (d *Hangar) SyncSession(limit time.Duration) (Report, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	release, err := d.lockContext(ctx, false)
+	if errors.Is(err, context.DeadlineExceeded) {
+		last, _ := d.readState(d.id.ID)
+		return Report{
+			Problems: []string{"another Agent Hangar run on this machine is still working, so this session may start on older instructions."},
+			Waiting:  len(last.Pending),
+		}, nil
+	}
+	if err != nil {
+		return Report{}, err
+	}
+	defer release()
+	session := *d
+	session.network = ctx
+	return session.sync()
+}
+
 func (d *Hangar) sync() (Report, error) {
 	l, err := d.loadLocal()
 	if err != nil {
@@ -836,7 +859,7 @@ func (d *Hangar) report(s survey, l *local) error {
 		updates[pendingRef(d.id.ID)] = s.Snapshot
 	}
 	if len(refspecs) > 0 {
-		if _, err := d.repo.Run(append([]string{"push", "--quiet", "origin"}, refspecs...)...); err != nil {
+		if err := d.push(append([]string{"origin"}, refspecs...)...); err != nil {
 			return err
 		}
 		for ref, value := range updates {

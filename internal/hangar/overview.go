@@ -123,10 +123,21 @@ func invalidRequest(r request) bool {
 	}
 }
 
-// Read all item versions and skill entry points in one Git call.
-func (d *Hangar) itemVersions(commit string) (map[string]string, error) {
+// versionsOf reads the versions of items, and maybe of others, in one Git call.
+func (d *Hangar) versionsOf(commit string, items []string) (map[string]string, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if len(items) > maxNamed {
+		items = nil
+	}
+	return d.itemVersions(commit, items...)
+}
+
+// Read all item versions and skill entry points in one Git call. Naming items limits it to them.
+func (d *Hangar) itemVersions(commit string, items ...string) (map[string]string, error) {
 	versions := map[string]string{}
-	listing, err := d.repo.Raw(gitx.Cmd{}, "ls-tree", "-r", "-t", "-z", commit)
+	listing, err := d.repo.Raw(gitx.Cmd{}, append([]string{"ls-tree", "-r", "-t", "-z", commit, "--"}, items...)...)
 	for record := range bytes.SplitSeq(listing, []byte{0}) {
 		meta, path, ok := strings.Cut(string(record), "\t")
 		item := itemOf(path)

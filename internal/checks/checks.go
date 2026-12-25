@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -18,25 +20,56 @@ type File struct {
 	Content []byte
 }
 
+// secretPattern pairs an expression with mayMatch, a cheap test that is true for every text
+// the expression matches. The expressions are slow, so they run only where mayMatch is true.
 type secretPattern struct {
-	what string
-	re   *regexp.Regexp
+	what     string
+	mayMatch func(text string) bool
+	re       *regexp.Regexp
 }
 
 // Formats that are keys by construction. A generic "looks random" rule would flag hashes
 // and ids in ordinary skills, and a check that cries wolf gets switched off.
 var secretPatterns = []secretPattern{
-	{"an Anthropic API key", regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`)},
-	{"an OpenAI API key", regexp.MustCompile(`\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}`)},
-	{"a GitLab token", regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}`)},
-	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`)},
-	{"a GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})`)},
-	{"an AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)},
-	{"a Google API key", regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{35}\b`)},
-	{"a Slack token", regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)},
-	{"a Tailscale key", regexp.MustCompile(`\btskey-[a-z]+-[A-Za-z0-9-]{16,}`)},
-	{"a Stripe key", regexp.MustCompile(`\b[rs]k_live_[A-Za-z0-9]{20,}`)},
-	{"a password or token assignment", regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["'][A-Za-z0-9+/_\-]{24,}["']`)},
+	{"an Anthropic API key", anyOf("sk-ant-"), regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`)},
+	{"an OpenAI API key", anyOf("sk-"), regexp.MustCompile(`\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}`)},
+	{"a GitLab token", anyOf("glpat-"), regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}`)},
+	{"an npm token", anyOf("npm_"), regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`)},
+	{"a GitHub token", anyOf("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"), regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})`)},
+	{"an AWS access key", anyOf("AKIA", "ASIA"), regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)},
+	{"a Google API key", anyOf("AIza"), regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{35}\b`)},
+	{"a Slack token", anyOf("xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"), regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)},
+	{"a Tailscale key", anyOf("tskey-"), regexp.MustCompile(`\btskey-[a-z]+-[A-Za-z0-9-]{16,}`)},
+	{"a Stripe key", anyOf("rk_live_", "sk_live_"), regexp.MustCompile(`\b[rs]k_live_[A-Za-z0-9]{20,}`)},
+	{"a password or token assignment", hasLongQuotedValue, regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["'][A-Za-z0-9+/_\-]{24,}["']`)},
+}
+
+func anyOf(literals ...string) func(string) bool {
+	return func(text string) bool {
+		return slices.ContainsFunc(literals, func(literal string) bool { return strings.Contains(text, literal) })
+	}
+}
+
+// hasLongQuotedValue is true when two quotes have 24 or more bytes between them that could
+// all be part of a key. Every byte outside ASCII counts, because (?i) makes [A-Za-z] match
+// U+017F (long s) and U+212A (Kelvin sign) too.
+func hasLongQuotedValue(text string) bool {
+	quoted, length := false, 0
+	for i := range len(text) {
+		switch c := text[i]; {
+		case c == '"' || c == '\'':
+			if quoted && length >= 24 {
+				return true
+			}
+			quoted, length = true, 0
+		case 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' ||
+			c == '+' || c == '/' || c == '_' || c == '-' || c >= utf8.RuneSelf:
+			length++
+		default:
+			quoted = false
+		}
+	}
+	return false
 }
 
 // privateKey is a private key's first line followed by key material, so a document that
@@ -55,13 +88,43 @@ func Secret(files []File) string {
 		if at := privateKey.FindIndex(file.Content); at != nil {
 			return fmt.Sprintf("%s line %d looks like a private key", file.Path, bytes.Count(file.Content[:at[0]], []byte("\n"))+1)
 		}
-		for number, line := range strings.Split(string(file.Content), "\n") {
-			for _, pattern := range secretPatterns {
-				if pattern.re.MatchString(line) {
-					return fmt.Sprintf("%s line %d looks like %s", file.Path, number+1, pattern.what)
+		if reason := secretLine(file.Path, string(file.Content)); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+// secretLine checks text line by line. It takes about a kilobyte of whole lines at a time and
+// runs only the patterns that may match somewhere in them, because no line can match a
+// pattern whose mayMatch is false for the block that holds the line.
+func secretLine(path, text string) string {
+	above := 0 // lines before this block
+	for text != "" {
+		size := len(text)
+		if size > 1024 {
+			if end := strings.IndexByte(text[1024:], '\n'); end >= 0 {
+				size = 1024 + end + 1
+			}
+		}
+		block := text[:size]
+		text = text[size:]
+		var possible []secretPattern
+		for _, pattern := range secretPatterns {
+			if pattern.mayMatch(block) {
+				possible = append(possible, pattern)
+			}
+		}
+		if len(possible) > 0 {
+			for number, line := range strings.Split(block, "\n") {
+				for _, pattern := range possible {
+					if pattern.re.MatchString(line) {
+						return fmt.Sprintf("%s line %d looks like %s", path, above+number+1, pattern.what)
+					}
 				}
 			}
 		}
+		above += strings.Count(block, "\n")
 	}
 	return ""
 }

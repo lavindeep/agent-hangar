@@ -1,8 +1,11 @@
 package checks
 
 import (
+	"math/rand/v2"
+	"regexp/syntax"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/lavindeep/agent-hangar/internal/testutil"
 )
@@ -48,6 +51,74 @@ func TestSecretLeavesOrdinarySkillTextAlone(t *testing.T) {
 		if reason := Secret([]File{{Path: "f", Content: []byte(line)}}); reason != "" {
 			t.Errorf("%q was flagged: %s", line, reason)
 		}
+	}
+}
+
+// A pattern whose mayMatch is false for something its expression matches lets a secret out.
+func TestMayMatchIsTrueForEverythingAPatternMatches(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	for _, pattern := range secretPatterns {
+		tree, err := syntax.Parse(pattern.re.String(), syntax.Perl)
+		testutil.NoError(t, err)
+		matched := 0
+		for range 2000 {
+			var out strings.Builder
+			writeMatch(random, tree, &out)
+			text := strings.ReplaceAll(out.String(), "\n", " ") // Secret reads one line at a time
+			if !pattern.re.MatchString(text) {
+				continue // a random last character can break a closing \b
+			}
+			matched++
+			testutil.Require(t, pattern.mayMatch(text), "mayMatch misses %s: %q", pattern.what, text)
+			testutil.Require(t, Secret([]File{{Content: []byte("first\n" + text)}}) != "", "%s wasn't flagged: %q", pattern.what, text)
+		}
+		testutil.Check(t, matched > 1000, "only %d samples matched %s", matched, pattern.what)
+	}
+}
+
+// writeMatch writes random text that fits an expression. A class picks a range first, so
+// the rare characters that (?i) adds come up often.
+func writeMatch(random *rand.Rand, tree *syntax.Regexp, out *strings.Builder) {
+	repeat := func(low, high int) {
+		for range low + random.IntN(high-low+1) {
+			writeMatch(random, tree.Sub[0], out)
+		}
+	}
+	switch tree.Op {
+	case syntax.OpLiteral:
+		for _, char := range tree.Rune {
+			if tree.Flags&syntax.FoldCase != 0 {
+				for range random.IntN(3) {
+					char = unicode.SimpleFold(char)
+				}
+			}
+			out.WriteRune(char)
+		}
+	case syntax.OpCharClass:
+		at := 2 * random.IntN(len(tree.Rune)/2)
+		low, high := tree.Rune[at], tree.Rune[at+1]
+		out.WriteRune(low + random.Int32N(high-low+1))
+	case syntax.OpAlternate:
+		writeMatch(random, tree.Sub[random.IntN(len(tree.Sub))], out)
+	case syntax.OpConcat, syntax.OpCapture:
+		for _, sub := range tree.Sub {
+			writeMatch(random, sub, out)
+		}
+	case syntax.OpQuest:
+		repeat(0, 1)
+	case syntax.OpStar:
+		repeat(0, 3)
+	case syntax.OpPlus:
+		repeat(1, 3)
+	case syntax.OpRepeat:
+		high := tree.Max
+		if high < 0 {
+			high = tree.Min + 3
+		}
+		repeat(tree.Min, high)
+	case syntax.OpWordBoundary:
+	default:
+		panic("writeMatch doesn't know " + tree.Op.String())
 	}
 }
 

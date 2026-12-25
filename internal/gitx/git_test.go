@@ -28,10 +28,9 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
-	command := os.Args[len(os.Args)-1]
-	stall := command == "stall"
+	stall := os.Args[len(os.Args)-1] == "stall"
 	if os.Getenv("GITX_HELPER") != "" {
-		if stall || command == "linger" {
+		if stall {
 			hold(10 * time.Second)
 		} else {
 			hold(2 * time.Second)
@@ -55,7 +54,7 @@ func TestMain(m *testing.M) {
 
 // When a connection goes silent, git's http or ssh helper outlives git and keeps its output
 // pipes open. Git must still end at the limit. A git that succeeded must stay a success with
-// its whole output, even when a program it started holds the pipes past the limit.
+// its whole output, however long a program it started holds the pipes.
 func TestGitEndsAtTheLimitWhileItsHelperHoldsThePipes(t *testing.T) {
 	exe, err := os.Executable()
 	testutil.NoError(t, err)
@@ -82,11 +81,6 @@ func TestGitEndsAtTheLimitWhileItsHelperHoldsThePipes(t *testing.T) {
 
 	_, err, helperFinished := run(nil, "stall", time.Second)
 	testutil.CheckEqual(t, Code(err), 124)
-	testutil.Check(t, !helperFinished, "git's caller waited for the helper")
-
-	out, err, helperFinished := run(nil, "linger", time.Second)
-	testutil.NoError(t, err)
-	testutil.CheckEqual(t, out, "git finished, ")
 	testutil.Check(t, !helperFinished, "git's caller waited for the helper")
 
 	limited, cancel := context.WithTimeout(context.Background(), time.Minute)

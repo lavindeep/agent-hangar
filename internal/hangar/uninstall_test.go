@@ -99,7 +99,7 @@ func TestUninstallBacksUpFilesGitIgnoresInTheLibraryFolder(t *testing.T) {
 }
 
 func TestUninstallKeepsALibraryFolderThatHoldsAStashOrAStagedVersion(t *testing.T) {
-	for _, keep := range [][]string{{"add", "notes.txt"}, {"stash", "push", "--include-untracked"}} {
+	for _, keep := range [][]string{{"add", "notes.txt"}, {"stash", "push", "--include-untracked"}, {"commit", "--quiet", "-m", "Draft"}} {
 		t.Run(keep[0], func(t *testing.T) { uninstallKeeps(t, keep) })
 	}
 }
@@ -110,11 +110,17 @@ func uninstallKeeps(t *testing.T, hide []string) {
 	a := newWorld(t).library()
 	notes := filepath.Join(a.Folder(), "notes.txt")
 	write(t, notes, "First draft.\n")
+	if hide[0] == "commit" {
+		run(t, a.Folder(), "git", "add", "notes.txt")
+	}
 	run(t, a.Folder(), "git", append([]string{"-c", "user.name=Alpha", "-c", "user.email=alpha@example.net"}, hide...)...)
 	where := "stash@{0}^3:notes.txt"
-	if hide[0] == "add" {
+	switch hide[0] {
+	case "add":
 		write(t, notes, "Second draft.\n")
 		where = ":notes.txt"
+	case "commit":
+		where = "HEAD:notes.txt"
 	}
 	a.cleanUninstall()
 	if _, err := os.Stat(a.KeptFolder()); err != nil {

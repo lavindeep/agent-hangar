@@ -98,10 +98,18 @@ type local struct {
 	// Consumed maps a file this machine has of its own to the version the library took,
 	// for a file the library no longer has. That version isn't offered again.
 	Consumed map[string]string `json:"consumed,omitempty"`
+	// Finished lists decisions from other machines that ran here and may still be queued.
+	Finished []request `json:"finished,omitempty"`
+	// TakenFrom is the last commit Consumed covers, set while the library can't be read.
+	// Reports made meanwhile name newer commits.
+	TakenFrom string `json:"takenFrom,omitempty"`
 	// Seen is when each waiting change was first noticed, and what the accepted version of
 	// its item was then.
 	Seen      map[string]noticed `json:"seen,omitempty"`
 	CheckedAt *time.Time         `json:"checkedAt,omitempty"`
+	// FetchBegan is when the fetch behind CheckedAt began. A session that started before then
+	// can use that sync's result.
+	FetchBegan *time.Time `json:"fetchBegan,omitempty"`
 	// RemoteDigest is what the remote's refs looked like at the last fetch.
 	RemoteDigest string `json:"remoteDigest,omitempty"`
 	// ReportedAt is the seenAt of the last state this machine pushed, and ReportDigest
@@ -117,6 +125,9 @@ type Hangar struct {
 	repo   gitx.Repo
 	placer place.Placer
 	live   *liveUpdate
+	// network ends a session start's fetches and pushes in time. It is nil otherwise, and no
+	// step that moves files uses it.
+	network context.Context
 }
 
 var ErrNotSetUp = errors.New("Agent Hangar isn't set up on this machine. Run: hangar init <address>, with your library's address. To start a new library, run hangar init alone with the GitHub CLI signed in")

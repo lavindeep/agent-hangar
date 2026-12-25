@@ -158,7 +158,8 @@ func TestSecretBeforeLinkIsReportedFirst(t *testing.T) {
 		return err
 	})
 	a.must(err)
-	testutil.Contains(t, a.secretIn(head, commit, reviewDir), "skills/review/key line 1")
+	_, reasons := a.secretsIn(head, commit, []string{reviewDir})
+	testutil.Contains(t, reasons[reviewDir], "skills/review/key line 1")
 }
 
 func TestAnImportRefusesNamesWindowsOrMacOSCantHold(t *testing.T) {

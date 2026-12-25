@@ -299,7 +299,7 @@ To remove the setup from one machine, run `hangar uninstall` in your own termina
 - Agent Hangar replaces the links it manages with regular copies of what the tools read, including pending edits. It removes its hooks. Settings keys you shared stay in place.
 - Agent Hangar revokes device pairings. If you see **Needs you** with a Tailscale command, run it to stop forwarding the dashboard address. Tailscale can keep forwarding it even after uninstall succeeds.
 - Other machines stop listing this machine and its changes once its reports leave the repository.
-- Backups stay in `backup.zip`. Agent Hangar also saves pending edits in the library folder and files hidden by Git ignore rules. If you staged or stashed changes in that folder, it keeps the whole clone instead.
+- Backups stay in `backup.zip`. Agent Hangar also saves pending edits in the library folder and files hidden by Git ignore rules. If you staged, stashed or committed changes in that folder and they never reached the repository, it keeps the whole clone instead.
 
 If cleanup fails, fix the problem it reports and rerun `hangar uninstall`. To join again later, run `hangar init` with the same library address as your other machines.
 

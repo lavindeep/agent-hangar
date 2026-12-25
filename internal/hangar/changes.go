@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lavindeep/agent-hangar/internal/api"
+	"github.com/lavindeep/agent-hangar/internal/gitx"
 	"github.com/lavindeep/agent-hangar/internal/manifest"
 )
 
@@ -36,6 +37,14 @@ type request struct {
 	At      time.Time `json:"at"`
 	Batch   string    `json:"batch,omitempty"`
 	Review  string    `json:"review,omitempty"`
+}
+
+// finished reports whether a queued decision already ran here. It leaves out Batch and
+// Review, which an older Agent Hangar drops when it adds a decision to the queue.
+func (l local) finished(req request) bool {
+	return slices.ContainsFunc(l.Finished, func(done request) bool {
+		return done.Item == req.Item && done.Action == req.Action && done.Version == req.Version && done.At.Equal(req.At)
+	})
 }
 
 func (d *Hangar) readRequests(machine string) []request {
@@ -186,7 +195,7 @@ func (d *Hangar) pushRequests(ref, old string, list []request) (bool, error) {
 			return false, err
 		}
 	}
-	if _, err := d.repo.Run("push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err != nil {
+	if err := d.push("--force-with-lease="+ref+":"+old, "origin", commit+":"+ref); err != nil {
 		return false, nil
 	}
 	if commit == "" {
@@ -203,6 +212,7 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 	ref := requestsRef(d.id.ID)
 	old := d.rev(ref)
 	if old == "" {
+		// Leave l.Finished alone, because rev is also empty when Git fails.
 		return false, nil
 	}
 	list := d.readRequests(d.id.ID)
@@ -212,7 +222,10 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 	retry := make(map[string]bool)
 	var batches [][]pendingItem
 	batchIndex := make(map[string]int)
-	for _, req := range list {
+	for i, req := range list {
+		if l.finished(req) {
+			continue
+		}
 		if req.Action == "offer" {
 			if canOffer(s.State, req.Item) {
 				resurvey = d.offerHere(req.Item, l) || resurvey
@@ -225,8 +238,15 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 		}
 		match, err := d.requestMatches(s.State.Head, req, p)
 		if err != nil {
-			// No discards have run yet. Keep the queue intact for the next sync.
-			return resurvey, append(failed, fmt.Sprintf("couldn't check the replacement for %s: %v", p.Item, err))
+			// No discards have run yet. Leave them and the rest of the queue for the next sync.
+			failed = append(failed, fmt.Sprintf("couldn't check the replacement for %s: %v", p.Item, err))
+			for j, waiting := range list {
+				if j >= i || waiting.Action == "discard" {
+					retry[waiting.Item] = true
+				}
+			}
+			batches = nil
+			break
 		}
 		if !match {
 			continue
@@ -264,10 +284,24 @@ func (d *Hangar) runRequests(l *local, s survey) (resurvey bool, failed []string
 			failed = append(failed, fmt.Sprintf("couldn't finish the discard requested by another machine: %v.", err))
 		}
 	}
-	// A completed decision must not run again if the same draft reappears.
-	if len(retry) == 0 || len(retry) < len(list) {
-		remaining := slices.DeleteFunc(list, func(r request) bool { return !retry[r.Item] })
-		_, _ = d.pushRequests(ref, old, remaining)
+	// A completed decision must not run again if the same draft reappears. The push fails
+	// if the queue grew or the network is down, so save what ran before trying it.
+	var remaining, done []request
+	for _, req := range list {
+		if retry[req.Item] && !l.finished(req) {
+			remaining = append(remaining, req)
+		} else {
+			done = append(done, req)
+		}
+	}
+	l.Finished = done
+	if err := d.saveLocal(*l); err != nil {
+		return resurvey, append(failed, fmt.Sprintf("couldn't save the decisions this machine carried out: %v.", err))
+	}
+	if len(remaining) == 0 || len(done) > 0 {
+		if sent, _ := d.pushRequests(ref, old, remaining); sent {
+			l.Finished = nil
+		}
 	}
 	return resurvey, failed
 }
@@ -370,6 +404,10 @@ func (d *Hangar) OfferAgain(machine, item string) error {
 	s, err := d.survey(&l)
 	if err != nil {
 		return err
+	}
+	if s.Unreadable {
+		// The listed targets come from an older report, so they can't show what a review would offer.
+		return errors.Join(fmt.Errorf("the library can't be read, so %s stays on this machine only. Repair the library, then try again", item), d.saveSurvey(&l, s))
 	}
 	if !canOffer(s.State, item) || !d.offerHere(item, &l) {
 		return errors.Join(unavailable, d.saveSurvey(&l, s))
@@ -822,7 +860,7 @@ func (d *Hangar) acceptOne(l *local, own **survey, base, head string, pk pick, b
 	if by == Auto {
 		// The mode can have changed since this machine looked: fetched again, or on a retry.
 		if m, _ := d.readManifest(base); m.Mode != manifest.ModeAuto {
-			return "", fmt.Errorf("%s now needs a person: the mode changed", item)
+			return "", fmt.Errorf("%s now needs a person: %w", item, errModeChanged)
 		}
 	}
 	// The report can be older than the library, so ask the library itself.
@@ -940,8 +978,9 @@ func (d *Hangar) acceptSeparate(base, source, machine, from string, p pendingIte
 	})
 }
 
-// autoAccept takes eligible edits after the quiet period and reports the next time to check.
-func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time, err error) {
+// autoAccept takes eligible edits after the quiet period. It reports why any was refused and
+// the next time to check.
+func (d *Hangar) autoAccept(s survey) (accepted bool, refused []string, recheck time.Time, err error) {
 	for _, p := range s.State.Pending {
 		if p.Origin != "edit" || p.Held || p.Item == manifest.File {
 			continue
@@ -950,8 +989,7 @@ func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time, err err
 		for _, check := range p.Checks {
 			passed = passed && check.OK
 		}
-		stale := d.itemVersion(s.State.Head, p.Item) != p.Base
-		if !passed || stale {
+		if !passed || p.stale {
 			continue
 		}
 		if due := p.latest.Add(d.env.Quiet); d.env.Now().Before(due) {
@@ -961,13 +999,24 @@ func (d *Hangar) autoAccept(s survey) (accepted bool, recheck time.Time, err err
 			continue
 		}
 		// Bound to the accepted version the edit was made on, so a newer one is never replaced.
-		if err := d.accept([]pick{{d.id.ID, p.Item, offerVersion(p.Version, p.Base)}}, Auto, false, ""); err == nil {
+		err := d.accept([]pick{{d.id.ID, p.Item, offerVersion(p.Version, p.Base)}}, Auto, false, "")
+		var changed *StaleChangeError
+		switch {
+		case err == nil:
 			accepted = true
-		} else if errors.Is(err, errApplying) {
-			return accepted, recheck, err
+		case errors.Is(err, errApplying):
+			return accepted, refused, recheck, err
+		case !errors.As(err, &changed) && !errors.Is(err, errMoved) && !errors.Is(err, errModeChanged):
+			// The next sync settles those by itself. Anything else needs the owner. The other
+			// machines read this, and Git's own message can hold what a local hook printed.
+			var git *gitx.ExitError
+			if errors.As(err, &git) {
+				err = errors.New("Git couldn't update the repository. Accept it yourself to see why")
+			}
+			refused = append(refused, fmt.Sprintf("Auto mode couldn't accept %s: %v.", p.Item, err))
 		}
 	}
-	return accepted, recheck, nil
+	return accepted, refused, recheck, nil
 }
 
 // readState returns another machine's last report.

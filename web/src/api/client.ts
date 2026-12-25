@@ -1,3 +1,4 @@
+import { forgetDiffs } from "./kept";
 import type { ApiError, Change, Dashboard, Diff, LinkImport, Mode, Overview, Selector, Tool } from "./types";
 
 export interface InstructionsRule {
@@ -131,6 +132,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init).catch(() => {
     throw new Error(late() ? lateText : unreachable);
   });
+  // The device was unpaired, or the page is from an earlier run of the server.
+  if (response.status === 401 || response.status === 403) forgetDiffs();
   if (response.status === 403 && init?.method === "POST") {
     const body: Partial<ApiError> = await response.json().catch(() => ({}));
     throw new OldToken(body.error ?? "This page is out of date. Reload it.");

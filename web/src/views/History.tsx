@@ -5,7 +5,7 @@ import type { Diff, DiffFile, HistoryEntry, RuleChange } from "../api/types";
 import { DiffView } from "../components/DiffView";
 import { PaneHeader, PaneRow, TwoPane } from "../components/TwoPane";
 import { Button, Confirm, Direction, cx, fieldLook } from "../components/ui";
-import { currentRoute, href, moveOn, noteFollow, useFocusWhenLost, useHangar, useLoaded, useMedia } from "../lib/hangar";
+import { currentRoute, href, moveOn, noteFollow, useDiff, useFocusWhenLost, useHangar, useMedia } from "../lib/hangar";
 import { patchLines, reverseFile } from "../lib/patch";
 import { list, machineName, parseSelector, plural, targetLabel, toolNames, type Index } from "../lib/words";
 
@@ -293,7 +293,7 @@ function RelatedChange({ entry, earlier = false }: { entry: HistoryChange; earli
 
 function EntryDetail({ entry, changes, wide }: { entry: HistoryChange; changes: HistoryChange[]; wide: boolean }) {
   const { api, overview } = useHangar();
-  const diff = useLoaded(entry.commit, () => api.historyDiff(entry.commit));
+  const diff = useDiff(entry.commit, () => api.historyDiff(entry.commit));
   // Each reversal has its own patch. On the original, follow the chain to the newest one.
   const latest = entry.original && changes.find((change) => change.original === entry.original);
   const target = latest ?? entry;
@@ -391,7 +391,7 @@ function setupSummary(subject: string) {
 /** The original stays on screen, but the action reverses the latest undo or redo. */
 function RelatedAction({ entry }: { entry: HistoryChange }) {
   const { api, overview } = useHangar();
-  const diff = useLoaded(entry.commit, () => api.historyDiff(entry.commit));
+  const diff = useDiff(entry.commit, () => api.historyDiff(entry.commit));
   if (diff.status === "error") {
     return <Button size="sm" onClick={diff.retry}>Retry preview</Button>;
   }
